@@ -1231,6 +1231,162 @@ def test_2way_cache():
   print("PASS: test_2way_cache")
 
 
+def test_lean4_conformance():
+  k = KernelHarness()
+  prop = k.call("expr_mk_sort", 0)
+  lvl1 = k.call("level_mk_succ", 0)
+  type0 = k.call("expr_mk_sort", lvl1)
+  b0 = k.call("expr_mk_bvar", 0)
+  b1 = k.call("expr_mk_bvar", 1)
+  b2 = k.call("expr_mk_bvar", 2)
+  b3 = k.call("expr_mk_bvar", 3)
+  b4 = k.call("expr_mk_bvar", 4)
+  b5 = k.call("expr_mk_bvar", 5)
+
+  # 1. Eq.rec K-like reduction on opaque FVar h : Eq A a b
+  n_eq = k.mk_name("Eq")
+  n_refl = k.mk_name("Eq.refl")
+  n_eq_rec = k.mk_name("Eq.rec")
+  c_eq = k.call("expr_mk_const", n_eq, 0, 0)
+  c_refl = k.call("expr_mk_const", n_refl, 0, 0)
+  c_eq_rec = k.call("expr_mk_const", n_eq_rec, 0, 0)
+
+  # Eq : ∀ (A : Type) (a b : A), Prop
+  eq_ty = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0, b0,
+             k.call("expr_mk_forall", 0, b1, prop, 0), 0), 0
+  )
+  # Eq.refl : ∀ (A : Type) (a : A), Eq A a a
+  refl_ty = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0, b0, k.apps(c_eq, b1, b0, b0), 0), 0
+  )
+  k.add_decl(kind=6, name=n_eq, ty=eq_ty, hints=2, extra1=1, extra2=1, extra4=0)
+  k.add_decl(kind=7, name=n_refl, ty=refl_ty, val=n_eq, hints=0, extra1=2, extra2=0)
+  # Eq.rec: params=2 (A, a), indices=1 (b), motives=1, minors=1, k_rule=1
+  eq_rules = k.alloc_u32s([n_refl, 0, b0])
+  k.add_decl(
+      kind=8, name=n_eq_rec, val=n_eq,
+      hints=2, extra1=1, extra2=1, extra3=1,
+      extra4=eq_rules, extra5=1, extra6=1,
+  )
+
+  n_A = k.mk_name("A_ty")
+  k.add_decl(kind=1, name=n_A, ty=type0)
+  c_A = k.call("expr_mk_const", n_A, 0, 0)
+  n_x = k.mk_name("x_val")
+  n_y = k.mk_name("y_val")
+  k.add_decl(kind=1, name=n_x, ty=c_A)
+  k.add_decl(kind=1, name=n_y, ty=c_A)
+  c_x = k.call("expr_mk_const", n_x, 0, 0)
+  c_y = k.call("expr_mk_const", n_y, 0, 0)
+  # Def x_alias := x_val (def-eq to x_val)
+  n_xa = k.mk_name("x_alias")
+  k.add_decl(kind=2, name=n_xa, ty=c_A, val=c_x, hints=1)
+  c_xa = k.call("expr_mk_const", n_xa, 0, 0)
+
+  c_motive = k.call("expr_mk_const", k.mk_name("M_eq"), 0, 0)
+  c_minor = k.call("expr_mk_const", k.mk_name("m_eq"), 0, 0)
+
+  # Opaque FVar h_eq : Eq A x_val x_alias -> x_val ≡ x_alias, so Eq.rec reduces to minor!
+  fv_eq = k.call("lctx_push", 0, k.apps(c_eq, c_A, c_x, c_xa), 0, 0)
+  e_fv_eq = k.call("expr_mk_fvar", fv_eq)
+  assert k.call("whnf_core", k.apps(c_eq_rec, c_A, c_x, c_motive, c_minor, c_xa, e_fv_eq)) == c_minor
+  k.call("lctx_pop")
+
+  # Opaque FVar h_neq : Eq A x_val y_val -> x_val ≢ y_val, so Eq.rec MUST stay stuck!
+  fv_neq = k.call("lctx_push", 0, k.apps(c_eq, c_A, c_x, c_y), 0, 0)
+  e_fv_neq = k.call("expr_mk_fvar", fv_neq)
+  stuck_eq = k.apps(c_eq_rec, c_A, c_x, c_motive, c_minor, c_y, e_fv_neq)
+  assert k.call("whnf_core", stuck_eq) == stuck_eq
+  k.call("lctx_pop")
+
+  # 2. Quot.ind reduction: Quot.ind α r β f (Quot.mk α r x) extra -> f x extra
+  n_qind = k.mk_name("Quot.ind")
+  n_qmk = k.mk_name("Quot.mk")
+  k.add_decl(kind=5, name=n_qind)
+  k.add_decl(kind=5, name=n_qmk)
+  c_qind = k.call("expr_mk_const", n_qind, 0, 0)
+  c_qmk = k.call("expr_mk_const", n_qmk, 0, 0)
+  c_r = k.call("expr_mk_const", k.mk_name("r_rel"), 0, 0)
+  c_f = k.call("expr_mk_const", k.mk_name("f_ind"), 0, 0)
+  c_extra = k.call("expr_mk_const", k.mk_name("extra_ind"), 0, 0)
+  qind_app = k.apps(c_qind, c_A, c_r, c_motive, c_f, k.apps(c_qmk, c_A, c_r, c_x), c_extra)
+  assert k.call("is_def_eq", qind_app, k.apps(c_f, c_x, c_extra)) == 1
+
+  # 3. Structure Eta inside Recursor (Prod.rec on opaque FVar p : Prod A A, PUnit.rec on opaque FVar u : PUnit)
+  n_prod = k.mk_name("Prod")
+  n_pmk = k.mk_name("Prod.mk")
+  n_prec = k.mk_name("Prod.rec")
+  c_prod = k.call("expr_mk_const", n_prod, 0, 0)
+  c_prec = k.call("expr_mk_const", n_prec, 0, 0)
+  prod_ty = k.call("expr_mk_forall", 0, type0, k.call("expr_mk_forall", 0, type0, type0, 0), 0)
+  prod_ctors = k.alloc_u32s([n_pmk])
+  k.add_decl(kind=6, name=n_prod, ty=prod_ty, hints=2, extra1=0, extra2=1, extra3=prod_ctors, extra4=0)
+  k.add_decl(kind=7, name=n_pmk, val=n_prod, hints=0, extra1=2, extra2=2)
+  # Prod.rec rhs: λ A B motive minor fst snd, minor fst snd  (minor=b2, fst=b1, snd=b0)
+  rhs_prod = k.call(
+      "expr_mk_lam", 0, type0,
+      k.call("expr_mk_lam", 0, type0,
+             k.call("expr_mk_lam", 0, type0,
+                    k.call("expr_mk_lam", 0, type0,
+                           k.call("expr_mk_lam", 0, type0,
+                                  k.call("expr_mk_lam", 0, type0, k.apps(b2, b1, b0), 0), 0), 0), 0), 0), 0
+  )
+  prod_rules = k.alloc_u32s([n_pmk, 2, rhs_prod])
+  k.add_decl(kind=8, name=n_prec, val=n_prod, hints=2, extra1=0, extra2=1, extra3=1, extra4=prod_rules, extra5=1, extra6=0)
+
+  fv_p = k.call("lctx_push", 0, k.apps(c_prod, c_A, c_A), 0, 0)
+  e_fv_p = k.call("expr_mk_fvar", fv_p)
+  prec_app = k.apps(c_prec, c_A, c_A, c_motive, c_f, e_fv_p)
+  expected_prec = k.apps(
+      c_f,
+      k.call("expr_mk_proj", n_prod, 0, e_fv_p),
+      k.call("expr_mk_proj", n_prod, 1, e_fv_p),
+  )
+  assert k.call("is_def_eq", prec_app, expected_prec) == 1
+  k.call("lctx_pop")
+
+  # 4. 0-field Structure Eta (PUnit): two opaque FVars u1, u2 : PUnit are def-eq, and PUnit.rec reduces!
+  n_punit = k.mk_name("PUnit")
+  n_punit_mk = k.mk_name("PUnit.unit")
+  n_punit_rec = k.mk_name("PUnit.rec")
+  c_punit = k.call("expr_mk_const", n_punit, 0, 0)
+  c_punit_rec = k.call("expr_mk_const", n_punit_rec, 0, 0)
+  punit_ctors = k.alloc_u32s([n_punit_mk])
+  k.add_decl(kind=6, name=n_punit, ty=type0, hints=0, extra1=0, extra2=1, extra3=punit_ctors, extra4=0)
+  k.add_decl(kind=7, name=n_punit_mk, ty=c_punit, val=n_punit, hints=0, extra1=0, extra2=0)
+  # PUnit.rec rhs: λ motive minor, minor
+  rhs_punit = k.call("expr_mk_lam", 0, type0, k.call("expr_mk_lam", 0, type0, b0, 0), 0)
+  punit_rules = k.alloc_u32s([n_punit_mk, 0, rhs_punit])
+  k.add_decl(kind=8, name=n_punit_rec, val=n_punit, hints=0, extra1=0, extra2=1, extra3=1, extra4=punit_rules, extra5=1, extra6=0)
+
+  fv_u1 = k.call("lctx_push", 0, c_punit, 0, 0)
+  fv_u2 = k.call("lctx_push", 0, c_punit, 0, 0)
+  e_u1 = k.call("expr_mk_fvar", fv_u1)
+  e_u2 = k.call("expr_mk_fvar", fv_u2)
+  # Two distinct FVars of type PUnit are def-eq by unit-like eta!
+  assert k.call("is_def_eq", e_u1, e_u2) == 1
+  # PUnit.rec motive minor u1 -> minor!
+  assert k.call("whnf_core", k.apps(c_punit_rec, c_motive, c_minor, e_u1)) == c_minor
+  # Negative: u1 : PUnit ≢ x : A_ty
+  assert k.call("is_def_eq", e_u1, c_x) == 0
+  k.call("lctx_pop")
+  k.call("lctx_pop")
+
+  # 5. Lazy delta fallback when optimistic structural arg comparison fails
+  # Def const_x := λ (_ : A), x_val
+  n_cx = k.mk_name("const_x")
+  k.add_decl(kind=2, name=n_cx, val=k.call("expr_mk_lam", 0, c_A, c_x, 0), hints=2)
+  c_cx = k.call("expr_mk_const", n_cx, 0, 0)
+  # const_x x_val ≡ const_x y_val even though x_val ≢ y_val!
+  assert k.call("is_def_eq", k.apps(c_cx, c_x), k.apps(c_cx, c_y)) == 1
+
+  k.assert_clean()
+  print("PASS: test_lean4_conformance")
+
+
 def main():
   test_mdata_beta_zeta()
   test_delta_and_levels()
@@ -1242,6 +1398,7 @@ def main():
   test_struct_eta()
   test_string_lit_reduction()
   test_2way_cache()
+  test_lean4_conformance()
   print("ALL TRACK 2 TESTS PASSED!")
 
 

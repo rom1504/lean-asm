@@ -622,32 +622,36 @@
     (param $h i32) (param $lbr i32) (param $flags i32)
     (result i32)
     (local $slot i32)
-    (local $ht_addr i32)
+    (local $ht_off i32)
     (local $cur i32)
-    (local $eaddr i32)
+    (local $eoff i32)
     (local $id i32)
     (local $dst i32)
     (local.set $slot (i32.and (local.get $h) (i32.const 0x7FFFF)))
     (loop $probe
-      (local.set $ht_addr (i32.add (i32.const 0x01A00000) (i32.shl (local.get $slot) (i32.const 2))))
-      (local.set $cur (i32.load (local.get $ht_addr)))
+      (local.set $ht_off (i32.shl (local.get $slot) (i32.const 2)))
+      (local.set $cur (i32.load offset=0x01A00000 (local.get $ht_off)))
       (if (i32.eqz (local.get $cur))
         (then
           ;; If LitNat bignum (tag == 8 && c > 0) and limbs_off is outside Aux, copy to Aux on miss
-          (if (i32.and (i32.eq (local.get $tag) (i32.const 8)) (i32.gt_u (local.get $c) (i32.const 0)))
+          (if (i32.eq (local.get $tag) (i32.const 8))
             (then
-              (if (i32.or (i32.lt_u (local.get $a) (i32.const 0x01E00000))
-                          (i32.ge_u (local.get $a) (i32.const 0x02000000)))
+              (if (local.get $c)
                 (then
-                  (local.set $dst (call $aux_alloc (local.get $c)))
-                  (if (i32.eqz (local.get $dst)) (then (return (i32.const 0))))
-                  (memory.copy (local.get $dst) (local.get $a) (i32.shl (local.get $c) (i32.const 2)))
-                  (local.set $a (local.get $dst))
+                  (if (i32.or (i32.lt_u (local.get $a) (i32.const 0x01E00000))
+                              (i32.ge_u (local.get $a) (i32.const 0x02000000)))
+                    (then
+                      (local.set $dst (call $aux_alloc (local.get $c)))
+                      (if (i32.eqz (local.get $dst)) (then (return (i32.const 0))))
+                      (memory.copy (local.get $dst) (local.get $a) (i32.shl (local.get $c) (i32.const 2)))
+                      (local.set $a (local.get $dst))
+                    )
+                  )
                 )
               )
             )
           )
-          (call $stat_inc (i32.const 0x14))
+          (i32.store (i32.const 0x14) (i32.add (i32.load (i32.const 0x14)) (i32.const 1)))
           (local.set $id (global.get $g_expr_cnt))
           (if (i32.ge_u (local.get $id) (i32.const 524286))
             (then
@@ -656,89 +660,94 @@
             )
           )
           (global.set $g_expr_cnt (i32.add (local.get $id) (i32.const 1)))
-          (local.set $eaddr (i32.add (i32.const 0x00A00000) (i32.shl (local.get $id) (i32.const 5))))
-          (i32.store (local.get $eaddr) (local.get $tag))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 4)) (local.get $a))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 8)) (local.get $b))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 12)) (local.get $c))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 16)) (local.get $d))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 20)) (local.get $h))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 24)) (local.get $lbr))
-          (i32.store (i32.add (local.get $eaddr) (i32.const 28)) (local.get $flags))
-          (i32.store (local.get $ht_addr) (local.get $id))
+          (local.set $eoff (i32.shl (local.get $id) (i32.const 5)))
+          (i32.store offset=0x00A00000 (local.get $eoff) (local.get $tag))
+          (i32.store offset=0x00A00004 (local.get $eoff) (local.get $a))
+          (i32.store offset=0x00A00008 (local.get $eoff) (local.get $b))
+          (i32.store offset=0x00A0000C (local.get $eoff) (local.get $c))
+          (i32.store offset=0x00A00010 (local.get $eoff) (local.get $d))
+          (i32.store offset=0x00A00014 (local.get $eoff) (local.get $h))
+          (i32.store offset=0x00A00018 (local.get $eoff) (local.get $lbr))
+          (i32.store offset=0x00A0001C (local.get $eoff) (local.get $flags))
+          (i32.store offset=0x01A00000 (local.get $ht_off) (local.get $id))
           (return (local.get $id))
         )
       )
-      (local.set $eaddr (i32.add (i32.const 0x00A00000) (i32.shl (local.get $cur) (i32.const 5))))
-      (if (i32.and
-            (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 20))) (local.get $h))
-            (i32.eq (i32.load (local.get $eaddr)) (local.get $tag)))
+      (local.set $eoff (i32.shl (local.get $cur) (i32.const 5)))
+      (if (i32.eq (i32.load offset=0x00A00014 (local.get $eoff)) (local.get $h))
         (then
-          ;; Special equality for Const (tag 3), LitNat (tag 8), and LitStr (tag 9)
-          (if (i32.eq (local.get $tag) (i32.const 3))
+          (if (i32.eq (i32.load offset=0x00A00000 (local.get $eoff)) (local.get $tag))
             (then
-              (if (i32.and
-                    (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $a))
-                    (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $c)))
+              ;; Fast path for common tags (not Const=3, LitNat=8, LitStr=9): bitmask 0x308
+              (if (i32.eqz (i32.and (i32.shl (i32.const 1) (local.get $tag)) (i32.const 0x308)))
                 (then
-                  (if (call $lvl_list_eq (i32.load (i32.add (local.get $eaddr) (i32.const 8))) (local.get $b) (local.get $c))
+                  (if (i32.eqz
+                        (i32.or
+                          (i32.or
+                            (i32.xor (i32.load offset=0x00A00004 (local.get $eoff)) (local.get $a))
+                            (i32.xor (i32.load offset=0x00A00008 (local.get $eoff)) (local.get $b)))
+                          (i32.or
+                            (i32.xor (i32.load offset=0x00A0000C (local.get $eoff)) (local.get $c))
+                            (i32.xor (i32.load offset=0x00A00010 (local.get $eoff)) (local.get $d)))))
                     (then
-                      (call $stat_inc (i32.const 0x10))
+                      (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
                       (return (local.get $cur))
                     )
                   )
                 )
-              )
-            )
-            (else
-              (if (i32.eq (local.get $tag) (i32.const 8))
-                (then
-                  (if (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $c))
-                    (then
-                      (if (i32.eqz (local.get $c))
-                        (then
-                          (if (i32.and
-                                (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $a))
-                                (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 8))) (local.get $b)))
-                            (then
-                              (call $stat_inc (i32.const 0x10))
-                              (return (local.get $cur))
-                            )
-                          )
-                        )
-                        (else
-                          (if (call $lvl_list_eq (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $a) (local.get $c))
-                            (then
-                              (call $stat_inc (i32.const 0x10))
-                              (return (local.get $cur))
-                            )
-                          )
-                        )
-                      )
-                    )
-                  )
-                )
                 (else
-                  (if (i32.eq (local.get $tag) (i32.const 9))
+                  ;; Special equality for Const (tag 3), LitNat (tag 8), and LitStr (tag 9)
+                  (if (i32.eq (local.get $tag) (i32.const 3))
                     (then
-                      (if (call $str_eq (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $a))
+                      (if (i32.and
+                            (i32.eq (i32.load offset=0x00A00004 (local.get $eoff)) (local.get $a))
+                            (i32.eq (i32.load offset=0x00A0000C (local.get $eoff)) (local.get $c)))
                         (then
-                          (call $stat_inc (i32.const 0x10))
-                          (return (local.get $cur))
+                          (if (call $lvl_list_eq (i32.load offset=0x00A00008 (local.get $eoff)) (local.get $b) (local.get $c))
+                            (then
+                              (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                              (return (local.get $cur))
+                            )
+                          )
                         )
                       )
                     )
                     (else
-                      (if (i32.and
-                            (i32.and
-                              (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $a))
-                              (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 8))) (local.get $b)))
-                            (i32.and
-                              (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $c))
-                              (i32.eq (i32.load (i32.add (local.get $eaddr) (i32.const 16))) (local.get $d))))
+                      (if (i32.eq (local.get $tag) (i32.const 8))
                         (then
-                          (call $stat_inc (i32.const 0x10))
-                          (return (local.get $cur))
+                          (if (i32.eq (i32.load offset=0x00A0000C (local.get $eoff)) (local.get $c))
+                            (then
+                              (if (i32.eqz (local.get $c))
+                                (then
+                                  (if (i32.and
+                                        (i32.eq (i32.load offset=0x00A00004 (local.get $eoff)) (local.get $a))
+                                        (i32.eq (i32.load offset=0x00A00008 (local.get $eoff)) (local.get $b)))
+                                    (then
+                                      (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                                      (return (local.get $cur))
+                                    )
+                                  )
+                                )
+                                (else
+                                  (if (call $lvl_list_eq (i32.load offset=0x00A00004 (local.get $eoff)) (local.get $a) (local.get $c))
+                                    (then
+                                      (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                                      (return (local.get $cur))
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                        (else
+                          ;; LitStr (tag 9)
+                          (if (call $str_eq (i32.load offset=0x00A00004 (local.get $eoff)) (local.get $a))
+                            (then
+                              (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                              (return (local.get $cur))
+                            )
+                          )
                         )
                       )
                     )
