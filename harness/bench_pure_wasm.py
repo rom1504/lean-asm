@@ -1,0 +1,789 @@
+#!/usr/bin/env python3
+"""Pure-Wasm standalone CLI end-to-end benchmark: lean-asm (WASI AOT & JIT) vs. Rust nanoda_bin.
+
+Zero-Python-at-runtime benchmark comparing standalone CLI invocations on identical
+Lean 4 NDJSON export files:
+  1. lean-asm Pure Wasm AOT:
+       corpora/wasmtime run --allow-precompiled build/lean_kernel_wasi.cwasm < <file.ndjson>
+  2. lean-asm Pure Wasm JIT:
+       corpora/wasmtime run build/lean_kernel_wasi.wasm < <file.ndjson>
+  3. nanoda_bin (Rust LTO, 1 thread):
+       corpora/nanoda_lib/target/release/nanoda_bin <cfg.json>
+
+Measures exact verdict (ACCEPT/REJECT), differential agreement (MATCH/DIVERGE),
+median wall-clock ms across --iters runs, peak RSS in MiB via os.wait4 ru_maxrss,
+binary sizes (.wasm KiB, .cwasm KiB vs nanoda_bin MiB), and true end-to-end
+speed ratio (nanoda_ms / lean_asm_aot_ms).
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD_DIR = ROOT / "build"
+WAT_DIR = ROOT / "wat"
+CORPORA_DIR = ROOT / "corpora"
+
+DEFAULT_WASMTIME = CORPORA_DIR / "wasmtime"
+DEFAULT_NANODA_BIN = CORPORA_DIR / "nanoda_lib" / "target" / "release" / "nanoda_bin"
+DEFAULT_WASM = BUILD_DIR / "lean_kernel_wasi.wasm"
+DEFAULT_CWASM = BUILD_DIR / "lean_kernel_wasi.cwasm"
+
+DEFAULT_BENCHMARKS: List[Tuple[str, Path]] = [
+    ("Empty", CORPORA_DIR / "nanoda_lib" / "test_resources" / "Empty" / "export"),
+    ("ProjFromProp", CORPORA_DIR / "nanoda_lib" / "test_resources" / "ProjFromProp" / "export"),
+    ("Init.Prelude", CORPORA_DIR / "Init.Prelude.ndjson"),
+    ("Init.Core", CORPORA_DIR / "Init.Core.ndjson"),
+]
+
+_CHECKED_RE = re.compile(r"Checked\s+(\d+)\s+declarations")
+
+
+@dataclass
+class EngineRun:
+  available: bool
+  verdict: str  # "ACCEPT", "REJECT", or "N/A"
+  ok: Optional[bool]
+  returncode: Optional[int]
+  median_ms: Optional[float]
+  min_ms: Optional[float]
+  all_ms: List[float]
+  peak_rss_mib: Optional[float]
+  checked_decls: Optional[int] = None
+  stdout: str = ""
+  stderr: str = ""
+  note: str = ""
+
+
+@dataclass
+class BenchmarkEntry:
+  name: str
+  path: str
+  input_bytes: int
+  diff: str  # "MATCH", "DIVERGE", or "N/A"
+  speed_ratio_aot: Optional[float]  # nanoda_median_ms / aot_median_ms
+  speed_ratio_jit: Optional[float]  # nanoda_median_ms / jit_median_ms
+  lean_asm_aot: EngineRun
+  lean_asm_jit: EngineRun
+  nanoda: EngineRun
+
+
+def _find_executable(explicit: Optional[Path], default: Path, fallback_names: Tuple[str, ...]) -> Optional[Path]:
+  if explicit is not None:
+    p = Path(explicit)
+    return p if p.is_file() else None
+  if default.is_file():
+    return default
+  for name in fallback_names:
+    found = shutil.which(name)
+    if found:
+      return Path(found)
+  return None
+
+
+def _get_wasmtime_version(wasmtime_bin: Optional[Path]) -> Optional[str]:
+  if wasmtime_bin is None or not wasmtime_bin.is_file():
+    return None
+  try:
+    proc = subprocess.run(
+        [str(wasmtime_bin), "--version"],
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    if proc.returncode == 0:
+      return proc.stdout.strip()
+  except OSError:
+    pass
+  return None
+
+
+def _run_subprocess_with_rusage(
+    cmd: List[str],
+    *,
+    stdin_path: Optional[Path] = None,
+    timeout: float = 120.0,
+) -> Tuple[int, float, float, str, str]:
+  """Run a command with optional file-backed stdin and return (rc, wall_ms, peak_rss_mib, stdout, stderr).
+
+  Uses direct file descriptors (no shell wrapper, no Python pipe I/O) and os.wait4
+  to measure exact per-process ru_maxrss of the child process.
+  """
+  f_in = open(stdin_path, "rb") if stdin_path is not None else subprocess.DEVNULL
+  try:
+    with tempfile.TemporaryFile() as f_out, tempfile.TemporaryFile() as f_err:
+      timed_out = False
+      t0 = time.perf_counter()
+      proc = subprocess.Popen(cmd, stdin=f_in, stdout=f_out, stderr=f_err)
+
+      def _on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+          proc.kill()
+        except OSError:
+          pass
+
+      timer = threading.Timer(timeout, _on_timeout)
+      timer.daemon = True
+      timer.start()
+      try:
+        if hasattr(os, "wait4"):
+          _, status, rusage = os.wait4(proc.pid, 0)
+          dt_ms = (time.perf_counter() - t0) * 1000.0
+          rc = os.waitstatus_to_exitcode(status)
+          proc.returncode = rc
+          # Linux ru_maxrss is in KiB; macOS ru_maxrss is in bytes.
+          rss_mib = (
+              rusage.ru_maxrss / (1024.0 * 1024.0)
+              if sys.platform == "darwin"
+              else rusage.ru_maxrss / 1024.0
+          )
+        else:
+          rc = proc.wait(timeout=timeout)
+          dt_ms = (time.perf_counter() - t0) * 1000.0
+          rss_mib = 0.0
+      finally:
+        timer.cancel()
+
+      if timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+      f_out.seek(0)
+      f_err.seek(0)
+      stdout = f_out.read().decode("utf-8", errors="replace")
+      stderr = f_err.read().decode("utf-8", errors="replace")
+      return rc, dt_ms, rss_mib, stdout, stderr
+  finally:
+    if stdin_path is not None and hasattr(f_in, "close"):
+      f_in.close()
+
+
+def _unavailable_run(note: str) -> EngineRun:
+  return EngineRun(
+      available=False,
+      verdict="N/A",
+      ok=None,
+      returncode=None,
+      median_ms=None,
+      min_ms=None,
+      all_ms=[],
+      peak_rss_mib=None,
+      note=note,
+  )
+
+
+def run_wasmtime_cli(
+    wasmtime_bin: Path,
+    artifact_path: Path,
+    ndjson_path: Path,
+    *,
+    aot: bool,
+    iters: int,
+    warmup: int,
+    timeout: float,
+) -> EngineRun:
+  """Benchmark lean-asm Pure Wasm (AOT or JIT) via standalone wasmtime CLI."""
+  cmd = [str(wasmtime_bin), "run"]
+  if aot:
+    cmd.append("--allow-precompiled")
+  cmd.append(str(artifact_path))
+
+  try:
+    for _ in range(max(0, warmup)):
+      _run_subprocess_with_rusage(cmd, stdin_path=ndjson_path, timeout=timeout)
+
+    all_ms: List[float] = []
+    peak_rss = 0.0
+    rc = 0
+    stdout = ""
+    stderr = ""
+    for _ in range(max(1, iters)):
+      rc, dt_ms, rss_mib, stdout, stderr = _run_subprocess_with_rusage(
+          cmd, stdin_path=ndjson_path, timeout=timeout
+      )
+      all_ms.append(dt_ms)
+      if rss_mib > peak_rss:
+        peak_rss = rss_mib
+
+    ok = rc == 0
+    return EngineRun(
+        available=True,
+        verdict="ACCEPT" if ok else "REJECT",
+        ok=ok,
+        returncode=rc,
+        median_ms=statistics.median(all_ms),
+        min_ms=min(all_ms),
+        all_ms=all_ms,
+        peak_rss_mib=peak_rss,
+        stdout=stdout.strip(),
+        stderr=stderr.strip(),
+    )
+  except subprocess.TimeoutExpired:
+    return EngineRun(
+        available=True,
+        verdict="REJECT",
+        ok=False,
+        returncode=-1,
+        median_ms=timeout * 1000.0,
+        min_ms=timeout * 1000.0,
+        all_ms=[],
+        peak_rss_mib=None,
+        note=f"timeout after {timeout:.1f}s",
+    )
+
+
+def run_nanoda_cli(
+    nanoda_bin: Path,
+    ndjson_path: Path,
+    *,
+    iters: int,
+    warmup: int,
+    timeout: float,
+) -> EngineRun:
+  """Benchmark Rust nanoda_bin (LTO, 1 thread) via temporary JSON config."""
+  cfg_obj = {
+      "export_file_path": str(ndjson_path.resolve()),
+      "num_threads": 1,
+      "unsafe_permit_all_axioms": True,
+      "unpermitted_axiom_hard_error": False,
+      "nat_extension": True,
+      "string_extension": True,
+      "print_success_message": True,
+      "print_axioms": False,
+  }
+
+  with tempfile.NamedTemporaryFile(
+      mode="w", suffix=".json", encoding="utf-8", delete=False
+  ) as tf:
+    json.dump(cfg_obj, tf)
+    cfg_path = Path(tf.name)
+
+  cmd = [str(nanoda_bin), str(cfg_path)]
+  try:
+    for _ in range(max(0, warmup)):
+      _run_subprocess_with_rusage(cmd, timeout=timeout)
+
+    all_ms: List[float] = []
+    peak_rss = 0.0
+    rc = 0
+    stdout = ""
+    stderr = ""
+    for _ in range(max(1, iters)):
+      rc, dt_ms, rss_mib, stdout, stderr = _run_subprocess_with_rusage(
+          cmd, timeout=timeout
+      )
+      all_ms.append(dt_ms)
+      if rss_mib > peak_rss:
+        peak_rss = rss_mib
+
+    checked_decls: Optional[int] = None
+    m = _CHECKED_RE.search(stdout)
+    if m:
+      checked_decls = int(m.group(1))
+
+    ok = rc == 0
+    return EngineRun(
+        available=True,
+        verdict="ACCEPT" if ok else "REJECT",
+        ok=ok,
+        returncode=rc,
+        median_ms=statistics.median(all_ms),
+        min_ms=min(all_ms),
+        all_ms=all_ms,
+        peak_rss_mib=peak_rss,
+        checked_decls=checked_decls,
+        stdout=stdout.strip(),
+        stderr=stderr.strip(),
+    )
+  except subprocess.TimeoutExpired:
+    return EngineRun(
+        available=True,
+        verdict="REJECT",
+        ok=False,
+        returncode=-1,
+        median_ms=timeout * 1000.0,
+        min_ms=timeout * 1000.0,
+        all_ms=[],
+        peak_rss_mib=None,
+        note=f"timeout after {timeout:.1f}s",
+    )
+  finally:
+    cfg_path.unlink(missing_ok=True)
+
+
+def ensure_wasi_artifacts(
+    wasm_path: Path,
+    cwasm_path: Path,
+    wasmtime_bin: Optional[Path],
+    *,
+    rebuild: bool = False,
+    quiet: bool = False,
+) -> Tuple[bool, bool, str]:
+  """Ensure build/lean_kernel_wasi.wasm and .cwasm exist.
+
+  Automatically invokes `harness/build.py --wasi --compile-aot` when
+  `wat/05_ndjson.wat` and `wat/06_wasi.wat` exist and artifacts are missing
+  (or --rebuild is set). Returns (has_wasm, has_cwasm, status_message).
+  """
+  wat_ndjson = WAT_DIR / "05_ndjson.wat"
+  wat_wasi = WAT_DIR / "06_wasi.wat"
+  can_autobuild = wat_ndjson.is_file() and wat_wasi.is_file()
+
+  need_build = rebuild or not wasm_path.is_file() or not cwasm_path.is_file()
+
+  if need_build and can_autobuild:
+    build_script = ROOT / "harness" / "build.py"
+    if not quiet:
+      print(
+          f"[build] Running {build_script.relative_to(ROOT)} --wasi --compile-aot ...",
+          file=sys.stderr,
+      )
+    proc = subprocess.run(
+        [sys.executable, str(build_script), "--wasi", "--compile-aot"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+      err_detail = (proc.stderr or proc.stdout).strip()
+      return (
+          wasm_path.is_file(),
+          cwasm_path.is_file(),
+          f"auto-build failed (rc={proc.returncode}): {err_detail}",
+      )
+
+  # Fallback: if .wasm exists now (or pre-existed) but .cwasm is still missing,
+  # compile it directly with standalone wasmtime.
+  if wasm_path.is_file() and not cwasm_path.is_file() and wasmtime_bin is not None:
+    if not quiet:
+      print(
+          f"[build] Compiling AOT {cwasm_path.name} with {wasmtime_bin.name} ...",
+          file=sys.stderr,
+      )
+    proc = subprocess.run(
+        [str(wasmtime_bin), "compile", str(wasm_path), "-o", str(cwasm_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+      err_detail = (proc.stderr or proc.stdout).strip()
+      return (
+          True,
+          False,
+          f"wasmtime compile failed (rc={proc.returncode}): {err_detail}",
+      )
+
+  has_wasm = wasm_path.is_file()
+  has_cwasm = cwasm_path.is_file()
+
+  if not has_wasm:
+    missing_wat = [
+        p.name for p in (wat_ndjson, wat_wasi) if not p.is_file()
+    ]
+    if missing_wat:
+      msg = (
+          f"{wasm_path.relative_to(ROOT) if wasm_path.is_relative_to(ROOT) else wasm_path} "
+          f"is not built yet (missing wat/{', wat/'.join(missing_wat)}). "
+          f"Once ready, run: python3 harness/build.py --wasi --compile-aot"
+      )
+    else:
+      msg = (
+          f"{wasm_path} not found. Run: python3 harness/build.py --wasi --compile-aot"
+      )
+    return has_wasm, has_cwasm, msg
+
+  if not has_cwasm:
+    return has_wasm, has_cwasm, f"{cwasm_path} not found (AOT skipped)."
+
+  return has_wasm, has_cwasm, "ok"
+
+
+def _compute_diff(aot: EngineRun, jit: EngineRun, nanoda: EngineRun) -> str:
+  verdicts: List[bool] = []
+  if aot.available and aot.ok is not None:
+    verdicts.append(aot.ok)
+  if jit.available and jit.ok is not None:
+    verdicts.append(jit.ok)
+  if nanoda.available and nanoda.ok is not None:
+    verdicts.append(nanoda.ok)
+  if len(verdicts) < 2:
+    return "N/A"
+  return "MATCH" if all(v == verdicts[0] for v in verdicts) else "DIVERGE"
+
+
+def _fmt_size_bytes(n: int) -> str:
+  if n >= 1024 * 1024:
+    return f"{n / (1024.0 * 1024.0):.1f} MiB"
+  if n >= 1024:
+    return f"{n / 1024.0:.1f} KiB"
+  return f"{n} B"
+
+
+def _fmt_ms(val: Optional[float]) -> str:
+  if val is None:
+    return "N/A"
+  if val >= 1000.0:
+    return f"{val:.1f}"
+  return f"{val:.2f}"
+
+
+def _fmt_rss(val: Optional[float]) -> str:
+  if val is None:
+    return "N/A"
+  return f"{val:.1f}"
+
+
+def _fmt_ratio(val: Optional[float]) -> str:
+  if val is None:
+    return "N/A"
+  return f"{val:.2f}x"
+
+
+def _print_table(
+    entries: List[BenchmarkEntry],
+    *,
+    wasm_bytes: Optional[int],
+    cwasm_bytes: Optional[int],
+    nanoda_bytes: Optional[int],
+    wasmtime_version: Optional[str],
+    iters: int,
+    status_msg: str,
+) -> None:
+  print("=" * 112)
+  print("lean-asm Pure-Wasm Standalone CLI Benchmark vs. Rust nanoda_bin (Zero-Python-at-Runtime)")
+  print("=" * 112)
+  print(f"Runtime : {wasmtime_version or 'wasmtime (not found)'} | iters={iters} (median wall-clock ms, peak RSS via os.wait4)")
+
+  size_parts: List[str] = []
+  if wasm_bytes is not None:
+    size_parts.append(f".wasm = {wasm_bytes / 1024.0:.1f} KiB ({wasm_bytes:,} B)")
+  else:
+    size_parts.append(".wasm = N/A (not built)")
+  if cwasm_bytes is not None:
+    size_parts.append(f".cwasm = {cwasm_bytes / 1024.0:.1f} KiB ({cwasm_bytes:,} B)")
+  else:
+    size_parts.append(".cwasm = N/A (not built)")
+  if nanoda_bytes is not None:
+    size_parts.append(f"nanoda_bin = {nanoda_bytes / (1024.0 * 1024.0):.2f} MiB ({nanoda_bytes:,} B)")
+  else:
+    size_parts.append("nanoda_bin = N/A")
+  print("Binaries: " + " | ".join(size_parts))
+
+  if nanoda_bytes is not None and wasm_bytes:
+    ratio_str = f"nanoda_bin / .wasm = {nanoda_bytes / wasm_bytes:.1f}x"
+    if cwasm_bytes:
+      ratio_str += f" | nanoda_bin / .cwasm = {nanoda_bytes / cwasm_bytes:.1f}x"
+    print(f"SizeRatio: {ratio_str}")
+
+  if status_msg and status_msg != "ok":
+    print(f"[NOTICE] {status_msg}")
+
+  print("-" * 112)
+  header = (
+      f"{'Benchmark':<22} {'Input':>9} "
+      f"{'AOT ms':>9} {'AOT RSS':>8} "
+      f"{'JIT ms':>9} {'JIT RSS':>8} "
+      f"{'nanoda ms':>10} {'nan RSS':>8} "
+      f"{'Speedup':>8} {'Verdict':>14}"
+  )
+  print(header)
+  print("-" * 112)
+
+  for e in entries:
+    verdict_parts: List[str] = []
+    if e.lean_asm_aot.available:
+      verdict_parts.append(e.lean_asm_aot.verdict)
+    elif e.lean_asm_jit.available:
+      verdict_parts.append(e.lean_asm_jit.verdict)
+    elif e.nanoda.available:
+      verdict_parts.append(e.nanoda.verdict)
+    else:
+      verdict_parts.append("N/A")
+
+    if e.diff != "N/A":
+      verdict_str = f"{verdict_parts[0]}/{e.diff}"
+    else:
+      verdict_str = verdict_parts[0]
+
+    row = (
+        f"{e.name:<22} {_fmt_size_bytes(e.input_bytes):>9} "
+        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9} {_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8} "
+        f"{_fmt_ms(e.lean_asm_jit.median_ms):>9} {_fmt_rss(e.lean_asm_jit.peak_rss_mib):>8} "
+        f"{_fmt_ms(e.nanoda.median_ms):>10} {_fmt_rss(e.nanoda.peak_rss_mib):>8} "
+        f"{_fmt_ratio(e.speed_ratio_aot):>8} {verdict_str:>14}"
+    )
+    print(row)
+
+    if e.diff == "DIVERGE":
+      print(
+          f"  [DIVERGE] AOT={e.lean_asm_aot.verdict}(rc={e.lean_asm_aot.returncode}) "
+          f"JIT={e.lean_asm_jit.verdict}(rc={e.lean_asm_jit.returncode}) "
+          f"nanoda={e.nanoda.verdict}(rc={e.nanoda.returncode})"
+      )
+      if e.lean_asm_aot.stderr:
+        print(f"    AOT stderr   : {e.lean_asm_aot.stderr.splitlines()[0][:120]}")
+      if e.nanoda.stderr:
+        print(f"    nanoda stderr: {e.nanoda.stderr.splitlines()[0][:120]}")
+
+  print("-" * 112)
+  print("Notes: RSS in MiB (os.wait4 ru_maxrss). Speedup = nanoda_ms / lean_asm_aot_ms (>1.00x means lean-asm AOT is faster).")
+
+  matched = sum(1 for e in entries if e.diff == "MATCH")
+  diverged = sum(1 for e in entries if e.diff == "DIVERGE")
+  compared = matched + diverged
+  if compared > 0:
+    print(f"Differential summary: {matched}/{compared} MATCH, {diverged} DIVERGE.")
+  print("=" * 112)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+  parser = argparse.ArgumentParser(
+      description="Zero-Python-at-runtime Pure-Wasm CLI benchmark vs. Rust nanoda_bin."
+  )
+  parser.add_argument(
+      "files",
+      nargs="*",
+      help="NDJSON export files to benchmark (defaults to Empty, ProjFromProp, Init.Prelude, Init.Core).",
+  )
+  parser.add_argument(
+      "--iters",
+      type=int,
+      default=3,
+      help="Timed iterations per engine (default: 3; median wall-clock ms reported).",
+  )
+  parser.add_argument(
+      "--warmup",
+      type=int,
+      default=0,
+      help="Warmup iterations per engine before timing (default: 0).",
+  )
+  parser.add_argument(
+      "--timeout",
+      type=float,
+      default=120.0,
+      help="Per-run timeout in seconds (default: 120.0).",
+  )
+  parser.add_argument(
+      "--wasm",
+      type=Path,
+      default=DEFAULT_WASM,
+      help=f"Path to WASI .wasm binary (default: {DEFAULT_WASM}).",
+  )
+  parser.add_argument(
+      "--cwasm",
+      type=Path,
+      default=DEFAULT_CWASM,
+      help=f"Path to precompiled AOT .cwasm binary (default: {DEFAULT_CWASM}).",
+  )
+  parser.add_argument(
+      "--wasmtime",
+      type=Path,
+      default=None,
+      help=f"Path to standalone wasmtime CLI (default: {DEFAULT_WASMTIME}).",
+  )
+  parser.add_argument(
+      "--nanoda-bin",
+      type=Path,
+      default=None,
+      help=f"Path to Rust nanoda_bin executable (default: {DEFAULT_NANODA_BIN}).",
+  )
+  parser.add_argument(
+      "--rebuild",
+      action="store_true",
+      help="Force rebuilding WASI .wasm and .cwasm via harness/build.py --wasi --compile-aot.",
+  )
+  parser.add_argument(
+      "--skip-jit",
+      action="store_true",
+      help="Skip Pure Wasm JIT runs (only run AOT and nanoda_bin).",
+  )
+  parser.add_argument(
+      "--skip-nanoda",
+      action="store_true",
+      help="Skip Rust nanoda_bin runs.",
+  )
+  parser.add_argument(
+      "--json",
+      action="store_true",
+      help="Emit machine-readable JSON report to stdout.",
+  )
+  args = parser.parse_args(argv)
+
+  wasmtime_bin = _find_executable(args.wasmtime, DEFAULT_WASMTIME, ("wasmtime",))
+  nanoda_bin = (
+      None
+      if args.skip_nanoda
+      else _find_executable(args.nanoda_bin, DEFAULT_NANODA_BIN, ("nanoda_bin", "nanoda_lib"))
+  )
+
+  has_wasm, has_cwasm, status_msg = ensure_wasi_artifacts(
+      args.wasm,
+      args.cwasm,
+      wasmtime_bin,
+      rebuild=args.rebuild,
+      quiet=args.json,
+  )
+
+  if wasmtime_bin is None and (has_wasm or has_cwasm):
+    status_msg = f"wasmtime CLI not found (checked {DEFAULT_WASMTIME} and PATH)"
+
+  # Resolve benchmark list
+  benchmarks: List[Tuple[str, Path]] = []
+  if args.files:
+    for raw in args.files:
+      p = Path(raw)
+      if not p.is_file():
+        print(f"ERROR: benchmark file not found: {p}", file=sys.stderr)
+        return 2
+      benchmarks.append((p.name, p))
+  else:
+    for label, p in DEFAULT_BENCHMARKS:
+      if p.is_file():
+        benchmarks.append((label, p))
+      else:
+        print(f"[WARN] default benchmark missing, skipping: {p}", file=sys.stderr)
+
+  if not benchmarks:
+    print("ERROR: no benchmark files found.", file=sys.stderr)
+    return 2
+
+  wasm_bytes = args.wasm.stat().st_size if has_wasm else None
+  cwasm_bytes = args.cwasm.stat().st_size if has_cwasm else None
+  nanoda_bytes = nanoda_bin.stat().st_size if nanoda_bin is not None else None
+  wasmtime_version = _get_wasmtime_version(wasmtime_bin)
+
+  entries: List[BenchmarkEntry] = []
+  for label, path in benchmarks:
+    input_bytes = path.stat().st_size
+
+    if has_cwasm and wasmtime_bin is not None:
+      aot_res = run_wasmtime_cli(
+          wasmtime_bin,
+          args.cwasm,
+          path,
+          aot=True,
+          iters=args.iters,
+          warmup=args.warmup,
+          timeout=args.timeout,
+      )
+    else:
+      aot_res = _unavailable_run(status_msg if status_msg != "ok" else "cwasm unavailable")
+
+    if not args.skip_jit and has_wasm and wasmtime_bin is not None:
+      jit_res = run_wasmtime_cli(
+          wasmtime_bin,
+          args.wasm,
+          path,
+          aot=False,
+          iters=args.iters,
+          warmup=args.warmup,
+          timeout=args.timeout,
+      )
+    else:
+      jit_note = "skipped via --skip-jit" if args.skip_jit else (status_msg if status_msg != "ok" else "wasm unavailable")
+      jit_res = _unavailable_run(jit_note)
+
+    if nanoda_bin is not None:
+      nanoda_res = run_nanoda_cli(
+          nanoda_bin,
+          path,
+          iters=args.iters,
+          warmup=args.warmup,
+          timeout=args.timeout,
+      )
+    else:
+      nanoda_res = _unavailable_run("skipped via --skip-nanoda" if args.skip_nanoda else "nanoda_bin not found")
+
+    diff = _compute_diff(aot_res, jit_res, nanoda_res)
+
+    speed_ratio_aot: Optional[float] = None
+    if (
+        nanoda_res.available
+        and aot_res.available
+        and nanoda_res.median_ms is not None
+        and aot_res.median_ms is not None
+        and aot_res.median_ms > 0
+    ):
+      speed_ratio_aot = nanoda_res.median_ms / aot_res.median_ms
+
+    speed_ratio_jit: Optional[float] = None
+    if (
+        nanoda_res.available
+        and jit_res.available
+        and nanoda_res.median_ms is not None
+        and jit_res.median_ms is not None
+        and jit_res.median_ms > 0
+    ):
+      speed_ratio_jit = nanoda_res.median_ms / jit_res.median_ms
+
+    entries.append(
+        BenchmarkEntry(
+            name=label,
+            path=str(path),
+            input_bytes=input_bytes,
+            diff=diff,
+            speed_ratio_aot=speed_ratio_aot,
+            speed_ratio_jit=speed_ratio_jit,
+            lean_asm_aot=aot_res,
+            lean_asm_jit=jit_res,
+            nanoda=nanoda_res,
+        )
+    )
+
+  if args.json:
+    payload: Dict[str, Any] = {
+        "wasmtime_version": wasmtime_version,
+        "iters": args.iters,
+        "warmup": args.warmup,
+        "status": status_msg,
+        "binaries": {
+            "wasm_path": str(args.wasm),
+            "wasm_bytes": wasm_bytes,
+            "wasm_kib": round(wasm_bytes / 1024.0, 2) if wasm_bytes is not None else None,
+            "cwasm_path": str(args.cwasm),
+            "cwasm_bytes": cwasm_bytes,
+            "cwasm_kib": round(cwasm_bytes / 1024.0, 2) if cwasm_bytes is not None else None,
+            "nanoda_path": str(nanoda_bin) if nanoda_bin is not None else None,
+            "nanoda_bytes": nanoda_bytes,
+            "nanoda_mib": round(nanoda_bytes / (1024.0 * 1024.0), 3) if nanoda_bytes is not None else None,
+            "size_ratio_wasm": round(nanoda_bytes / wasm_bytes, 2) if (nanoda_bytes and wasm_bytes) else None,
+            "size_ratio_cwasm": round(nanoda_bytes / cwasm_bytes, 2) if (nanoda_bytes and cwasm_bytes) else None,
+        },
+        "benchmarks": [asdict(e) for e in entries],
+    }
+    print(json.dumps(payload, indent=2))
+  else:
+    _print_table(
+        entries,
+        wasm_bytes=wasm_bytes,
+        cwasm_bytes=cwasm_bytes,
+        nanoda_bytes=nanoda_bytes,
+        wasmtime_version=wasmtime_version,
+        iters=args.iters,
+        status_msg=status_msg,
+    )
+
+  any_diverge = any(e.diff == "DIVERGE" for e in entries)
+  return 1 if any_diverge else 0
+
+
+if __name__ == "__main__":
+  sys.exit(main())
