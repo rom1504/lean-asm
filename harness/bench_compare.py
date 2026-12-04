@@ -6,7 +6,8 @@ Workloads:
      Eq + symm/trans/subst, Prod, Sigma, Sum, Option, List, And, Or, Exists, Quot,
      Even/Odd mutual inductive, and 50+ proofs (256-bit Nat rfl, structure-eta, etc.).
   2. Scaling stress tests: 500-decl and 2,000-decl generated theorem libraries.
-  3. Optional real lean4export file via --export <path.export>.
+  3. Real Lean 4 NDJSON exports via --ndjson <path.ndjson> (or auto-detected in --export)
+     and default corpora/Init.Prelude.ndjson, with head-to-head comparison vs. Rust nanoda_bin.
 """
 
 from __future__ import annotations
@@ -17,17 +18,23 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "harness"))
+if str(ROOT / "harness") not in sys.path:
+  sys.path.insert(0, str(ROOT / "harness"))
 
 import build
+import diff_oracle
+import ndjson
 import packer
 from packer import ExportBuilder
 import runner
 from runner import KernelRunner
+
+DEFAULT_PRELUDE_NDJSON = ROOT / "corpora" / "Init.Prelude.ndjson"
 
 
 # =============================================================================
@@ -1029,22 +1036,50 @@ def bench_workload(
   )
 
 
+def _is_ndjson_file(path: Path, text: Optional[str] = None) -> bool:
+  """Return True if `path` is a lean4export v3.0/v3.1 NDJSON export."""
+  if path.suffix.lower() == ".ndjson":
+    return True
+  if text is None:
+    with path.open("r", encoding="utf-8") as f:
+      for line in f:
+        s = line.lstrip()
+        if s:
+          return s.startswith('{"meta":') or s.startswith("{")
+    return False
+  for line in text.splitlines():
+    s = line.lstrip()
+    if s:
+      return s.startswith('{"meta":') or s.startswith("{")
+  return False
+
+
 def run_reference_checkers(export_path: Path) -> List[Tuple[str, Optional[float], str]]:
-  """If lean4checker or nanoda_lib is on PATH, time it on export_path."""
+  """If nanoda_bin or lean4checker is available, time it on export_path."""
   results: List[Tuple[str, Optional[float], str]] = []
-  for tool in ("nanoda_lib", "lean4checker"):
-    exe = shutil.which(tool)
-    if not exe:
-      results.append((tool, None, "not installed on PATH"))
-      continue
+  nanoda_exe = diff_oracle.find_nanoda_bin()
+  if nanoda_exe is not None and _is_ndjson_file(export_path):
+    try:
+      nres = diff_oracle.run_nanoda(export_path, nanoda_bin=nanoda_exe)
+      status = "OK" if nres.ok else f"exit={nres.returncode}"
+      results.append(("nanoda_bin", nres.wall_ms, status))
+    except Exception as exc:
+      results.append(("nanoda_bin", None, f"error: {exc}"))
+  else:
+    results.append(("nanoda_bin", None, "not built or non-NDJSON input"))
+
+  exe = shutil.which("lean4checker")
+  if not exe:
+    results.append(("lean4checker", None, "not installed on PATH"))
+  else:
     t0 = time.perf_counter()
     try:
       proc = subprocess.run([exe, str(export_path)], capture_output=True, text=True, timeout=120)
       dt_ms = (time.perf_counter() - t0) * 1000.0
       status = "OK" if proc.returncode == 0 else f"exit={proc.returncode}"
-      results.append((tool, dt_ms, status))
+      results.append(("lean4checker", dt_ms, status))
     except Exception as exc:
-      results.append((tool, None, f"error: {exc}"))
+      results.append(("lean4checker", None, f"error: {exc}"))
   return results
 
 
@@ -1060,11 +1095,123 @@ def count_decls_in_binary(data: bytes) -> int:
   return total
 
 
+@dataclass
+class HeadToHeadRow:
+  label: str
+  decls: int
+  verdict: str
+  lean_ok: bool
+  lean_err: str
+  pack_ms: float
+  aot_ms: float
+  nanoda_ms: Optional[float]
+  nanoda_ok: Optional[bool]
+  nanoda_rss_mib: Optional[float]
+  nanoda_bytes: Optional[int]
+  wasm_bytes: int
+
+
+def _print_head_to_head_table(rows: List[HeadToHeadRow]) -> None:
+  print("\nHead-to-Head vs. Rust nanoda_bin (real Lean 4 NDJSON corpora)")
+  header = (
+      f"{'Corpus':<30} {'Decls':>6} {'Verdict':<26} "
+      f"{'Pack ms':>9} {'AOT ms':>8} {'nanoda ms':>10} {'Speedup':>9} {'nanoda RSS':>10}"
+  )
+  print(header)
+  print("-" * len(header))
+  for r in rows:
+    if r.nanoda_ms is not None and r.aot_ms > 0:
+      speedup_s = f"{(r.nanoda_ms / r.aot_ms):.2f}x"
+    else:
+      speedup_s = "n/a"
+    nanoda_ms_s = f"{r.nanoda_ms:>10.2f}" if r.nanoda_ms is not None else f"{'n/a':>10}"
+    rss_s = f"{r.nanoda_rss_mib:>8.2f}M" if r.nanoda_rss_mib is not None else f"{'n/a':>9}"
+    print(
+        f"{r.label:<30} {r.decls:>6} {r.verdict:<26} "
+        f"{r.pack_ms:>9.2f} {r.aot_ms:>8.2f} {nanoda_ms_s} {speedup_s:>9} {rss_s:>10}"
+    )
+  if rows and rows[0].nanoda_bytes:
+    wasm_kb = rows[0].wasm_bytes / 1024.0
+    na_mb = rows[0].nanoda_bytes / (1024.0 * 1024.0)
+    ratio = rows[0].nanoda_bytes / rows[0].wasm_bytes if rows[0].wasm_bytes else 0.0
+    print(
+        f"Binary size: lean-asm={wasm_kb:.1f} KiB (.wasm) vs. "
+        f"nanoda_bin={na_mb:.2f} MiB ({ratio:.1f}x smaller)"
+    )
+
+
 def main() -> int:
   parser = argparse.ArgumentParser(description="lean-asm Head-to-Head Benchmark Harness")
-  parser.add_argument("--export", type=Path, default=None, help="Optional real lean4export file to benchmark")
+  parser.add_argument(
+      "--export",
+      type=Path,
+      default=None,
+      help="Optional real lean4export file (legacy text or auto-detected NDJSON)",
+  )
+  parser.add_argument(
+      "--ndjson",
+      type=Path,
+      default=None,
+      help="Optional real lean4export v3.0/v3.1 NDJSON file for head-to-head vs. nanoda_bin",
+  )
+  parser.add_argument(
+      "--prefix",
+      type=int,
+      default=None,
+      help="Optional declaration prefix cap for --ndjson / NDJSON --export",
+  )
   parser.add_argument("--iters", type=int, default=3, help="Timing iterations for Fuel-OFF JIT/AOT")
   args = parser.parse_args()
+
+  # Resolve real NDJSON targets (explicit --ndjson, auto-detected --export, or default Init.Prelude)
+  ndjson_targets: List[Tuple[str, Path, Optional[int]]] = []
+  legacy_export_path: Optional[Path] = None
+
+  if args.ndjson is not None:
+    lbl = diff_oracle._display_name(args.ndjson)
+    if args.prefix is not None:
+      lbl += f"[:{args.prefix}]"
+    ndjson_targets.append((lbl, args.ndjson, args.prefix))
+
+  if args.export is not None:
+    if _is_ndjson_file(args.export):
+      lbl = diff_oracle._display_name(args.export)
+      if args.prefix is not None:
+        lbl += f"[:{args.prefix}]"
+      ndjson_targets.append((lbl, args.export, args.prefix))
+    else:
+      legacy_export_path = args.export
+
+  if not ndjson_targets and DEFAULT_PRELUDE_NDJSON.is_file():
+    lbl = DEFAULT_PRELUDE_NDJSON.name
+    if args.prefix is not None:
+      lbl += f"[:{args.prefix}]"
+    ndjson_targets.append((lbl, DEFAULT_PRELUDE_NDJSON, args.prefix))
+
+  # Run nanoda_bin on NDJSON targets BEFORE loading Wasmtime so Linux ru_maxrss is exact.
+  nanoda_exe = diff_oracle.find_nanoda_bin()
+  pre_nanoda: List[Tuple[str, Path, Optional[int], str, Optional[diff_oracle.NanodaResult]]] = []
+  tmp_files: List[Path] = []
+  try:
+    for lbl, npath, pref in ndjson_targets:
+      if not npath.is_file():
+        raise FileNotFoundError(f"NDJSON export not found: {npath}")
+      if pref is not None:
+        sliced_text, _ = diff_oracle.slice_ndjson_prefix(npath.read_text(encoding="utf-8"), pref)
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".ndjson", encoding="utf-8", delete=False
+        ) as tf:
+          tf.write(sliced_text)
+          tmp_p = Path(tf.name)
+        tmp_files.append(tmp_p)
+        na_res = diff_oracle.run_nanoda(tmp_p, nanoda_bin=nanoda_exe) if nanoda_exe else None
+        pre_nanoda.append((lbl, npath, pref, sliced_text, na_res))
+      else:
+        na_res = diff_oracle.run_nanoda(npath, nanoda_bin=nanoda_exe) if nanoda_exe else None
+        pre_nanoda.append((lbl, npath, pref, "", na_res))
+  finally:
+    for tp in tmp_files:
+      tp.unlink(missing_ok=True)
 
   print("Assembling lean-asm kernel...")
   wasm_bytes, _ = build.assemble()
@@ -1091,14 +1238,60 @@ def main() -> int:
     sb = build_scaling_library(n)
     workloads.append((f"Scaling-{n} decls", sb.build(), sb.decl_count))
 
-  if args.export is not None:
-    text = args.export.read_text(encoding="utf-8")
+  if legacy_export_path is not None:
+    text = legacy_export_path.read_text(encoding="utf-8")
     t_pack0 = time.perf_counter()
     packed = packer.pack_lean4export(text)
     t_pack_ms = (time.perf_counter() - t_pack0) * 1000.0
     n_decls = count_decls_in_binary(packed)
-    print(f"Packed {args.export.name}: {len(packed)/1024:.1f} KiB, {n_decls} decls in {t_pack_ms:.2f} ms\n")
-    workloads.append((f"Export: {args.export.name}", packed, n_decls))
+    print(f"Packed {legacy_export_path.name}: {len(packed)/1024:.1f} KiB, {n_decls} decls in {t_pack_ms:.2f} ms\n")
+    workloads.append((f"Export: {legacy_export_path.name}", packed, n_decls))
+
+  # Pack NDJSON targets and evaluate head-to-head vs nanoda_bin
+  h2h_rows: List[HeadToHeadRow] = []
+  for lbl, npath, pref, sliced_text, na_res in pre_nanoda:
+    src = sliced_text if pref is not None else npath
+    t_pack0 = time.perf_counter()
+    packed, meta = ndjson.pack_ndjson(src)
+    pack_ms = (time.perf_counter() - t_pack0) * 1000.0
+    dcount = meta["decl_count"]
+
+    # Warmup + timed AOT runs
+    res = r_aot.check_binary(packed, reinit=True)
+    aot_times = [res.wall_ms]
+    for _ in range(max(1, args.iters)):
+      ra = r_aot.check_binary(packed, reinit=True)
+      aot_times.append(ra.wall_ms)
+      res = ra
+    aot_ms = min(aot_times)
+
+    if res.ok:
+      workloads.append((f"NDJSON: {lbl}"[:30], packed, dcount))
+
+    if na_res is not None:
+      if res.ok == na_res.ok:
+        verdict = "MATCH (OK)" if res.ok else f"MATCH ({res.err_name})"
+      else:
+        verdict = f"DIVERGE ({res.err_name})" if not res.ok else "DIVERGE (lean OK)"
+    else:
+      verdict = "ACCEPT" if res.ok else f"REJECT ({res.err_name})"
+
+    h2h_rows.append(
+        HeadToHeadRow(
+            label=lbl[:30],
+            decls=dcount,
+            verdict=verdict[:26],
+            lean_ok=res.ok,
+            lean_err=res.err_name,
+            pack_ms=pack_ms,
+            aot_ms=aot_ms,
+            nanoda_ms=na_res.wall_ms if na_res else None,
+            nanoda_ok=na_res.ok if na_res else None,
+            nanoda_rss_mib=na_res.peak_rss_mib if na_res else None,
+            nanoda_bytes=na_res.binary_bytes if na_res else None,
+            wasm_bytes=len(wasm_bytes),
+        )
+    )
 
   rows: List[BenchRow] = []
   for wname, payload, dcount in workloads:
@@ -1118,9 +1311,12 @@ def main() -> int:
         f"{r.hit_rate:>5.1f}% {r.peak_mib:>5.1f}M"
     )
 
-  if args.export is not None:
-    print("\nReference checkers on", args.export)
-    for tool, dt_ms, status in run_reference_checkers(args.export):
+  if h2h_rows:
+    _print_head_to_head_table(h2h_rows)
+
+  if legacy_export_path is not None:
+    print("\nReference checkers on", legacy_export_path)
+    for tool, dt_ms, status in run_reference_checkers(legacy_export_path):
       if dt_ms is not None:
         print(f"  {tool:<16} {dt_ms:>8.2f} ms  ({status})")
       else:

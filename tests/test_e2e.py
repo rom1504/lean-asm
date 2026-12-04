@@ -12,6 +12,8 @@ sys.path.insert(0, str(ROOT / "harness"))
 
 import bench_compare
 import build
+import diff_oracle
+import ndjson
 import packer
 from packer import ExportBuilder
 import runner
@@ -591,6 +593,40 @@ class TestLeanAsmE2E(unittest.TestCase):
         f"[Mini-Prelude corpus] Expected ACCEPT, got ret={res.ret} err={res.err_name} "
         f"(a={res.err_a}, b={res.err_b})",
     )
+
+  def test_13_real_lean4_oracle_samples(self):
+    # Real Lean 4 NDJSON exports from nanoda_lib test_resources, cross-checked vs. nanoda_bin
+    test_res_dir = ROOT / "corpora" / "nanoda_lib" / "test_resources"
+    empty_path = test_res_dir / "Empty" / "export"
+    proj_path = test_res_dir / "ProjFromProp" / "export"
+    if not (empty_path.is_file() and proj_path.is_file()):
+      self.skipTest("corpora/nanoda_lib/test_resources not present")
+
+    nanoda_exe = diff_oracle.find_nanoda_bin()
+
+    # 1. Empty/export -> ACCEPT (matches nanoda_bin)
+    empty_bin, empty_meta = ndjson.pack_ndjson(empty_path)
+    self.assertEqual(empty_meta["decl_count"], 0)
+    res_empty = self.runner.check_binary(empty_bin)
+    self.assertTrue(res_empty.canaries_ok, "[Empty/export] Canaries corrupted!")
+    self.assertTrue(
+        res_empty.ok,
+        f"[Empty/export] Expected ACCEPT, got ret={res_empty.ret} err={res_empty.err_name}",
+    )
+    if nanoda_exe is not None:
+      na_empty = diff_oracle.run_nanoda(empty_path, nanoda_bin=nanoda_exe)
+      self.assertTrue(na_empty.ok, f"[Empty/export] nanoda_bin failed: rc={na_empty.returncode}")
+      self.assertEqual(res_empty.ok, na_empty.ok, "[Empty/export] Verdict diverged from nanoda_bin")
+
+    # 2. ProjFromProp/export -> REJECT with ERR_INVALID_PROJ (matches nanoda_bin)
+    proj_bin, proj_meta = ndjson.pack_ndjson(proj_path)
+    self.assertGreater(proj_meta["decl_count"], 0)
+    res_proj = self._check_reject(proj_bin, "ProjFromProp/export", expected_err=10)
+    self.assertEqual(res_proj.err_name, "ERR_INVALID_PROJ")
+    if nanoda_exe is not None:
+      na_proj = diff_oracle.run_nanoda(proj_path, nanoda_bin=nanoda_exe)
+      self.assertFalse(na_proj.ok, "[ProjFromProp/export] nanoda_bin unexpectedly accepted!")
+      self.assertEqual(res_proj.ok, na_proj.ok, "[ProjFromProp/export] Verdict diverged from nanoda_bin")
 
   # ===========================================================================
   # ADVERSARIAL NEGATIVE SOUNDNESS TESTS (MUST BE REJECTED)
