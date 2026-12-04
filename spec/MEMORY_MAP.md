@@ -1,95 +1,40 @@
-# Linear Memory Map (`lean-asm`)
+# Linear Memory Map (`lean-asm` — Wave 5 Mathlib-Scale 1.06 GiB Wasm32 Layout)
 
-Total initial Wasm linear memory: **64 MiB** (`1024` pages of 64 KiB, `0x0000_0000` .. `0x03FF_FFFF`).
-All multi-byte integers are little-endian `u32` (`i32` in WAT).
+Total initial Wasm32 linear memory: **1,088 MiB** (`17,408` pages of 64 KiB, `0x0000_0000` .. `0x43FF_FFFF`).
+Linux demand-paging only faults in pages actually written, so small exports (`Init.Prelude`) stay ~50 MiB RSS while full `Init` (332 MiB) and Mathlib slices scale seamlessly up to **16.7M `Expr`s** and **524k `Decl`s**.
 
 ## 1. Region Layout & Canaries
 
 Every major region is preceded by a 4-byte canary word (`0xDEADBEEF`) at `region_base - 4` (for regions `>= 0x0001_0000`).
-`$check_canaries() -> i32` returns `1` if all canaries are intact, `0` if any was overwritten.
+`$check_canaries() -> i32` returns `1` if all 16 canaries are intact, `0` if any was overwritten.
 
-| Region | Base | End (excl.) | Size | Notes |
+| Region | Base | End (excl.) | Size | Capacity / Mask (strictly below canary at `end - 4`) |
 | :--- | :--- | :--- | :--- | :--- |
-| Reserved / Error / Stats | `0x0000_0000` | `0x0001_0000` | 64 KiB | `0x0000`: err_code, `0x0004`: err_a, `0x0008`: err_b, `0x0010..0x003F`: stats |
-| String Arena | `0x0001_0000` | `0x0020_0000` | ~2 MiB | 4-byte aligned `[u32 len][utf8 bytes...]` |
-| Name Arena | `0x0020_0000` | `0x0040_0000` | 2 MiB | 16 B/node, max 131,072 (`NameId = 0` is `anonymous`) |
-| Name Hash Table | `0x0040_0000` | `0x0060_0000` | 2 MiB | 524,288 `u32` slots (mask `0x7FFFF`, empty = `0`; interned `NameId >= 1`) |
-| Level Arena | `0x0060_0000` | `0x0080_0000` | 2 MiB | 16 B/node, max 131,072 (`LevelId = 0` is `zero`) |
-| Level Hash Table | `0x0080_0000` | `0x00A0_0000` | 2 MiB | 524,288 `u32` slots (mask `0x7FFFF`, empty = `0`; interned `LevelId >= 1`) |
-| Expr Arena | `0x00A0_0000` | `0x01A0_0000` | 16 MiB | 32 B/node, max 524,288 (`ExprId = 0` is NULL; valid `>= 1`) |
-| Expr Hash Table | `0x01A0_0000` | `0x01E0_0000` | 4 MiB | 1,048,576 `u32` slots (mask `0xFFFFF`, empty = `0`) |
-| Aux List Arena | `0x01E0_0000` | `0x0200_0000` | 2 MiB | Bump-allocated `u32` arrays (level lists, lparams, ctor/rec lists) |
-| Decl Arena | `0x0200_0000` | `0x0220_0000` | 2 MiB | 64 B/decl, max 32,768 (`DeclId = 0` is NULL; valid `>= 1`) |
-| Env Hash Table | `0x0220_0000` | `0x0240_0000` | 2 MiB | 524,288 `u32` slots (`NameId -> DeclId`, mask `0x7FFFF`, empty = `0`) |
-| WHNF Cache | `0x0240_0000` | `0x0250_0000` | 1 MiB | 65,536 entries × 16 B: `[expr_id, result_id, epoch, 0]` (mask `0xFFFF`) |
-| InferType Cache | `0x0250_0000` | `0x0260_0000` | 1 MiB | 65,536 entries × 16 B: `[expr_id, lctx_sp, type_id, epoch]` (mask `0xFFFF`) |
-| IsDefEq Cache | `0x0260_0000` | `0x0270_0000` | 1 MiB | 65,536 entries × 16 B: `[e1, e2, res_plus_1, epoch]` (mask `0xFFFF`) |
-| Subst Cache | `0x0270_0000` | `0x0280_0000` | 1 MiB | 65,536 entries × 16 B: `[expr_id, offset, result_id, epoch]` (mask `0xFFFF`) |
-| Local Context (`lctx`) | `0x0280_0000` | `0x02A0_0000` | 2 MiB | 16 B/entry (`fvar_id >= 1`, `addr = LCTX_BASE + (fvar_id << 4)`) |
-| Work Stack A | `0x02A0_0000` | `0x02C0_0000` | 2 MiB | Explicit stack for `instantiate`/`lift`/`abstract` & `whnf` spine |
-| Work Stack B | `0x02C0_0000` | `0x02E0_0000` | 2 MiB | Explicit stack for `is_def_eq` & `infer_type` |
-| IO Scratch / ID Maps | `0x02E0_0000` | `0x0300_0000` | 2 MiB | Export file index -> internal `NameId`/`LevelId`/`ExprId` maps |
-| Input Buffer | `0x0300_0000` | `0x0400_0000` | 16 MiB | Host writes binary export payload here before calling `$check_binary` |
+| Reserved / Error / Stats / WASI | `0x0000_0000` | `0x0001_0000` | 64 KiB | `0x0000`: err, `0x0010..0x003F`: stats/flags, `0x0100..`: WASI iov/buf |
+| String Arena | `0x0001_0000` | `0x0200_0000` | ~32 MiB | 4B-aligned `[u32 len][utf8...]`, OOM guard `0x01FF_FFF0` |
+| Name Arena | `0x0200_0000` | `0x0400_0000` | 32 MiB | 16 B/node, max **2,097,151** (`NameId = 0` is `anonymous`) |
+| Name Hash Table | `0x0400_0000` | `0x0500_0000` | 16 MiB | **4,194,303** `u32` slots (`0..0x3FFFFE`, empty = `0`) |
+| Level Arena | `0x0500_0000` | `0x0600_0000` | 16 MiB | 16 B/node, max **1,048,575** (`LevelId = 0` is `zero`) |
+| Level Hash Table | `0x0600_0000` | `0x0680_0000` | 8 MiB | **2,097,151** `u32` slots (`0..0x1FFFFE`, empty = `0`) |
+| Expr Arena | `0x0680_0000` | `0x2680_0000` | 512 MiB | 32 B/node, max **16,777,215** (`ExprId = 0` is NULL; valid `>= 1`) |
+| Expr Hash Table | `0x2680_0000` | `0x2E80_0000` | 128 MiB | **33,554,431** `u32` slots (`0..0x1FFFFFE`, empty = `0`) |
+| Aux List Arena | `0x2E80_0000` | `0x3280_0000` | 64 MiB | Bump-allocated `u32` arrays, OOM guard `0x327F_FFF0` |
+| Decl Arena | `0x3280_0000` | `0x3480_0000` | 32 MiB | 64 B/decl, max **524,287** (`DeclId = 0` is NULL; valid `>= 1`) |
+| Env Hash Table | `0x3480_0000` | `0x3500_0000` | 8 MiB | **2,097,151** `u32` slots (`NameId -> DeclId`, `0..0x1FFFFE`, empty = `0`) |
+| WHNF Cache | `0x3500_0000` | `0x3600_0000` | 16 MiB | 2-way, **524,287** sets × 2 ways × 16 B (`set 0..0x7FFFE`) |
+| InferType Cache | `0x3600_0000` | `0x3700_0000` | 16 MiB | **1,048,575** entries × 16 B (`0..0xFFFFE`) |
+| IsDefEq Cache | `0x3700_0000` | `0x3800_0000` | 16 MiB | 2-way, **524,287** sets × 2 ways × 16 B (`set 0..0x7FFFE`) |
+| Subst Cache | `0x3800_0000` | `0x3900_0000` | 16 MiB | **1,048,575** entries × 16 B (`0..0xFFFFE`) |
+| Local Context (`lctx`) | `0x3900_0000` | `0x3A00_0000` | 16 MiB | 16 B/entry, max **1,048,574** locals (`fvar_id >= 1`) |
+| Work Stack A | `0x3A00_0000` | `0x3B00_0000` | 16 MiB | Explicit stack for `instantiate`/`lift`/`abstract` & `whnf` spine (guard `0x3AFF_FFF0`) |
+| Work Stack B | `0x3B00_0000` | `0x3C00_0000` | 16 MiB | Explicit stack for `is_def_eq` & `infer_type` (guard `0x3BFF_FFF0`) |
+| IO Scratch / ID Maps | `0x3C00_0000` | `0x4200_0000` | 96 MiB | Name map (`0x3C00_0000`, 2M `u32`s), Level map (`0x3C80_0000`, 1M `u32`s), Expr map (`0x3CC0_0000`, 16M `u32`s), Temp scratch (`0x40C0_0000..0x41FF_FFF0`, 20 MiB) |
+| Input / Stream Buffer | `0x4200_0000` | `0x4400_0000` | 32 MiB | Binary payload (`04_io.wat`) or streaming NDJSON line buffer (`06_wasi.wat` / `05_ndjson.wat`) |
 
-## 2. Node Binary Layouts
+## 2. Node Binary Layouts (Unchanged from Wave 1–4)
 
-### Name Node (16 bytes, `addr = 0x0020_0000 + (id << 4)`)
-- `+0`: `tag` (`0 = Anon`, `1 = Str`, `2 = Num`)
-- `+4`: `parent` (`NameId`)
-- `+8`: `payload` (String Arena byte offset for `Str`; `u32` value for `Num`; `0` for `Anon`)
-- `+12`: `hash` (`u32`)
-
-### Level Node (16 bytes, `addr = 0x0060_0000 + (id << 4)`)
-- `+0`: `tag` (`0 = Zero`, `1 = Succ`, `2 = Max`, `3 = IMax`, `4 = Param`)
-- `+4`: `a` (child `LevelId` for `Succ`/`Max`/`IMax`; `NameId` for `Param`; `0` for `Zero`)
-- `+8`: `b` (second child `LevelId` for `Max`/`IMax`; `0` otherwise)
-- `+12`: `hash` (`u32`)
-
-### Expr Node (32 bytes, `addr = 0x00A0_0000 + (id << 5)`, `id >= 1`)
-- `+0`: `tag`:
-  - `0 = BVar` (`a = index`)
-  - `1 = FVar` (`a = fvar_id` in `lctx`)
-  - `2 = Sort` (`a = LevelId`)
-  - `3 = Const` (`a = NameId`, `b = aux_levels_off`, `c = levels_len`)
-  - `4 = App` (`a = fn ExprId`, `b = arg ExprId`)
-  - `5 = Lam` (`a = binder_name`, `b = domain ExprId`, `c = body ExprId`, `d = binder_info`)
-  - `6 = ForallE` (`a = binder_name`, `b = domain ExprId`, `c = body ExprId`, `d = binder_info`)
-  - `7 = LetE` (`a = decl_name`, `b = type ExprId`, `c = value ExprId`, `d = body ExprId`)
-  - `8 = LitNat` (`a = u32 low`, `b = u32 high`)
-  - `9 = LitStr` (`a = string_offset`)
-  - `10 = Proj` (`a = struct_name`, `b = field_idx`, `c = struct_expr ExprId`)
-  - `11 = MData` (`a = inner ExprId`)
-- `+4`: `a` (`u32`)
-- `+8`: `b` (`u32`)
-- `+12`: `c` (`u32`)
-- `+16`: `d` (`u32`)
-- `+20`: `hash` (`u32`)
-- `+24`: `loose_bvar_range` (`u32`: `0` = closed; else strictly `> max_loose_bvar`)
-- `+28`: `flags` (`u32`: bit 0 = `has_fvar`)
-
-### Decl Node (64 bytes, `addr = 0x0200_0000 + (id << 6)`, `id >= 1`)
-- `+0`: `kind` (`1=Axiom, 2=Def, 3=Thm, 4=Opaque, 5=Quot, 6=Induct, 7=Ctor, 8=Rec`)
-- `+4`: `name` (`NameId`)
-- `+8`: `lparams_off` (byte offset in Aux List Arena)
-- `+12`: `lparams_len` (`u32`)
-- `+16`: `type` (`ExprId`)
-- `+20`: `value` (`ExprId` for Def/Thm/Opaque; `ind_name NameId` for Ctor/Rec)
-- `+24`: `hints` (Def: height `u32`, `0`=opaque, `0xFFFFFFFF`=abbrev; Induct: `num_params`; Ctor: `ctor_idx`; Rec: `num_params`)
-- `+28`: `extra1` (Induct: `num_indices`; Ctor: `num_params`; Rec: `num_indices`)
-- `+32`: `extra2` (Induct: `num_ctors`; Ctor: `num_fields`; Rec: `num_motives`)
-- `+36`: `extra3` (Induct: `ctors_off` in Aux; Rec: `num_minors`)
-- `+40`: `extra4` (Induct: `flags` bit0=rec, bit1=refl, bit2=unsafe, bit3=k_rule; Rec: `rules_off` in Aux)
-- `+44`: `extra5` (Rec: `num_rules`; Ctor: `ind_decl_id`)
-- `+48`: `extra6` (Rec: `k_rule` flag)
-- `+52..+63`: reserved
-
-### Recursor Rule Entry (in Aux List Arena, 12 bytes each = 3 `u32`s)
-- `+0`: `ctor_name` (`NameId`)
-- `+4`: `num_fields` (`u32`)
-- `+8`: `rhs` (`ExprId`)
-
-### Local Context Entry (16 bytes, `addr = 0x0280_0000 + (fvar_id << 4)`, `fvar_id >= 1`)
-- `+0`: `type` (`ExprId`)
-- `+4`: `value` (`ExprId`, `0` if local binder without value, non-zero for `let` local)
-- `+8`: `name` (`NameId`)
-- `+12`: `binder_info` (`u32`)
+- **Name Node (16 B)**: `addr = 0x0200_0000 + (id << 4)` (`+0 tag, +4 parent, +8 payload, +12 hash`)
+- **Level Node (16 B)**: `addr = 0x0500_0000 + (id << 4)` (`+0 tag, +4 a, +8 b, +12 hash`)
+- **Expr Node (32 B)**: `addr = 0x0680_0000 + (id << 5)` (`+0 tag, +4 a, +8 b, +12 c, +16 d, +20 hash, +24 loose_bvar_range, +28 flags`)
+- **Decl Node (64 B)**: `addr = 0x3280_0000 + (id << 6)` (`+0 kind, +4 name, +8 lparams_off, +12 lparams_len, +16 type, +20 value, +24 hints, +28..+48 extra1..6`)
+- **Local Context Entry (16 B)**: `addr = 0x3900_0000 + (fvar_id << 4)` (`+0 type, +4 value, +8 name, +12 binder_info`)
