@@ -15,7 +15,7 @@ STUBS_AND_EXPORTS = r"""
   ;; Minimal Track 1 & Track 2 stubs for standalone Track 3 testing
   ;; ===========================================================================
 
-  ;; --- Names (linear dedup in Name Arena 0x00200000, 16B/node) ---
+  ;; --- Names (linear dedup in Name Arena 0x02000000, 16B/node) ---
   (func $st_str_eq (param $a i32) (param $b i32) (result i32)
     (local $la i32)
     (local $lb i32)
@@ -50,7 +50,7 @@ STUBS_AND_EXPORTS = r"""
     (block $done
       (loop $lp
         (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
-        (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $i) (i32.const 4))))
+        (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $i) (i32.const 4))))
         (if (i32.and
               (i32.eq (i32.load (local.get $addr)) (i32.const 1))
               (i32.eq (i32.load (i32.add (local.get $addr) (i32.const 4))) (local.get $parent)))
@@ -66,7 +66,7 @@ STUBS_AND_EXPORTS = r"""
     )
     (local.set $id (local.get $cnt))
     (global.set $g_name_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $id) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (i32.const 1))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $parent))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $str_off))
@@ -74,7 +74,7 @@ STUBS_AND_EXPORTS = r"""
     (local.get $id)
   )
 
-  ;; --- Levels (linear dedup in Level Arena 0x00600000, 16B/node) ---
+  ;; --- Levels (linear dedup in Level Arena 0x05000000, 16B/node) ---
   (func $st_lvl_mk (param $tag i32) (param $a i32) (param $b i32) (result i32)
     (local $i i32)
     (local $cnt i32)
@@ -86,7 +86,7 @@ STUBS_AND_EXPORTS = r"""
     (block $done
       (loop $lp
         (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
-        (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $i) (i32.const 4))))
+        (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $i) (i32.const 4))))
         (if (i32.and
               (i32.and
                 (i32.eq (i32.load (local.get $addr)) (local.get $tag))
@@ -100,7 +100,7 @@ STUBS_AND_EXPORTS = r"""
     )
     (local.set $id (local.get $cnt))
     (global.set $g_level_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $id) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (local.get $tag))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $a))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $b))
@@ -132,12 +132,12 @@ STUBS_AND_EXPORTS = r"""
   )
 
   (func $level_is_zero (param $l i32) (result i32)
-    (i32.eqz (i32.load (i32.add (i32.const 0x00600000) (i32.shl (local.get $l) (i32.const 4)))))
+    (i32.eqz (i32.load (i32.add (i32.const 0x05000000) (i32.shl (local.get $l) (i32.const 4)))))
   )
 
   (func $level_is_nonzero (param $l i32) (result i32)
     (local $tag i32)
-    (local.set $tag (i32.load (i32.add (i32.const 0x00600000) (i32.shl (local.get $l) (i32.const 4)))))
+    (local.set $tag (i32.load (i32.add (i32.const 0x05000000) (i32.shl (local.get $l) (i32.const 4)))))
     (if (i32.eq (local.get $tag) (i32.const 1)) (then (return (i32.const 1))))
     (i32.const 0)
   )
@@ -149,9 +149,9 @@ STUBS_AND_EXPORTS = r"""
     (local.set $cur (local.get $l))
     (block $done
       (loop $lp
-        (br_if $done (i32.ne (i32.load (i32.add (i32.const 0x00600000) (i32.shl (local.get $cur) (i32.const 4)))) (i32.const 1)))
+        (br_if $done (i32.ne (i32.load (i32.add (i32.const 0x05000000) (i32.shl (local.get $cur) (i32.const 4)))) (i32.const 1)))
         (local.set $d (i32.add (local.get $d) (i32.const 1)))
-        (local.set $cur (i32.load (i32.add (i32.const 0x00600004) (i32.shl (local.get $cur) (i32.const 4)))))
+        (local.set $cur (i32.load (i32.add (i32.const 0x05000004) (i32.shl (local.get $cur) (i32.const 4)))))
         (br $lp)
       )
     )
@@ -163,8 +163,8 @@ STUBS_AND_EXPORTS = r"""
     (local.set $cur (local.get $l))
     (block $done
       (loop $lp
-        (br_if $done (i32.ne (i32.load (i32.add (i32.const 0x00600000) (i32.shl (local.get $cur) (i32.const 4)))) (i32.const 1)))
-        (local.set $cur (i32.load (i32.add (i32.const 0x00600004) (i32.shl (local.get $cur) (i32.const 4)))))
+        (br_if $done (i32.ne (i32.load (i32.add (i32.const 0x05000000) (i32.shl (local.get $cur) (i32.const 4)))) (i32.const 1)))
+        (local.set $cur (i32.load (i32.add (i32.const 0x05000004) (i32.shl (local.get $cur) (i32.const 4)))))
         (br $lp)
       )
     )
@@ -196,7 +196,7 @@ STUBS_AND_EXPORTS = r"""
     (local $addr i32)
     (local $tag i32)
     (local $i i32)
-    (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $l) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $l) (i32.const 4))))
     (local.set $tag (i32.load (local.get $addr)))
     (if (i32.eqz (local.get $tag)) (then (return (i32.const 0))))
     (if (i32.eq (local.get $tag) (i32.const 1))
@@ -230,7 +230,7 @@ STUBS_AND_EXPORTS = r"""
     (local.get $l)
   )
 
-  ;; --- Exprs (bump-allocated in Expr Arena 0x00A00000, 32B/node) ---
+  ;; --- Exprs (bump-allocated in Expr Arena 0x06800000, 32B/node) ---
   (func $st_max_u (param $x i32) (param $y i32) (result i32)
     (select (local.get $x) (local.get $y) (i32.ge_u (local.get $x) (local.get $y)))
   )
@@ -242,7 +242,7 @@ STUBS_AND_EXPORTS = r"""
     (local $addr i32)
     (local.set $id (global.get $g_expr_cnt))
     (global.set $g_expr_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00A00000) (i32.shl (local.get $id) (i32.const 5))))
+    (local.set $addr (i32.add (i32.const 0x06800000) (i32.shl (local.get $id) (i32.const 5))))
     (i32.store (local.get $addr) (local.get $tag))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $a))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $b))
@@ -802,7 +802,7 @@ class KernelHarness:
     parent = 0
     for part in dotted.split("."):
       raw = part.encode("utf-8")
-      buf = 0x03000000
+      buf = 0x40C00000
       self.mem.write(self.store, raw, buf)
       str_off = self.call("str_intern", buf, len(raw))
       parent = self.call("name_mk_str", parent, str_off)
@@ -817,10 +817,10 @@ class KernelHarness:
     return off
 
   def decl_field(self, decl_id, byte_off):
-    return self.read_u32(0x02000000 + (decl_id << 6) + byte_off)
+    return self.read_u32(0x32800000 + (decl_id << 6) + byte_off)
 
   def expr_field(self, expr_id, byte_off):
-    return self.read_u32(0x00A00000 + (expr_id << 5) + byte_off)
+    return self.read_u32(0x06800000 + (expr_id << 5) + byte_off)
 
   def assert_canaries(self):
     assert self.call("check_canaries") == 1, "Canaries corrupted!"
@@ -1547,7 +1547,7 @@ def test_deep_binders():
   ty_lam = k.call("infer_type", e_lam)
   assert ty_lam > 0, f"Deep Lam failed err={k.call('get_error')}"
   # Type of deep Lam should be a ForallE (tag == 6)
-  assert k.read_u32(0x00A00000 + (ty_lam << 5)) == 6
+  assert k.read_u32(0x06800000 + (ty_lam << 5)) == 6
 
   # 2. Deep ForallE (3,000 nested pis ending in Prop -> Sort 0, and ending in Type 0 -> Sort 2)
   e_pi_prop = prop

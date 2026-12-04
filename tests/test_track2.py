@@ -28,7 +28,7 @@ STUBS_WAT = r"""
     (block $done
       (loop $lp
         (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
-        (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $i) (i32.const 4))))
+        (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $i) (i32.const 4))))
         (if (i32.and
               (i32.eq (i32.load (local.get $addr)) (i32.const 1))
               (i32.and
@@ -42,7 +42,7 @@ STUBS_WAT = r"""
     )
     (local.set $id (local.get $cnt))
     (global.set $g_name_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $id) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (i32.const 1)) ;; tag = Str
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $parent))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $str_off))
@@ -56,7 +56,7 @@ STUBS_WAT = r"""
     (local $addr i32)
     (local.set $id (global.get $g_level_cnt))
     (global.set $g_level_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $id) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (i32.const 1)) ;; Succ
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $l))
     (local.get $id)
@@ -67,14 +67,14 @@ STUBS_WAT = r"""
     (local $addr i32)
     (local.set $id (global.get $g_level_cnt))
     (global.set $g_level_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $id) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (i32.const 4)) ;; Param
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $name))
     (local.get $id)
   )
 
   (func $level_is_zero (param $l i32) (result i32)
-    (i32.eqz (i32.load (i32.add (i32.const 0x00600000) (i32.shl (local.get $l) (i32.const 4)))))
+    (i32.eqz (i32.load (i32.add (i32.const 0x05000000) (i32.shl (local.get $l) (i32.const 4)))))
   )
 
   (func $level_is_equiv (param $l1 i32) (param $l2 i32) (result i32)
@@ -83,8 +83,8 @@ STUBS_WAT = r"""
     (local $t1 i32)
     (local $t2 i32)
     (if (i32.eq (local.get $l1) (local.get $l2)) (then (return (i32.const 1))))
-    (local.set $a1 (i32.add (i32.const 0x00600000) (i32.shl (local.get $l1) (i32.const 4))))
-    (local.set $a2 (i32.add (i32.const 0x00600000) (i32.shl (local.get $l2) (i32.const 4))))
+    (local.set $a1 (i32.add (i32.const 0x05000000) (i32.shl (local.get $l1) (i32.const 4))))
+    (local.set $a2 (i32.add (i32.const 0x05000000) (i32.shl (local.get $l2) (i32.const 4))))
     (local.set $t1 (i32.load (local.get $a1)))
     (local.set $t2 (i32.load (local.get $a2)))
     (if (i32.ne (local.get $t1) (local.get $t2)) (then (return (i32.const 0))))
@@ -104,7 +104,7 @@ STUBS_WAT = r"""
     (local $i i32)
     (local $nm i32)
     (if (i32.eqz (local.get $len)) (then (return (local.get $l))))
-    (local.set $addr (i32.add (i32.const 0x00600000) (i32.shl (local.get $l) (i32.const 4))))
+    (local.set $addr (i32.add (i32.const 0x05000000) (i32.shl (local.get $l) (i32.const 4))))
     (local.set $tag (i32.load (local.get $addr)))
     (if (i32.eq (local.get $tag) (i32.const 1)) ;; Succ
       (then (return (call $stub_level_mk_succ (call $stub_level_subst (i32.load (i32.add (local.get $addr) (i32.const 4))) (local.get $p_off) (local.get $a_off) (local.get $len)))))
@@ -134,7 +134,7 @@ STUBS_WAT = r"""
     (local $addr i32)
     (local.set $id (global.get $g_expr_cnt))
     (global.set $g_expr_cnt (i32.add (local.get $id) (i32.const 1)))
-    (local.set $addr (i32.add (i32.const 0x00A00000) (i32.shl (local.get $id) (i32.const 5))))
+    (local.set $addr (i32.add (i32.const 0x06800000) (i32.shl (local.get $id) (i32.const 5))))
     (i32.store (local.get $addr) (local.get $tag))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $a))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $b))
@@ -332,7 +332,7 @@ STUBS_WAT = r"""
     (block $done
       (loop $lp
         (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
-        (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $i) (i32.const 6))))
+        (local.set $addr (i32.add (i32.const 0x32800000) (i32.shl (local.get $i) (i32.const 6))))
         (if (i32.eq (i32.load (i32.add (local.get $addr) (i32.const 4))) (local.get $name))
           (then (return (local.get $i)))
         )
@@ -366,7 +366,7 @@ STUBS_WAT = r"""
         (if (i32.eqz (local.get $d)) (then (return (i32.const 0))))
         (return
           (call $expr_subst_levels
-            (i32.load (i32.add (i32.const 0x02000010) (i32.shl (local.get $d) (i32.const 6))))
+            (i32.load (i32.add (i32.const 0x32800010) (i32.shl (local.get $d) (i32.const 6))))
             (call $r2_decl_lparams_off (local.get $d))
             (call $r2_expr_b (local.get $e))
             (call $r2_expr_c (local.get $e))))
@@ -562,7 +562,7 @@ class KernelHarness:
 
   def intern_str(self, s: str) -> int:
     b = s.encode("utf-8")
-    scratch = 0x03000000
+    scratch = 0x40C00000
     self.mem.write(self.store, b, scratch)
     return self.call("str_intern", scratch, len(b))
 
@@ -596,7 +596,7 @@ class KernelHarness:
       extra6=0,
   ) -> int:
     did = self.call("alloc_decl")
-    addr = 0x02000000 + (did << 6)
+    addr = 0x32800000 + (did << 6)
     lp_off = self.alloc_u32s(lparams)
     fields = [
         kind,
@@ -624,16 +624,16 @@ class KernelHarness:
     return cur
 
   def expr_tag(self, e):
-    return self.read_u32(0x00A00000 + (e << 5))
+    return self.read_u32(0x06800000 + (e << 5))
 
   def expr_a(self, e):
-    return self.read_u32(0x00A00000 + (e << 5) + 4)
+    return self.read_u32(0x06800000 + (e << 5) + 4)
 
   def expr_b(self, e):
-    return self.read_u32(0x00A00000 + (e << 5) + 8)
+    return self.read_u32(0x06800000 + (e << 5) + 8)
 
   def assert_clean(self):
-    assert self.call("get_sp_a") == 0x02A00000, "Work Stack A leaked!"
+    assert self.call("get_sp_a") == 0x3A000000, "Work Stack A leaked!"
     assert self.call("get_lctx_sp") == 0, "lctx_sp leaked!"
     assert self.call("get_error") == 0, f"Unexpected error: {self.call('get_error')}"
     assert self.call("check_canaries") == 1, "Canary corrupted!"
@@ -1164,12 +1164,13 @@ def test_2way_cache():
 
   def defeq_set(e1, e2):
     h = (((e1 * 0x9E3779B1) & 0xFFFFFFFF) ^ ((e2 * 0x85EBCA6B) & 0xFFFFFFFF)) & 0xFFFFFFFF
-    idx = (h ^ (h >> 16)) & 0x7FFF
-    return 0x7FFE if idx == 0x7FFF else idx
+    idx = (h ^ (h >> 16)) & 0x7FFFF
+    return 0x7FFFE if idx == 0x7FFFF else idx
 
   def whnf_set(e):
-    idx = (((e * 0x9E3779B1) & 0xFFFFFFFF) >> 16) & 0x7FFF
-    return 0x7FFE if idx == 0x7FFF else idx
+    h = (e * 0x9E3779B1) & 0xFFFFFFFF
+    idx = (h ^ (h >> 16)) & 0x7FFFF
+    return 0x7FFFE if idx == 0x7FFFF else idx
 
   # Create a pool of distinct Consts to find colliding pairs for both caches
   consts = [k.call("expr_mk_const", k.mk_name(f"c{i}"), 0, 0) for i in range(400)]
@@ -1203,14 +1204,27 @@ def test_2way_cache():
 
   # 2. WHNF 2-way collision test: find two distinct reducible Defs mapping to the same WHNF set
   c_target = k.call("expr_mk_const", k.mk_name("target"), 0, 0)
+  seen_whnf = {}
+  id1 = id2 = None
+  cand = c_target + 1
+  while id2 is None:
+    s = whnf_set(cand)
+    if s in seen_whnf:
+      id1, id2 = seen_whnf[s], cand
+    else:
+      seen_whnf[s] = cand
+      cand += 1
+
+  cur_id = c_target
+  while cur_id + 1 < id1:
+    cur_id = k.call("expr_mk_bvar", 0)
   nm1 = k.mk_name("d_way0")
   k.add_decl(kind=2, name=nm1, val=c_target, hints=1)
   w1 = k.call("expr_mk_const", nm1, 0, 0)
   target_set = whnf_set(w1)
 
-  # Advance ExprId until the next ExprId hashes to the exact same WHNF set
   cur_id = w1
-  while whnf_set(cur_id + 1) != target_set:
+  while cur_id + 1 < id2:
     cur_id = k.call("expr_mk_bvar", 0)
   nm2 = k.mk_name("d_way1")
   k.add_decl(kind=2, name=nm2, val=c_target, hints=1)
