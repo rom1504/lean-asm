@@ -47,6 +47,20 @@
     (i32.mul (i32.xor (local.get $h) (local.get $n)) (i32.const 0x9E3779B1))
   )
 
+  ;; Zero-leak wrapper around $expr_subst_levels: reclaims $g_aux_ptr if no new Expr was allocated.
+  (func $chk_subst_levels (param $e i32) (param $p_off i32) (param $a_off i32) (param $len i32) (result i32)
+    (local $saved_expr i32)
+    (local $saved_aux i32)
+    (local $res i32)
+    (local.set $saved_expr (global.get $g_expr_cnt))
+    (local.set $saved_aux (global.get $g_aux_ptr))
+    (local.set $res (call $expr_subst_levels (local.get $e) (local.get $p_off) (local.get $a_off) (local.get $len)))
+    (if (i32.eq (global.get $g_expr_cnt) (local.get $saved_expr))
+      (then (global.set $g_aux_ptr (local.get $saved_aux)))
+    )
+    (local.get $res)
+  )
+
   ;; Work Stack B push/pop helpers (0x3B000000..0x3BFFFFF0)
   (func $chk_spb_push (param $v i32) (result i32)
     (local $sp i32)
@@ -67,6 +81,9 @@
     (local $id i32)
     (local $addr i32)
     (local.set $id (global.get $g_decl_cnt))
+    (if (i32.eq (local.get $id) (i32.const 1))
+      (then (global.set $g_chk_env_mask (i32.const 0xFFFF)))
+    )
     (if (i32.ge_u (local.get $id) (i32.const 524287))
       (then
         (call $set_error (i32.const 1) (local.get $id) (i32.const 0))
@@ -121,36 +138,98 @@
   )
 
   ;; ---------------------------------------------------------------------------
-  ;; Environment Hash Table (0x34800000, 2,097,151 slots = 0..0x1FFFFE)
-  ;; Strictly below canary at 0x34FFFFFC. Empty = 0, valid DeclId >= 1.
+  ;; Dynamic Environment Hash Table (0x34800000, starts at 65,536 slots = 256 KiB,
+  ;; doubles + rehashes at 50% load up to 1,048,576 slots = 4 MiB, mask 0xFFFFF).
+  ;; Upper half 0x34C00000..0x34FFFFF0 serves as rehash scratch (strictly < canary 0x34FFFFFC).
+  ;; Empty = 0, valid DeclId >= 1.
   ;; ---------------------------------------------------------------------------
+  (global $g_chk_env_mask (mut i32) (i32.const 0xFFFF))
+
   (func $chk_env_slot (param $name i32) (result i32)
-    (i32.rem_u (call $chk_name_hash (local.get $name)) (i32.const 2097151))
+    (i32.and (call $chk_name_hash (local.get $name)) (global.get $g_chk_env_mask))
   )
 
   (func $chk_env_next (param $slot i32) (result i32)
-    (local $n i32)
-    (local.set $n (i32.add (local.get $slot) (i32.const 1)))
-    (select (i32.const 0) (local.get $n) (i32.ge_u (local.get $n) (i32.const 2097151)))
+    (i32.and (i32.add (local.get $slot) (i32.const 1)) (global.get $g_chk_env_mask))
   )
 
   (func $chk_env_dist (param $from i32) (param $to i32) (result i32)
-    (if (result i32) (i32.ge_u (local.get $to) (local.get $from))
-      (then (i32.sub (local.get $to) (local.get $from)))
-      (else (i32.sub (i32.add (local.get $to) (i32.const 2097151)) (local.get $from)))
+    (i32.and (i32.sub (local.get $to) (local.get $from)) (global.get $g_chk_env_mask))
+  )
+
+  (func $chk_env_grow
+    (local $old_mask i32)
+    (local $old_cap i32)
+    (local $old_bytes i32)
+    (local $new_mask i32)
+    (local $i i32)
+    (local $d i32)
+    (local $dname i32)
+    (local $slot i32)
+    (local $slot_addr i32)
+
+    (local.set $old_mask (global.get $g_chk_env_mask))
+    (if (i32.ge_u (local.get $old_mask) (i32.const 0xFFFFF))
+      (then (return))
+    )
+    (local.set $old_cap (i32.add (local.get $old_mask) (i32.const 1)))
+    (local.set $old_bytes (i32.shl (local.get $old_cap) (i32.const 2)))
+    (local.set $new_mask (i32.or (i32.shl (local.get $old_mask) (i32.const 1)) (i32.const 1)))
+
+    ;; Copy existing table to scratch at 0x34C00000 and zero new table [0..2*old_cap)
+    (memory.copy (i32.const 0x34C00000) (i32.const 0x34800000) (local.get $old_bytes))
+    (memory.fill (i32.const 0x34800000) (i32.const 0) (i32.shl (local.get $old_bytes) (i32.const 1)))
+    (global.set $g_chk_env_mask (local.get $new_mask))
+
+    ;; Re-insert all live entries from scratch
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $lp
+        (br_if $done (i32.ge_u (local.get $i) (local.get $old_cap)))
+        (local.set $d (i32.load (i32.add (i32.const 0x34C00000) (i32.shl (local.get $i) (i32.const 2)))))
+        (if (local.get $d)
+          (then
+            (local.set $dname (i32.load (i32.add (call $chk_decl_addr (local.get $d)) (i32.const 4))))
+            (local.set $slot (i32.and (call $chk_name_hash (local.get $dname)) (local.get $new_mask)))
+            (block $placed
+              (loop $probe
+                (local.set $slot_addr (i32.add (i32.const 0x34800000) (i32.shl (local.get $slot) (i32.const 2))))
+                (if (i32.eqz (i32.load (local.get $slot_addr)))
+                  (then
+                    (i32.store (local.get $slot_addr) (local.get $d))
+                    (br $placed)
+                  )
+                )
+                (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (local.get $new_mask)))
+                (br $probe)
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $lp)
+      )
     )
   )
 
   (func $env_find (param $name i32) (result i32)
+    (local $mask i32)
     (local $slot i32)
     (local $probes i32)
     (local $decl_id i32)
     (local $dname i32)
-    (local.set $slot (call $chk_env_slot (local.get $name)))
+    (if (i32.le_u (global.get $g_decl_cnt) (i32.const 1))
+      (then
+        (global.set $g_chk_env_mask (i32.const 0xFFFF))
+        (return (i32.const 0))
+      )
+    )
+    (local.set $mask (global.get $g_chk_env_mask))
+    (local.set $slot (i32.and (call $chk_name_hash (local.get $name)) (local.get $mask)))
     (local.set $probes (i32.const 0))
     (block $done
       (loop $lp
-        (br_if $done (i32.ge_u (local.get $probes) (i32.const 2097151)))
+        (br_if $done (i32.gt_u (local.get $probes) (local.get $mask)))
         (local.set $decl_id (i32.load (i32.add (i32.const 0x34800000) (i32.shl (local.get $slot) (i32.const 2)))))
         (if (i32.eqz (local.get $decl_id))
           (then (return (i32.const 0)))
@@ -159,7 +238,7 @@
         (if (i32.eq (local.get $dname) (local.get $name))
           (then (return (local.get $decl_id)))
         )
-        (local.set $slot (call $chk_env_next (local.get $slot)))
+        (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (local.get $mask)))
         (local.set $probes (i32.add (local.get $probes) (i32.const 1)))
         (br $lp)
       )
@@ -169,17 +248,27 @@
 
   (func $env_insert (param $decl_id i32) (result i32)
     (local $name i32)
+    (local $mask i32)
     (local $slot i32)
     (local $probes i32)
     (local $cur i32)
     (local $cur_name i32)
     (local $slot_addr i32)
+    (if (i32.le_u (global.get $g_decl_cnt) (i32.const 1))
+      (then (global.set $g_chk_env_mask (i32.const 0xFFFF)))
+    )
+    (if (i32.and
+          (i32.lt_u (global.get $g_chk_env_mask) (i32.const 0xFFFFF))
+          (i32.gt_u (global.get $g_decl_cnt) (i32.shr_u (global.get $g_chk_env_mask) (i32.const 1))))
+      (then (call $chk_env_grow))
+    )
+    (local.set $mask (global.get $g_chk_env_mask))
     (local.set $name (i32.load (i32.add (call $chk_decl_addr (local.get $decl_id)) (i32.const 4))))
-    (local.set $slot (call $chk_env_slot (local.get $name)))
+    (local.set $slot (i32.and (call $chk_name_hash (local.get $name)) (local.get $mask)))
     (local.set $probes (i32.const 0))
     (block $done
       (loop $lp
-        (br_if $done (i32.ge_u (local.get $probes) (i32.const 2097151)))
+        (br_if $done (i32.gt_u (local.get $probes) (local.get $mask)))
         (local.set $slot_addr (i32.add (i32.const 0x34800000) (i32.shl (local.get $slot) (i32.const 2))))
         (local.set $cur (i32.load (local.get $slot_addr)))
         (if (i32.eqz (local.get $cur))
@@ -195,7 +284,7 @@
             (return (i32.const 0))
           )
         )
-        (local.set $slot (call $chk_env_next (local.get $slot)))
+        (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (local.get $mask)))
         (local.set $probes (i32.add (local.get $probes) (i32.const 1)))
         (br $lp)
       )
@@ -206,46 +295,48 @@
 
   ;; Backward-shift deletion from Env Hash Table (used for rollback on failed inductive)
   (func $chk_env_remove (param $name i32)
+    (local $mask i32)
     (local $i i32)
     (local $j i32)
     (local $k i32)
     (local $d i32)
     (local $dname i32)
     (local $probes i32)
-    (local.set $i (call $chk_env_slot (local.get $name)))
+    (local.set $mask (global.get $g_chk_env_mask))
+    (local.set $i (i32.and (call $chk_name_hash (local.get $name)) (local.get $mask)))
     (local.set $probes (i32.const 0))
     ;; Locate slot $i
     (block $found
       (loop $find_lp
-        (if (i32.ge_u (local.get $probes) (i32.const 2097151)) (then (return)))
+        (if (i32.gt_u (local.get $probes) (local.get $mask)) (then (return)))
         (local.set $d (i32.load (i32.add (i32.const 0x34800000) (i32.shl (local.get $i) (i32.const 2)))))
         (if (i32.eqz (local.get $d)) (then (return)))
         (local.set $dname (i32.load (i32.add (call $chk_decl_addr (local.get $d)) (i32.const 4))))
         (br_if $found (i32.eq (local.get $dname) (local.get $name)))
-        (local.set $i (call $chk_env_next (local.get $i)))
+        (local.set $i (i32.and (i32.add (local.get $i) (i32.const 1)) (local.get $mask)))
         (local.set $probes (i32.add (local.get $probes) (i32.const 1)))
         (br $find_lp)
       )
     )
     ;; Clear slot $i and backward-shift subsequent colliding entries
     (i32.store (i32.add (i32.const 0x34800000) (i32.shl (local.get $i) (i32.const 2))) (i32.const 0))
-    (local.set $j (call $chk_env_next (local.get $i)))
+    (local.set $j (i32.and (i32.add (local.get $i) (i32.const 1)) (local.get $mask)))
     (block $shift_done
       (loop $shift_lp
         (local.set $d (i32.load (i32.add (i32.const 0x34800000) (i32.shl (local.get $j) (i32.const 2)))))
         (br_if $shift_done (i32.eqz (local.get $d)))
         (local.set $dname (i32.load (i32.add (call $chk_decl_addr (local.get $d)) (i32.const 4))))
-        (local.set $k (call $chk_env_slot (local.get $dname)))
+        (local.set $k (i32.and (call $chk_name_hash (local.get $dname)) (local.get $mask)))
         (if (i32.ge_u
-              (call $chk_env_dist (local.get $k) (local.get $j))
-              (call $chk_env_dist (local.get $i) (local.get $j)))
+              (i32.and (i32.sub (local.get $j) (local.get $k)) (local.get $mask))
+              (i32.and (i32.sub (local.get $j) (local.get $i)) (local.get $mask)))
           (then
             (i32.store (i32.add (i32.const 0x34800000) (i32.shl (local.get $i) (i32.const 2))) (local.get $d))
             (i32.store (i32.add (i32.const 0x34800000) (i32.shl (local.get $j) (i32.const 2))) (i32.const 0))
             (local.set $i (local.get $j))
           )
         )
-        (local.set $j (call $chk_env_next (local.get $j)))
+        (local.set $j (i32.and (i32.add (local.get $j) (i32.const 1)) (local.get $mask)))
         (br $shift_lp)
       )
     )
@@ -443,7 +534,7 @@
     (if (local.get $lvls_len)
       (then
         (local.set $r
-          (call $expr_subst_levels
+          (call $chk_subst_levels
             (i32.load (i32.add (local.get $ctor_addr) (i32.const 16)))
             (i32.load (i32.add (local.get $ctor_addr) (i32.const 8)))
             (local.get $lvls_off)
@@ -585,10 +676,7 @@
                   (i32.xor
                     (i32.mul (local.get $cur) (i32.const 0x9E3779B1))
                     (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                  (i32.const 0xFFFFF)))
-              (if (i32.eq (local.get $cidx) (i32.const 0xFFFFF))
-                (then (local.set $cidx (i32.const 0xFFFFE)))
-              )
+                  (i32.const 0x1FFFF)))
               (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
               (if (i32.and
                     (i32.and
@@ -686,10 +774,7 @@
                 (i32.xor
                   (i32.mul (local.get $root) (i32.const 0x9E3779B1))
                   (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                (i32.const 0xFFFFF)))
-            (if (i32.eq (local.get $cidx) (i32.const 0xFFFFF))
-              (then (local.set $cidx (i32.const 0xFFFFE)))
-            )
+                (i32.const 0x1FFFF)))
             (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
             (i32.store (local.get $caddr) (local.get $root))
             (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_key))
@@ -783,10 +868,7 @@
                 (i32.xor
                   (i32.mul (local.get $arg) (i32.const 0x9E3779B1))
                   (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                (i32.const 0xFFFFF)))
-            (if (i32.eq (local.get $cidx) (i32.const 0xFFFFF))
-              (then (local.set $cidx (i32.const 0xFFFFE)))
-            )
+                (i32.const 0x1FFFF)))
             (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
             (local.set $arg_ty (i32.const 0))
             (if (i32.and
@@ -1200,7 +1282,7 @@
 
   ;; ---------------------------------------------------------------------------
   ;; $infer_type(e: i32) -> i32
-  ;; Uses InferType Cache at 0x36000000 with mask 0xFFFFF clamped to 0xFFFFE (1,048,575 entries x 16B)
+  ;; Uses InferType Cache at 0x36000000 with mask 0x1FFFF (131,072 entries x 16B = 2 MiB)
   ;; ---------------------------------------------------------------------------
   (func $infer_type (param $e i32) (result i32)
     (local $lctx_sp i32)
@@ -1235,10 +1317,7 @@
         (i32.xor
           (i32.mul (local.get $e) (i32.const 0x9E3779B1))
           (i32.mul (local.get $lctx_sp) (i32.const 0x85EBCA6B)))
-        (i32.const 0xFFFFF)))
-    (if (i32.eq (local.get $cidx) (i32.const 0xFFFFF))
-      (then (local.set $cidx (i32.const 0xFFFFE)))
-    )
+        (i32.const 0x1FFFF)))
     (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
     (if (i32.and
           (i32.and
@@ -1314,7 +1393,7 @@
           (if (local.get $c)
             (then
               (local.set $res
-                (call $expr_subst_levels
+                (call $chk_subst_levels
                   (i32.load (i32.add (local.get $daddr) (i32.const 16)))
                   (i32.load (i32.add (local.get $daddr) (i32.const 8)))
                   (local.get $b)
@@ -2099,7 +2178,7 @@
     (local.set $cur (local.get $j_type))
     (if (local.get $j_lp_len)
       (then
-        (local.set $cur (call $expr_subst_levels (local.get $cur) (local.get $j_lp_off) (local.get $us_off) (local.get $j_lp_len)))
+        (local.set $cur (call $chk_subst_levels (local.get $cur) (local.get $j_lp_off) (local.get $us_off) (local.get $j_lp_len)))
       )
     )
     (local.set $i (i32.const 0))
@@ -2181,7 +2260,7 @@
             (local.set $c_ty   (i32.load (i32.add (i32.add (local.get $j_ctors_off) (i32.shl (local.get $c) (i32.const 3))) (i32.const 4))))
             (if (local.get $j_lp_len)
               (then
-                (local.set $c_ty (call $expr_subst_levels (local.get $c_ty) (local.get $j_lp_off) (local.get $us_off) (local.get $j_lp_len)))
+                (local.set $c_ty (call $chk_subst_levels (local.get $c_ty) (local.get $j_lp_off) (local.get $us_off) (local.get $j_lp_len)))
               )
             )
             ;; Instantiate J's j_num_params binders with arg_0 .. arg_{j_num_params - 1}

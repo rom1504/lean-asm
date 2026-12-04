@@ -1164,13 +1164,11 @@ def test_2way_cache():
 
   def defeq_set(e1, e2):
     h = (((e1 * 0x9E3779B1) & 0xFFFFFFFF) ^ ((e2 * 0x85EBCA6B) & 0xFFFFFFFF)) & 0xFFFFFFFF
-    idx = (h ^ (h >> 16)) & 0x7FFFF
-    return 0x7FFFE if idx == 0x7FFFF else idx
+    return (h ^ (h >> 16)) & 0xFFFF
 
   def whnf_set(e):
     h = (e * 0x9E3779B1) & 0xFFFFFFFF
-    idx = (h ^ (h >> 16)) & 0x7FFFF
-    return 0x7FFFE if idx == 0x7FFFF else idx
+    return (h ^ (h >> 16)) & 0xFFFF
 
   # Create a pool of distinct Consts to find colliding pairs for both caches
   consts = [k.call("expr_mk_const", k.mk_name(f"c{i}"), 0, 0) for i in range(400)]
@@ -1401,6 +1399,75 @@ def test_lean4_conformance():
   print("PASS: test_lean4_conformance")
 
 
+def test_wave6_conformance():
+  k = KernelHarness()
+
+  # 1. Level Succ distribution over Max on both sides:
+  #    succ(max(succ(u), max(succ(w), max(succ(0), max(u, w))))) ≡ succ(succ(max(u, w)))
+  def mk_lvl(tag, a=0, b=0):
+    lid = k.read_u32(0x05000000)  # unused
+    # Allocate directly via Level Arena bump (stub uses g_level_cnt)
+    return k.call("st_lvl_mk", tag, a, b)
+
+  # Build Sort(succ(max(succ(u), succ(w)))) vs Sort(succ(succ(max(u, w)))) via Level Arena
+  # Write Param(u)=1, Param(w)=2, Succ(0)=3, Succ(u)=4, Succ(w)=5, Max(u,w)=6,
+  # Succ(Max(u,w))=7, Succ(Succ(Max(u,w)))=8, Max(Succ(u),Succ(w))=9,
+  # Max(Succ(0), Max(u,w))=10, Max(Max(Succ(u),Succ(w)), Max(Succ(0), Max(u,w)))=11,
+  # Succ(11)=12
+  def write_lvl(lid, tag, a, b):
+    addr = 0x05000000 + (lid << 4)
+    k.write_u32(addr, tag)
+    k.write_u32(addr + 4, a)
+    k.write_u32(addr + 8, b)
+
+  u_name = k.mk_name("u")
+  w_name = k.mk_name("w")
+  write_lvl(1, 4, u_name, 0)  # u
+  write_lvl(2, 4, w_name, 0)  # w
+  write_lvl(3, 1, 0, 0)       # succ(0)
+  write_lvl(4, 1, 1, 0)       # succ(u)
+  write_lvl(5, 1, 2, 0)       # succ(w)
+  write_lvl(6, 2, 1, 2)       # max(u, w)
+  write_lvl(7, 1, 6, 0)       # succ(max(u, w))
+  write_lvl(8, 1, 7, 0)       # succ(succ(max(u, w)))
+  write_lvl(9, 2, 4, 5)       # max(succ(u), succ(w))
+  write_lvl(10, 2, 3, 6)      # max(succ(0), max(u, w))
+  write_lvl(11, 2, 9, 10)     # max(max(succ(u), succ(w)), max(succ(0), max(u, w)))
+  write_lvl(12, 1, 11, 0)     # succ(max(...))
+
+  s_lhs = k.call("expr_mk_sort", 12)
+  s_rhs = k.call("expr_mk_sort", 8)
+  assert k.call("is_def_eq", s_lhs, s_rhs) == 1
+  assert k.call("is_def_eq", s_rhs, s_lhs) == 1
+  # Negative: succ(succ(max(u, w))) != succ(max(u, w))
+  s_bad = k.call("expr_mk_sort", 7)
+  assert k.call("is_def_eq", s_lhs, s_bad) == 0
+
+  # 2. Deep Nat.add chain (depth 1200) must reduce iteratively without stack overflow
+  c_add = k.call("expr_mk_const", k.mk_name("Nat.add"), 0, 0)
+  lit1 = k.call("expr_mk_lit_nat", 1, 0)
+  cur = k.call("expr_mk_lit_nat", 0, 0)
+  for _ in range(1200):
+    cur = k.apps(c_add, cur, lit1)
+  res = k.call("whnf", cur)
+  assert k.expr_tag(res) == 8 and k.expr_a(res) == 1200
+
+  # 3. Deep ForallE telescope (20 binders) with dependent BVars
+  s0 = k.call("expr_mk_sort", 0)
+  b0 = k.call("expr_mk_bvar", 0)
+  b1 = k.call("expr_mk_bvar", 1)
+  t1 = b0
+  t2 = b0
+  for i in range(20):
+    dom = s0 if i == 0 else b0
+    t1 = k.call("expr_mk_forall", k.mk_name(f"x{i}"), dom, t1, 0)
+    t2 = k.call("expr_mk_forall", k.mk_name(f"y{i}"), dom, t2, 0)
+  assert k.call("is_def_eq", t1, t2) == 1
+
+  k.assert_clean()
+  print("PASS: test_wave6_conformance")
+
+
 def main():
   test_mdata_beta_zeta()
   test_delta_and_levels()
@@ -1413,6 +1480,7 @@ def main():
   test_string_lit_reduction()
   test_2way_cache()
   test_lean4_conformance()
+  test_wave6_conformance()
   print("ALL TRACK 2 TESTS PASSED!")
 
 
