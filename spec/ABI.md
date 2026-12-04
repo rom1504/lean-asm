@@ -59,9 +59,28 @@ All 4 tracks compile into a single Wasm module. Functions below are the exact cr
   - `$expr_mk_forall(name: i32, dom: i32, body: i32, binfo: i32) -> i32`
   - `$expr_mk_let(name: i32, ty: i32, val: i32, body: i32) -> i32`
   - `$expr_mk_lit_nat(lo: i32, hi: i32) -> i32`
+  - `$expr_mk_lit_nat_big(limbs_off: i32, num_limbs: i32) -> i32` (normalizes to inline 64-bit if `<= 2` limbs; else stores `a=limbs_off, c=num_limbs`)
   - `$expr_mk_lit_str(str_off: i32) -> i32`
   - `$expr_mk_proj(sname: i32, idx: i32, expr: i32) -> i32`
   - `$expr_mk_mdata(inner: i32) -> i32`
+- **Arbitrary-Precision `Nat` Arithmetic (on `LitNat` `ExprId`s, returning `LitNat` `ExprId` or `0`/`1` for predicates)**:
+  - `$nat_is_zero(e: i32) -> i32`
+  - `$nat_succ(e: i32) -> i32`
+  - `$nat_pred(e: i32) -> i32`
+  - `$nat_add(e1: i32, e2: i32) -> i32`
+  - `$nat_sub(e1: i32, e2: i32) -> i32` (saturating at 0)
+  - `$nat_mul(e1: i32, e2: i32) -> i32`
+  - `$nat_div(e1: i32, e2: i32) -> i32` (`div(_, 0) = 0`)
+  - `$nat_mod(e1: i32, e2: i32) -> i32` (`mod(a, 0) = a`)
+  - `$nat_pow(e1: i32, e2: i32) -> i32` (returns `0` if exponent > 65536)
+  - `$nat_gcd(e1: i32, e2: i32) -> i32`
+  - `$nat_beq(e1: i32, e2: i32) -> i32`
+  - `$nat_ble(e1: i32, e2: i32) -> i32`
+  - `$nat_land(e1: i32, e2: i32) -> i32`
+  - `$nat_lor(e1: i32, e2: i32) -> i32`
+  - `$nat_xor(e1: i32, e2: i32) -> i32`
+  - `$nat_shift_left(e1: i32, e2: i32) -> i32`
+  - `$nat_shift_right(e1: i32, e2: i32) -> i32`
 - **Expr Operations**:
   - `$expr_instantiate1(e: i32, subst: i32) -> i32` (substitutes `BVar(0) -> subst` and shifts down)
   - `$expr_instantiate_rev(e: i32, args_ptr: i32, n: i32) -> i32` (substitutes `BVar(0)..BVar(n-1)` from `args[n-1]..args[0]`)
@@ -92,6 +111,9 @@ All 4 tracks compile into a single Wasm module. Functions below are the exact cr
 - `$add_inductive(name: i32, lparams_off: i32, lparams_len: i32, num_params: i32, type: i32, ctors_off: i32, num_ctors: i32, is_rec: i32) -> i32`
   - `ctors_off` points to `num_ctors` pairs `[ctor_name: u32, ctor_type: ExprId]` in Aux List Arena.
   - Validates strict positivity, universe constraints, registers Inductive, Constructors, and Recursor (with iota rules and K-rule flag).
+- `$add_mutual_inductive(lparams_off: i32, lparams_len: i32, num_params: i32, inds_off: i32, num_inds: i32, is_rec: i32) -> i32`
+  - `inds_off` points to `num_inds` 16-byte records `[ind_name: u32, ind_type: ExprId, ctors_off: u32, num_ctors: u32]` in Aux List Arena.
+  - Validates mutual strict positivity, universe constraints, large-elimination rules (`Prop` subsingletons), and registers all Inductives, Constructors, and Recursors.
 
 ---
 
@@ -117,12 +139,15 @@ Followed by `num_cmds` records, each starting with `[opcode: u32]`:
 - `18 = EXPR_LIT_STR`: `[idx: u32][str_len: u32][utf8 bytes padded to 4B]`
 - `19 = EXPR_PROJ`: `[idx: u32][sname_idx: u32][field_idx: u32][expr_idx: u32]`
 - `20 = EXPR_MDATA`: `[idx: u32][inner_idx: u32]`
+- `21 = EXPR_LIT_NAT_BIG`: `[idx: u32][num_limbs: u32][limb_0 ... limb_{n-1}]`
 - `30 = DECL_AXIOM`: `[name_idx: u32][ty_idx: u32][n_lp: u32][lp_name_idx_0 ...]`
 - `31 = DECL_DEF`: `[name_idx: u32][ty_idx: u32][val_idx: u32][hints: u32][n_lp: u32][lp_0 ...]`
 - `32 = DECL_THM`: `[name_idx: u32][ty_idx: u32][val_idx: u32][n_lp: u32][lp_0 ...]`
 - `33 = DECL_OPAQUE`: `[name_idx: u32][ty_idx: u32][val_idx: u32][n_lp: u32][lp_0 ...]`
 - `34 = DECL_QUOT`: (no payload)
 - `35 = DECL_IND`: `[name_idx: u32][ty_idx: u32][num_params: u32][is_rec: u32][n_lp: u32][lp_0 ...][n_ctors: u32][(ctor_name_idx, ctor_ty_idx) ...]`
+- `36 = DECL_MUTUAL_IND`: `[num_params: u32][is_rec: u32][n_lp: u32][lp_0 ...][num_inds: u32]` followed by `num_inds` records of `[ind_name_idx: u32][ind_ty_idx: u32][n_ctors: u32][(ctor_name_idx, ctor_ty_idx) ...]`
+- `37 = DECL_VERIFY_EXISTS`: `[name_idx: u32]` (verifies `$env_find(name) != 0`, used for redundant `#CTOR`/`#REC` in `lean4export`)
 
 ### Public Exports (in `wat/04_io.wat`)
 - `(export "kernel_init" (func $kernel_init))`
