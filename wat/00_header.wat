@@ -21,6 +21,12 @@
   (global $g_quot_init    (mut i32) (i32.const 0))          ;; 1 once add_quot called
   (global $g_initialized  (mut i32) (i32.const 0))          ;; 0 on fresh zeroed memory
 
+  ;; Dynamic hash table masks (start small to avoid zero-page faults, double on >50% load)
+  (global $g_name_ht_mask  (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x3FFFFF)
+  (global $g_level_ht_mask (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
+  (global $g_expr_ht_mask  (mut i32) (i32.const 0x3FFFF))   ;; 262,144 slots = 1 MiB (up to 0x1FFFFFF)
+  (global $g_env_ht_mask   (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
+
   ;; ---------------------------------------------------------------------------
   ;; Error helpers (stored at 0x0000..0x000B)
   ;; ---------------------------------------------------------------------------
@@ -101,6 +107,7 @@
   ;; Kernel initialization / reset
   ;; ---------------------------------------------------------------------------
   (func $kernel_init
+    (local $sz i32)
     ;; Clear error & stats (0x0000..0x0040)
     (memory.fill (i32.const 0) (i32.const 0) (i32.const 64))
 
@@ -119,15 +126,33 @@
     (global.set $g_quot_init   (i32.const 0))
 
     ;; Only zero hash tables & caches on re-init (fresh Wasm memory is already 0)
+    ;; Zero only up to (mask + 1) * 4 bytes (strictly below canary) for dynamic HTs.
     (if (global.get $g_initialized)
       (then
-        (memory.fill (i32.const 0x04000000) (i32.const 0) (i32.const 0x00FFFFFC))
-        (memory.fill (i32.const 0x06000000) (i32.const 0) (i32.const 0x007FFFFC))
-        (memory.fill (i32.const 0x26800000) (i32.const 0) (i32.const 0x07FFFFFC))
-        (memory.fill (i32.const 0x34800000) (i32.const 0) (i32.const 0x007FFFFC))
+        (local.set $sz (i32.shl (i32.add (global.get $g_name_ht_mask) (i32.const 1)) (i32.const 2)))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x00FFFFFC)) (then (local.set $sz (i32.const 0x00FFFFFC))))
+        (memory.fill (i32.const 0x04000000) (i32.const 0) (local.get $sz))
+
+        (local.set $sz (i32.shl (i32.add (global.get $g_level_ht_mask) (i32.const 1)) (i32.const 2)))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x007FFFFC)) (then (local.set $sz (i32.const 0x007FFFFC))))
+        (memory.fill (i32.const 0x06000000) (i32.const 0) (local.get $sz))
+
+        (local.set $sz (i32.shl (i32.add (global.get $g_expr_ht_mask) (i32.const 1)) (i32.const 2)))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x07FFFFFC)) (then (local.set $sz (i32.const 0x07FFFFFC))))
+        (memory.fill (i32.const 0x26800000) (i32.const 0) (local.get $sz))
+
+        (local.set $sz (i32.shl (i32.add (global.get $g_env_ht_mask) (i32.const 1)) (i32.const 2)))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x007FFFFC)) (then (local.set $sz (i32.const 0x007FFFFC))))
+        (memory.fill (i32.const 0x34800000) (i32.const 0) (local.get $sz))
+
         (memory.fill (i32.const 0x35000000) (i32.const 0) (i32.const 0x03FFFFFC))
       )
     )
+    ;; Reset dynamic hash table masks to initial sizes
+    (global.set $g_name_ht_mask  (i32.const 0xFFFF))
+    (global.set $g_level_ht_mask (i32.const 0xFFFF))
+    (global.set $g_expr_ht_mask  (i32.const 0x3FFFF))
+    (global.set $g_env_ht_mask   (i32.const 0xFFFF))
     (global.set $g_initialized (i32.const 1))
 
     ;; Initialize Name.anonymous at NameId=0 (0x02000000)

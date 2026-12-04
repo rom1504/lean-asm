@@ -67,6 +67,10 @@ EXTRA_EXPORTS = """
   (export "nat_xor" (func $nat_xor))
   (export "nat_shift_left" (func $nat_shift_left))
   (export "nat_shift_right" (func $nat_shift_right))
+  (func (export "get_name_ht_mask") (result i32) (global.get $g_name_ht_mask))
+  (func (export "get_level_ht_mask") (result i32) (global.get $g_level_ht_mask))
+  (func (export "get_expr_ht_mask") (result i32) (global.get $g_expr_ht_mask))
+  (func (export "get_env_ht_mask") (result i32) (global.get $g_env_ht_mask))
 """
 
 SCRATCH_BASE = 0x40C00000
@@ -738,6 +742,52 @@ def test_nat_arithmetic(env: Track1Env):
   )
 
 
+def test_dynamic_ht_rehash(env: Track1Env):
+  """Insert >140,000 distinct Exprs (plus >33k Names & Levels) to trigger dynamic HT doubling."""
+  env.call("kernel_init")
+  assert env.call("get_name_ht_mask") == 0xFFFF
+  assert env.call("get_level_ht_mask") == 0xFFFF
+  assert env.call("get_expr_ht_mask") == 0x3FFFF
+  assert env.call("get_env_ht_mask") == 0xFFFF
+
+  # 1. Trigger Name HT rehash (65,536 -> 131,072 slots)
+  n_names = 35_000
+  name_ids = [env.call("name_mk_num", 0, i) for i in range(n_names)]
+  assert env.call("get_name_ht_mask") == 0x1FFFF, f"Expected Name HT mask 0x1FFFF, got {hex(env.call('get_name_ht_mask'))}"
+  for i in range(n_names):
+    got = env.call("name_mk_num", 0, i)
+    assert got == name_ids[i], f"Name rehash mismatch at {i}: got {got}, expected {name_ids[i]}"
+
+  # 2. Trigger Level HT rehash (65,536 -> 131,072 slots)
+  n_levels = 35_000
+  level_ids = [env.call("level_mk_param", name_ids[i]) for i in range(n_levels)]
+  assert env.call("get_level_ht_mask") == 0x1FFFF, f"Expected Level HT mask 0x1FFFF, got {hex(env.call('get_level_ht_mask'))}"
+  for i in range(n_levels):
+    got = env.call("level_mk_param", name_ids[i])
+    assert got == level_ids[i], f"Level rehash mismatch at {i}: got {got}, expected {level_ids[i]}"
+
+  # 3. Trigger Expr HT rehash (262,144 -> 524,288 slots) with >140,000 distinct Exprs
+  n_exprs = 145_000
+  t0 = time.perf_counter()
+  expr_ids = [env.call("expr_mk_lit_nat", i, 0xCAFE) for i in range(n_exprs)]
+  dt_ins = (time.perf_counter() - t0) * 1000
+  assert env.call("get_expr_ht_mask") == 0x7FFFF, f"Expected Expr HT mask 0x7FFFF, got {hex(env.call('get_expr_ht_mask'))}"
+
+  t1 = time.perf_counter()
+  for i in range(n_exprs):
+    got = env.call("expr_mk_lit_nat", i, 0xCAFE)
+    assert got == expr_ids[i], f"Expr rehash mismatch at {i}: got {got}, expected {expr_ids[i]}"
+  dt_ver = (time.perf_counter() - t1) * 1000
+
+  assert env.call("get_error") == 0
+  assert env.call("check_canaries") == 1, "Canary corruption detected after dynamic HT rehash!"
+  print(
+      f"  [PASS] test_dynamic_ht_rehash "
+      f"(names={n_names} mask=0x1FFFF, levels={n_levels} mask=0x1FFFF, "
+      f"exprs={n_exprs} mask=0x7FFFF, insert={dt_ins:.1f}ms, verify={dt_ver:.1f}ms)"
+  )
+
+
 def main():
   env = Track1Env()
   print("Running Track 1 tests...")
@@ -749,12 +799,17 @@ def main():
   test_deep_chain(env)
   test_bignum_hash_consing(env)
   test_nat_arithmetic(env)
+  test_dynamic_ht_rehash(env)
 
   assert env.call("get_error") == 0, f"Unexpected error code: {env.call('get_error')}"
   assert env.call("check_canaries") == 1, "Canary corruption detected!"
 
-  # Re-init test
+  # Re-init test (also verifies masks reset cleanly after growth)
   env.call("kernel_init")
+  assert env.call("get_name_ht_mask") == 0xFFFF
+  assert env.call("get_level_ht_mask") == 0xFFFF
+  assert env.call("get_expr_ht_mask") == 0x3FFFF
+  assert env.call("get_env_ht_mask") == 0xFFFF
   assert env.call("check_canaries") == 1
   assert env.call("get_error") == 0
   print("ALL TRACK 1 TESTS PASSED (canaries intact).")
