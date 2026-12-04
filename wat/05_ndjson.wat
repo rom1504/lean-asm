@@ -1,0 +1,2690 @@
+  ;; ===========================================================================
+  ;; 05_ndjson.wat — Streaming Hand-Written WAT lean4export v3.0/v3.1 NDJSON Parser
+  ;; ===========================================================================
+  ;;
+  ;; Memory Layout inside IO Scratch (0x02E00000 .. 0x02FFFFF0; canary at 0x02FFFFFC):
+  ;;   0x02E00000 .. 0x02E3FFFF : Name map  (65,536 u32s = 256 KiB; [0] = 0 = Name.anonymous)
+  ;;   0x02E40000 .. 0x02E7FFFF : Level map (65,536 u32s = 256 KiB; [0] = 0 = Level.zero)
+  ;;   0x02E80000 .. 0x02FBFFFF : Expr map  (327,680 u32s = 1.25 MiB; 0 = unset)
+  ;;   0x02FC0000 .. 0x02FDFFFF : Decoded UTF-8 string scratch (128 KiB, slow-path escapes)
+  ;;   0x02FE0000 .. 0x02FE7FFF : Temp u32 array buffer (8,192 u32s = 32 KiB: us/lparams/limbs)
+  ;;   0x02FE8000 .. 0x02FEFFFF : Inductive types scratch (512 * 64B = 32 KiB)
+  ;;   0x02FF0000 .. 0x02FF7FFF : Inductive ctors scratch (1,024 * 32B = 32 KiB)
+  ;;   0x02FF8000 .. 0x02FFFFEF : Inductive per-type ctor-id lists (8,188 u32s < 0x02FFFFF0)
+  ;; ===========================================================================
+
+  (global $g_ndj_decls        (mut i32) (i32.const 0))
+  (global $g_ndj_pos          (mut i32) (i32.const 0))
+  (global $g_ndj_end          (mut i32) (i32.const 0))
+  (global $g_ndj_str_ptr      (mut i32) (i32.const 0))
+  (global $g_ndj_str_len      (mut i32) (i32.const 0))
+  (global $g_ndj_quot_emitted (mut i32) (i32.const 0))
+  (global $g_ndj_line         (mut i32) (i32.const 0))
+  (global $g_ndj_ctor_ids_ptr (mut i32) (i32.const 0x02FF8000))
+
+  ;; ---------------------------------------------------------------------------
+  ;; Error helper: ERR_MALFORMED_INPUT = 12
+  ;; ---------------------------------------------------------------------------
+  (func $ndj_err (param $sub i32) (result i32)
+    (call $set_error (i32.const 12) (local.get $sub) (global.get $g_ndj_line))
+    (i32.const 0)
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; ID Map Helpers (Name: 65536, Level: 65536, Expr: 327680)
+  ;; ---------------------------------------------------------------------------
+  (func $ndj_name_get (param $idx i32) (result i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+      (then
+        (call $set_error (i32.const 12) (i32.const 201) (local.get $idx))
+        (return (i32.const -1))
+      )
+    )
+    (i32.load (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))))
+  )
+
+  (func $ndj_name_set (param $idx i32) (param $val i32) (result i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+      (then
+        (call $set_error (i32.const 12) (i32.const 202) (local.get $idx))
+        (return (i32.const 0))
+      )
+    )
+    (i32.store (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.const 1)
+  )
+
+  (func $ndj_lvl_get (param $idx i32) (result i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+      (then
+        (call $set_error (i32.const 12) (i32.const 203) (local.get $idx))
+        (return (i32.const -1))
+      )
+    )
+    (i32.load (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))))
+  )
+
+  (func $ndj_lvl_set (param $idx i32) (param $val i32) (result i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+      (then
+        (call $set_error (i32.const 12) (i32.const 204) (local.get $idx))
+        (return (i32.const 0))
+      )
+    )
+    (i32.store (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.const 1)
+  )
+
+  (func $ndj_expr_get (param $idx i32) (result i32)
+    (local $e i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 327680))
+      (then
+        (call $set_error (i32.const 12) (i32.const 205) (local.get $idx))
+        (return (i32.const 0))
+      )
+    )
+    (local.set $e (i32.load (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2)))))
+    (if (i32.eqz (local.get $e))
+      (then
+        (call $set_error (i32.const 12) (i32.const 206) (local.get $idx))
+        (return (i32.const 0))
+      )
+    )
+    (local.get $e)
+  )
+
+  (func $ndj_expr_set (param $idx i32) (param $val i32) (result i32)
+    (if (i32.ge_u (local.get $idx) (i32.const 327680))
+      (then
+        (call $set_error (i32.const 12) (i32.const 207) (local.get $idx))
+        (return (i32.const 0))
+      )
+    )
+    (i32.store (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.const 1)
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Low-level JSON Lexer Primitives
+  ;; ---------------------------------------------------------------------------
+  (func $ndj_skip_ws
+    (local $p i32)
+    (local $e i32)
+    (local $c i32)
+    (local.set $p (global.get $g_ndj_pos))
+    (local.set $e (global.get $g_ndj_end))
+    (block $done
+      (loop $ws
+        (br_if $done (i32.ge_u (local.get $p) (local.get $e)))
+        (local.set $c (i32.load8_u (local.get $p)))
+        ;; Fast check: if c > 0x20, not whitespace
+        (br_if $done (i32.gt_u (local.get $c) (i32.const 32)))
+        (if (i32.or
+              (i32.or (i32.eq (local.get $c) (i32.const 32)) (i32.eq (local.get $c) (i32.const 10)))
+              (i32.or (i32.eq (local.get $c) (i32.const 13)) (i32.eq (local.get $c) (i32.const 9))))
+          (then
+            (local.set $p (i32.add (local.get $p) (i32.const 1)))
+            (br $ws)
+          )
+        )
+        (br $done)
+      )
+    )
+    (global.set $g_ndj_pos (local.get $p))
+  )
+
+  ;; Skip whitespace and peek next byte (-1 if EOF)
+  (func $ndj_peek (result i32)
+    (call $ndj_skip_ws)
+    (if (i32.ge_u (global.get $g_ndj_pos) (global.get $g_ndj_end))
+      (then (return (i32.const -1)))
+    )
+    (i32.load8_u (global.get $g_ndj_pos))
+  )
+
+  ;; Skip whitespace and expect a specific byte; returns 1 on match, 0 on error
+  (func $ndj_expect (param $ch i32) (result i32)
+    (local $p i32)
+    (call $ndj_skip_ws)
+    (local.set $p (global.get $g_ndj_pos))
+    (if (i32.ge_u (local.get $p) (global.get $g_ndj_end))
+      (then (return (call $ndj_err (i32.const 210))))
+    )
+    (if (i32.ne (i32.load8_u (local.get $p)) (local.get $ch))
+      (then (return (call $ndj_err (i32.const 211))))
+    )
+    (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+    (i32.const 1)
+  )
+
+  ;; Parse 4 hex digits at $p -> 0..65535, or -1 on invalid
+  (func $ndj_hex4 (param $p i32) (result i32)
+    (local $i i32)
+    (local $acc i32)
+    (local $c i32)
+    (local $d i32)
+    (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (global.get $g_ndj_end))
+      (then (return (i32.const -1)))
+    )
+    (local.set $i (i32.const 0))
+    (local.set $acc (i32.const 0))
+    (loop $hl
+      (if (i32.lt_u (local.get $i) (i32.const 4))
+        (then
+          (local.set $c (i32.load8_u (i32.add (local.get $p) (local.get $i))))
+          (if (i32.and (i32.ge_u (local.get $c) (i32.const 48)) (i32.le_u (local.get $c) (i32.const 57)))
+            (then (local.set $d (i32.sub (local.get $c) (i32.const 48))))
+            (else
+              (if (i32.and (i32.ge_u (local.get $c) (i32.const 65)) (i32.le_u (local.get $c) (i32.const 70)))
+                (then (local.set $d (i32.sub (local.get $c) (i32.const 55))))
+                (else
+                  (if (i32.and (i32.ge_u (local.get $c) (i32.const 97)) (i32.le_u (local.get $c) (i32.const 102)))
+                    (then (local.set $d (i32.sub (local.get $c) (i32.const 87))))
+                    (else (return (i32.const -1)))
+                  )
+                )
+              )
+            )
+          )
+          (local.set $acc (i32.or (i32.shl (local.get $acc) (i32.const 4)) (local.get $d)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $hl)
+        )
+      )
+    )
+    (local.get $acc)
+  )
+
+  ;; Encode Unicode codepoint $cp as UTF-8 at $dst; returns new $dst (or 0 on overflow)
+  (func $ndj_emit_utf8 (param $dst i32) (param $cp i32) (result i32)
+    (if (i32.gt_u (i32.add (local.get $dst) (i32.const 4)) (i32.const 0x02FE0000))
+      (then (return (i32.const 0)))
+    )
+    (if (i32.lt_u (local.get $cp) (i32.const 0x80))
+      (then
+        (i32.store8 (local.get $dst) (local.get $cp))
+        (return (i32.add (local.get $dst) (i32.const 1)))
+      )
+    )
+    (if (i32.lt_u (local.get $cp) (i32.const 0x800))
+      (then
+        (i32.store8 (local.get $dst) (i32.or (i32.const 0xC0) (i32.shr_u (local.get $cp) (i32.const 6))))
+        (i32.store8 (i32.add (local.get $dst) (i32.const 1)) (i32.or (i32.const 0x80) (i32.and (local.get $cp) (i32.const 0x3F))))
+        (return (i32.add (local.get $dst) (i32.const 2)))
+      )
+    )
+    (if (i32.lt_u (local.get $cp) (i32.const 0x10000))
+      (then
+        (i32.store8 (local.get $dst) (i32.or (i32.const 0xE0) (i32.shr_u (local.get $cp) (i32.const 12))))
+        (i32.store8 (i32.add (local.get $dst) (i32.const 1)) (i32.or (i32.const 0x80) (i32.and (i32.shr_u (local.get $cp) (i32.const 6)) (i32.const 0x3F))))
+        (i32.store8 (i32.add (local.get $dst) (i32.const 2)) (i32.or (i32.const 0x80) (i32.and (local.get $cp) (i32.const 0x3F))))
+        (return (i32.add (local.get $dst) (i32.const 3)))
+      )
+    )
+    (i32.store8 (local.get $dst) (i32.or (i32.const 0xF0) (i32.shr_u (local.get $cp) (i32.const 18))))
+    (i32.store8 (i32.add (local.get $dst) (i32.const 1)) (i32.or (i32.const 0x80) (i32.and (i32.shr_u (local.get $cp) (i32.const 12)) (i32.const 0x3F))))
+    (i32.store8 (i32.add (local.get $dst) (i32.const 2)) (i32.or (i32.const 0x80) (i32.and (i32.shr_u (local.get $cp) (i32.const 6)) (i32.const 0x3F))))
+    (i32.store8 (i32.add (local.get $dst) (i32.const 3)) (i32.or (i32.const 0x80) (i32.and (local.get $cp) (i32.const 0x3F))))
+    (i32.add (local.get $dst) (i32.const 4))
+  )
+
+  ;; Read JSON string into ($g_ndj_str_ptr, $g_ndj_str_len).
+  ;; Fast-path: zero-copy slice into input buffer when no backslash escape is present.
+  ;; Slow-path: unescapes into 0x02FC0000..0x02FDFFFF.
+  ;; Returns 1 on success, 0 on error.
+  (func $ndj_read_string (result i32)
+    (local $p i32)
+    (local $e i32)
+    (local $start i32)
+    (local $c i32)
+    (local $dst i32)
+    (local $pref i32)
+    (local $cp i32)
+    (local $lo i32)
+
+    (call $ndj_skip_ws)
+    (local.set $p (global.get $g_ndj_pos))
+    (local.set $e (global.get $g_ndj_end))
+    (if (i32.ge_u (local.get $p) (local.get $e))
+      (then (return (call $ndj_err (i32.const 212))))
+    )
+    (if (i32.ne (i32.load8_u (local.get $p)) (i32.const 34)) ;; '"'
+      (then (return (call $ndj_err (i32.const 213))))
+    )
+    (local.set $p (i32.add (local.get $p) (i32.const 1)))
+    (local.set $start (local.get $p))
+
+    ;; Fast scan for closing '"' or escape '\'
+    (block $escaped
+      (loop $fast
+        (if (i32.ge_u (local.get $p) (local.get $e))
+          (then (return (call $ndj_err (i32.const 214))))
+        )
+        (local.set $c (i32.load8_u (local.get $p)))
+        (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+          (then
+            (global.set $g_ndj_str_ptr (local.get $start))
+            (global.set $g_ndj_str_len (i32.sub (local.get $p) (local.get $start)))
+            (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (br_if $escaped (i32.eq (local.get $c) (i32.const 92))) ;; '\'
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $fast)
+      )
+    )
+
+    ;; Slow path: copy prefix before first '\' into 0x02FC0000
+    (local.set $pref (i32.sub (local.get $p) (local.get $start)))
+    (if (i32.gt_u (local.get $pref) (i32.const 0x0001FFF0))
+      (then (return (call $ndj_err (i32.const 215))))
+    )
+    (if (local.get $pref)
+      (then (memory.copy (i32.const 0x02FC0000) (local.get $start) (local.get $pref)))
+    )
+    (local.set $dst (i32.add (i32.const 0x02FC0000) (local.get $pref)))
+
+    (loop $slow
+      (if (i32.ge_u (local.get $p) (local.get $e))
+        (then (return (call $ndj_err (i32.const 216))))
+      )
+      (local.set $c (i32.load8_u (local.get $p)))
+      (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+        (then
+          (global.set $g_ndj_str_ptr (i32.const 0x02FC0000))
+          (global.set $g_ndj_str_len (i32.sub (local.get $dst) (i32.const 0x02FC0000)))
+          (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+          (return (i32.const 1))
+        )
+      )
+      (if (i32.eq (local.get $c) (i32.const 92)) ;; '\'
+        (then
+          (local.set $p (i32.add (local.get $p) (i32.const 1)))
+          (if (i32.ge_u (local.get $p) (local.get $e))
+            (then (return (call $ndj_err (i32.const 217))))
+          )
+          (local.set $c (i32.load8_u (local.get $p)))
+          (local.set $p (i32.add (local.get $p) (i32.const 1)))
+          (if (i32.eq (local.get $c) (i32.const 117)) ;; 'u'
+            (then
+              (local.set $cp (call $ndj_hex4 (local.get $p)))
+              (if (i32.eq (local.get $cp) (i32.const -1))
+                (then (return (call $ndj_err (i32.const 218))))
+              )
+              (local.set $p (i32.add (local.get $p) (i32.const 4)))
+              ;; Check UTF-16 surrogate pair
+              (if (i32.and (i32.ge_u (local.get $cp) (i32.const 0xD800))
+                           (i32.le_u (local.get $cp) (i32.const 0xDBFF)))
+                (then
+                  (if (i32.le_u (i32.add (local.get $p) (i32.const 6)) (local.get $e))
+                    (then
+                      (if (i32.and (i32.eq (i32.load8_u (local.get $p)) (i32.const 92))
+                                   (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 1))) (i32.const 117)))
+                        (then
+                          (local.set $lo (call $ndj_hex4 (i32.add (local.get $p) (i32.const 2))))
+                          (if (i32.and (i32.ge_u (local.get $lo) (i32.const 0xDC00))
+                                       (i32.le_u (local.get $lo) (i32.const 0xDFFF)))
+                            (then
+                              (local.set $cp
+                                (i32.add (i32.const 0x10000)
+                                  (i32.or
+                                    (i32.shl (i32.sub (local.get $cp) (i32.const 0xD800)) (i32.const 10))
+                                    (i32.sub (local.get $lo) (i32.const 0xDC00)))))
+                              (local.set $p (i32.add (local.get $p) (i32.const 6)))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+              (local.set $dst (call $ndj_emit_utf8 (local.get $dst) (local.get $cp)))
+              (if (i32.eqz (local.get $dst)) (then (return (call $ndj_err (i32.const 219)))))
+              (br $slow)
+            )
+          )
+          ;; Single-char escapes
+          (if (i32.ge_u (local.get $dst) (i32.const 0x02FE0000))
+            (then (return (call $ndj_err (i32.const 220))))
+          )
+          (if (i32.eq (local.get $c) (i32.const 34))       (then (i32.store8 (local.get $dst) (i32.const 34)))
+            (else (if (i32.eq (local.get $c) (i32.const 92)) (then (i32.store8 (local.get $dst) (i32.const 92)))
+            (else (if (i32.eq (local.get $c) (i32.const 47)) (then (i32.store8 (local.get $dst) (i32.const 47)))
+            (else (if (i32.eq (local.get $c) (i32.const 98)) (then (i32.store8 (local.get $dst) (i32.const 8)))
+            (else (if (i32.eq (local.get $c) (i32.const 102))(then (i32.store8 (local.get $dst) (i32.const 12)))
+            (else (if (i32.eq (local.get $c) (i32.const 110))(then (i32.store8 (local.get $dst) (i32.const 10)))
+            (else (if (i32.eq (local.get $c) (i32.const 114))(then (i32.store8 (local.get $dst) (i32.const 13)))
+            (else (if (i32.eq (local.get $c) (i32.const 116))(then (i32.store8 (local.get $dst) (i32.const 9)))
+            (else (return (call $ndj_err (i32.const 221)))))))))))))))))))
+          (local.set $dst (i32.add (local.get $dst) (i32.const 1)))
+          (br $slow)
+        )
+      )
+      ;; Ordinary byte
+      (if (i32.ge_u (local.get $dst) (i32.const 0x02FE0000))
+        (then (return (call $ndj_err (i32.const 222))))
+      )
+      (i32.store8 (local.get $dst) (local.get $c))
+      (local.set $dst (i32.add (local.get $dst) (i32.const 1)))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $slow)
+    )
+    (i32.const 0)
+  )
+
+  ;; Read unsigned 32-bit decimal integer; returns value or -1 on error (sets error)
+  (func $ndj_read_u32 (result i32)
+    (local $p i32)
+    (local $e i32)
+    (local $c i32)
+    (local $val i32)
+    (local $start i32)
+    (call $ndj_skip_ws)
+    (local.set $p (global.get $g_ndj_pos))
+    (local.set $e (global.get $g_ndj_end))
+    (local.set $start (local.get $p))
+    (local.set $val (i32.const 0))
+    (block $done
+      (loop $dig
+        (br_if $done (i32.ge_u (local.get $p) (local.get $e)))
+        (local.set $c (i32.sub (i32.load8_u (local.get $p)) (i32.const 48)))
+        (br_if $done (i32.gt_u (local.get $c) (i32.const 9)))
+        (local.set $val (i32.add (i32.mul (local.get $val) (i32.const 10)) (local.get $c)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $dig)
+      )
+    )
+    (if (i32.eq (local.get $p) (local.get $start))
+      (then
+        (drop (call $ndj_err (i32.const 225)))
+        (return (i32.const -1))
+      )
+    )
+    (global.set $g_ndj_pos (local.get $p))
+    (local.get $val)
+  )
+
+  ;; Read JSON boolean: returns 1 for true, 0 for false, -1 on error
+  (func $ndj_read_bool (result i32)
+    (local $p i32)
+    (local $e i32)
+    (call $ndj_skip_ws)
+    (local.set $p (global.get $g_ndj_pos))
+    (local.set $e (global.get $g_ndj_end))
+    (if (i32.ge_u (local.get $p) (local.get $e))
+      (then (drop (call $ndj_err (i32.const 226))) (return (i32.const -1)))
+    )
+    (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 116)) ;; 't'
+      (then
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (local.get $e))
+          (then (drop (call $ndj_err (i32.const 227))) (return (i32.const -1)))
+        )
+        (if (i32.ne (i32.load (local.get $p)) (i32.const 0x65757274)) ;; "true"
+          (then (drop (call $ndj_err (i32.const 227))) (return (i32.const -1)))
+        )
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 4)))
+        (return (i32.const 1))
+      )
+    )
+    (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 102)) ;; 'f'
+      (then
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 5)) (local.get $e))
+          (then (drop (call $ndj_err (i32.const 228))) (return (i32.const -1)))
+        )
+        (if (i32.or (i32.ne (i32.load (local.get $p)) (i32.const 0x736C6166)) ;; "fals"
+                    (i32.ne (i32.load8_u (i32.add (local.get $p) (i32.const 4))) (i32.const 101))) ;; 'e'
+          (then (drop (call $ndj_err (i32.const 228))) (return (i32.const -1)))
+        )
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 5)))
+        (return (i32.const 0))
+      )
+    )
+    (drop (call $ndj_err (i32.const 229)))
+    (i32.const -1)
+  )
+
+  ;; Fast skip of any JSON value (bounded recursion depth <= 64)
+  (func $ndj_skip_value (param $depth i32) (result i32)
+    (local $p i32)
+    (local $e i32)
+    (local $c i32)
+    (if (i32.gt_u (local.get $depth) (i32.const 64))
+      (then (return (call $ndj_err (i32.const 230))))
+    )
+    (call $ndj_skip_ws)
+    (local.set $p (global.get $g_ndj_pos))
+    (local.set $e (global.get $g_ndj_end))
+    (if (i32.ge_u (local.get $p) (local.get $e))
+      (then (return (call $ndj_err (i32.const 231))))
+    )
+    (local.set $c (i32.load8_u (local.get $p)))
+
+    ;; String
+    (if (i32.eq (local.get $c) (i32.const 34))
+      (then
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (loop $s
+          (if (i32.ge_u (local.get $p) (local.get $e))
+            (then (return (call $ndj_err (i32.const 232))))
+          )
+          (local.set $c (i32.load8_u (local.get $p)))
+          (if (i32.eq (local.get $c) (i32.const 34))
+            (then
+              (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+              (return (i32.const 1))
+            )
+          )
+          (if (i32.eq (local.get $c) (i32.const 92))
+            (then (local.set $p (i32.add (local.get $p) (i32.const 2))))
+            (else (local.set $p (i32.add (local.get $p) (i32.const 1))))
+          )
+          (br $s)
+        )
+      )
+    )
+
+    ;; Object
+    (if (i32.eq (local.get $c) (i32.const 123)) ;; '{'
+      (then
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+        (if (i32.eq (call $ndj_peek) (i32.const 125)) ;; '}'
+          (then
+            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (loop $obj
+          ;; Skip key string
+          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
+            (then (return (i32.const 0)))
+          )
+          (if (i32.eqz (call $ndj_expect (i32.const 58))) ;; ':'
+            (then (return (i32.const 0)))
+          )
+          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
+            (then (return (i32.const 0)))
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
+            (then
+              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+              (br $obj)
+            )
+          )
+          (if (i32.eq (local.get $c) (i32.const 125)) ;; '}'
+            (then
+              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+              (return (i32.const 1))
+            )
+          )
+          (return (call $ndj_err (i32.const 233)))
+        )
+      )
+    )
+
+    ;; Array
+    (if (i32.eq (local.get $c) (i32.const 91)) ;; '['
+      (then
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+        (if (i32.eq (call $ndj_peek) (i32.const 93)) ;; ']'
+          (then
+            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (loop $arr
+          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
+            (then (return (i32.const 0)))
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
+            (then
+              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+              (br $arr)
+            )
+          )
+          (if (i32.eq (local.get $c) (i32.const 93)) ;; ']'
+            (then
+              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+              (return (i32.const 1))
+            )
+          )
+          (return (call $ndj_err (i32.const 234)))
+        )
+      )
+    )
+
+    ;; true / null (4 bytes)
+    (if (i32.or (i32.eq (local.get $c) (i32.const 116)) (i32.eq (local.get $c) (i32.const 110)))
+      (then
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (local.get $e))
+          (then (return (call $ndj_err (i32.const 235))))
+        )
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 4)))
+        (return (i32.const 1))
+      )
+    )
+
+    ;; false (5 bytes)
+    (if (i32.eq (local.get $c) (i32.const 102))
+      (then
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 5)) (local.get $e))
+          (then (return (call $ndj_err (i32.const 236))))
+        )
+        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 5)))
+        (return (i32.const 1))
+      )
+    )
+
+    ;; Number: '-' or '0'..'9'
+    (if (i32.or (i32.eq (local.get $c) (i32.const 45))
+                (i32.and (i32.ge_u (local.get $c) (i32.const 48)) (i32.le_u (local.get $c) (i32.const 57))))
+      (then
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (block $ndone
+          (loop $num
+            (br_if $ndone (i32.ge_u (local.get $p) (local.get $e)))
+            (local.set $c (i32.load8_u (local.get $p)))
+            (if (i32.or
+                  (i32.and (i32.ge_u (local.get $c) (i32.const 48)) (i32.le_u (local.get $c) (i32.const 57)))
+                  (i32.or
+                    (i32.or (i32.eq (local.get $c) (i32.const 46)) (i32.eq (local.get $c) (i32.const 101)))
+                    (i32.or (i32.eq (local.get $c) (i32.const 69))
+                            (i32.or (i32.eq (local.get $c) (i32.const 43)) (i32.eq (local.get $c) (i32.const 45))))))
+              (then
+                (local.set $p (i32.add (local.get $p) (i32.const 1)))
+                (br $num)
+              )
+            )
+            (br $ndone)
+          )
+        )
+        (global.set $g_ndj_pos (local.get $p))
+        (return (i32.const 1))
+      )
+    )
+
+    (call $ndj_err (i32.const 237))
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Fast O(1) Key Classifier: ($g_ndj_str_ptr, $g_ndj_str_len) -> key_id (0=other)
+  ;; ---------------------------------------------------------------------------
+  ;; Read key string + ':' and return key_id (0=unknown/skip, -1=syntax error)
+  (func $ndj_read_key (result i32)
+    (local $p i32)
+    (local $n i32)
+    (local $w0 i32)
+    (local $w1 i32)
+    (if (i32.eqz (call $ndj_read_string))
+      (then (return (i32.const -1)))
+    )
+    (if (i32.eqz (call $ndj_expect (i32.const 58))) ;; ':'
+      (then (return (i32.const -1)))
+    )
+    (local.set $p (global.get $g_ndj_str_ptr))
+    (local.set $n (global.get $g_ndj_str_len))
+
+    ;; len == 1: "i"(7)
+    (if (i32.eq (local.get $n) (i32.const 1))
+      (then
+        (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 0x69)) (then (return (i32.const 7))))
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 2: "in"(1), "il"(2), "ie"(3), "us"(16), "fn"(18)
+    (if (i32.eq (local.get $n) (i32.const 2))
+      (then
+        (local.set $w0 (i32.load16_u (local.get $p)))
+        (if (i32.eq (local.get $w0) (i32.const 0x6569)) (then (return (i32.const 3))))  ;; "ie" (hottest!)
+        (if (i32.eq (local.get $w0) (i32.const 0x6E69)) (then (return (i32.const 1))))  ;; "in"
+        (if (i32.eq (local.get $w0) (i32.const 0x6E66)) (then (return (i32.const 18)))) ;; "fn"
+        (if (i32.eq (local.get $w0) (i32.const 0x7375)) (then (return (i32.const 16)))) ;; "us"
+        (if (i32.eq (local.get $w0) (i32.const 0x6C69)) (then (return (i32.const 2))))  ;; "il"
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 3: "app"(17), "arg"(19), "str"(4), "pre"(6), "lam"(20), "idx"(31), "def"(37), "thm"(38), "num"(5), "max"(9)
+    (if (i32.eq (local.get $n) (i32.const 3))
+      (then
+        (local.set $w0 (i32.or (i32.load16_u (local.get $p))
+                               (i32.shl (i32.load8_u (i32.add (local.get $p) (i32.const 2))) (i32.const 16))))
+        (if (i32.eq (local.get $w0) (i32.const 0x707061)) (then (return (i32.const 17)))) ;; "app"
+        (if (i32.eq (local.get $w0) (i32.const 0x677261)) (then (return (i32.const 19)))) ;; "arg"
+        (if (i32.eq (local.get $w0) (i32.const 0x727473)) (then (return (i32.const 4))))  ;; "str"
+        (if (i32.eq (local.get $w0) (i32.const 0x657270)) (then (return (i32.const 6))))  ;; "pre"
+        (if (i32.eq (local.get $w0) (i32.const 0x6D616C)) (then (return (i32.const 20)))) ;; "lam"
+        (if (i32.eq (local.get $w0) (i32.const 0x786469)) (then (return (i32.const 31)))) ;; "idx"
+        (if (i32.eq (local.get $w0) (i32.const 0x666564)) (then (return (i32.const 37)))) ;; "def"
+        (if (i32.eq (local.get $w0) (i32.const 0x6D6874)) (then (return (i32.const 38)))) ;; "thm"
+        (if (i32.eq (local.get $w0) (i32.const 0x6D756E)) (then (return (i32.const 5))))  ;; "num"
+        (if (i32.eq (local.get $w0) (i32.const 0x78616D)) (then (return (i32.const 9))))  ;; "max"
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 4
+    (if (i32.eq (local.get $n) (i32.const 4))
+      (then
+        (local.set $w0 (i32.load (local.get $p)))
+        (if (i32.eq (local.get $w0) (i32.const 0x656D616E)) (then (return (i32.const 15)))) ;; "name"
+        (if (i32.eq (local.get $w0) (i32.const 0x65707974)) (then (return (i32.const 22)))) ;; "type"
+        (if (i32.eq (local.get $w0) (i32.const 0x79646F62)) (then (return (i32.const 23)))) ;; "body"
+        (if (i32.eq (local.get $w0) (i32.const 0x72617662)) (then (return (i32.const 12)))) ;; "bvar"
+        (if (i32.eq (local.get $w0) (i32.const 0x6A6F7270)) (then (return (i32.const 29)))) ;; "proj"
+        (if (i32.eq (local.get $w0) (i32.const 0x74726F73)) (then (return (i32.const 13)))) ;; "sort"
+        (if (i32.eq (local.get $w0) (i32.const 0x4574656C)) (then (return (i32.const 25)))) ;; "letE"
+        (if (i32.eq (local.get $w0) (i32.const 0x72707865)) (then (return (i32.const 34)))) ;; "expr"
+        (if (i32.eq (local.get $w0) (i32.const 0x63637573)) (then (return (i32.const 8))))  ;; "succ"
+        (if (i32.eq (local.get $w0) (i32.const 0x78616D69)) (then (return (i32.const 10)))) ;; "imax"
+        (if (i32.eq (local.get $w0) (i32.const 0x6174656D)) (then (return (i32.const 35)))) ;; "meta"
+        (if (i32.eq (local.get $w0) (i32.const 0x746F7571)) (then (return (i32.const 40)))) ;; "quot"
+        (if (i32.eq (local.get $w0) (i32.const 0x78646963)) (then (return (i32.const 52)))) ;; "cidx"
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 5
+    (if (i32.eq (local.get $n) (i32.const 5))
+      (then
+        (local.set $w0 (i32.load (local.get $p)))
+        (local.set $w1 (i32.load8_u (i32.add (local.get $p) (i32.const 4))))
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x736E6F63)) (i32.eq (local.get $w1) (i32.const 0x74))) (then (return (i32.const 14)))) ;; "const"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x756C6176)) (i32.eq (local.get $w1) (i32.const 0x65))) (then (return (i32.const 26)))) ;; "value"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x7461646D)) (i32.eq (local.get $w1) (i32.const 0x61))) (then (return (i32.const 33)))) ;; "mdata"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x61726170)) (i32.eq (local.get $w1) (i32.const 0x6D))) (then (return (i32.const 11)))) ;; "param"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x746E6968)) (i32.eq (local.get $w1) (i32.const 0x73))) (then (return (i32.const 43)))) ;; "hints"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x65707974)) (i32.eq (local.get $w1) (i32.const 0x73))) (then (return (i32.const 45)))) ;; "types"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x726F7463)) (i32.eq (local.get $w1) (i32.const 0x73))) (then (return (i32.const 47)))) ;; "ctors"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x6F697861)) (i32.eq (local.get $w1) (i32.const 0x6D))) (then (return (i32.const 36)))) ;; "axiom"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x65527369)) (i32.eq (local.get $w1) (i32.const 0x63))) (then (return (i32.const 50)))) ;; "isRec"
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 6
+    (if (i32.eq (local.get $n) (i32.const 6))
+      (then
+        (local.set $w0 (i32.load (local.get $p)))
+        (local.set $w1 (i32.load16_u (i32.add (local.get $p) (i32.const 4))))
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x75727473)) (i32.eq (local.get $w1) (i32.const 0x7463))) (then (return (i32.const 32)))) ;; "struct"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x5674616E)) (i32.eq (local.get $w1) (i32.const 0x6C61))) (then (return (i32.const 27)))) ;; "natVal"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x56727473)) (i32.eq (local.get $w1) (i32.const 0x6C61))) (then (return (i32.const 28)))) ;; "strVal"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x7161706F)) (i32.eq (local.get $w1) (i32.const 0x6575))) (then (return (i32.const 39)))) ;; "opaque"
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x75646E69)) (i32.eq (local.get $w1) (i32.const 0x7463))) (then (return (i32.const 51)))) ;; "induct"
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 7: "forallE"(21), "regular"(44)
+    (if (i32.eq (local.get $n) (i32.const 7))
+      (then
+        (local.set $w0 (i32.load (local.get $p)))
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x61726F66))
+                     (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 4))) (i32.const 0x6C6C))
+                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 6))) (i32.const 0x45))))
+          (then (return (i32.const 21)))
+        )
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x75676572))
+                     (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 4))) (i32.const 0x616C))
+                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 6))) (i32.const 0x72))))
+          (then (return (i32.const 44)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 8: "typeName"(30)
+    (if (i32.eq (local.get $n) (i32.const 8))
+      (then
+        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x65707974))
+                     (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x656D614E)))
+          (then (return (i32.const 30)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 9: "inductive"(41), "numParams"(49)
+    (if (i32.eq (local.get $n) (i32.const 9))
+      (then
+        (local.set $w0 (i32.load (local.get $p)))
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x75646E69))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x76697463))
+                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x65))))
+          (then (return (i32.const 41)))
+        )
+        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x506D756E))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x6D617261))
+                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x73))))
+          (then (return (i32.const 49)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 10: "binderInfo"(24)
+    (if (i32.eq (local.get $n) (i32.const 10))
+      (then
+        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x646E6962))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x6E497265))
+                              (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x6F66))))
+          (then (return (i32.const 24)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 11: "levelParams"(42)
+    (if (i32.eq (local.get $n) (i32.const 11))
+      (then
+        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x6576656C))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x7261506C))
+                              (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x6D61))
+                                       (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 10))) (i32.const 0x73)))))
+          (then (return (i32.const 42)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 13: "inductiveVals"(46)
+    (if (i32.eq (local.get $n) (i32.const 13))
+      (then
+        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x75646E69))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x76697463))
+                              (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 8))) (i32.const 0x6C615665))
+                                       (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 12))) (i32.const 0x73)))))
+          (then (return (i32.const 46)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    ;; len == 15: "constructorVals"(48)
+    (if (i32.eq (local.get $n) (i32.const 15))
+      (then
+        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x736E6F63))
+                     (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 4))) (i32.const 0x63757274))
+                              (i32.and (i32.eq (i32.load (i32.add (local.get $p) (i32.const 8))) (i32.const 0x56726F74))
+                                       (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 12))) (i32.const 0x6C61))
+                                                (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 14))) (i32.const 0x73))))))
+          (then (return (i32.const 48)))
+        )
+        (return (i32.const 0))
+      )
+    )
+
+    (i32.const 0)
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Array & Enum Value Parsers
+  ;; ---------------------------------------------------------------------------
+
+  ;; Parse array of u32s into 0x02FE0000; returns count (>= 0) or -1 on error.
+  ;; If $map_kind == 1: map through $ndj_name_get
+  ;; If $map_kind == 2: map through $ndj_lvl_get
+  ;; If $map_kind == 0: store raw u32
+  (func $ndj_read_u32_array (param $map_kind i32) (result i32)
+    (local $cnt i32)
+    (local $c i32)
+    (local $v i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 91))) (then (return (i32.const -1)))) ;; '['
+    (if (i32.eq (call $ndj_peek) (i32.const 93)) ;; ']'
+      (then
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+        (return (i32.const 0))
+      )
+    )
+    (local.set $cnt (i32.const 0))
+    (loop $al
+      (if (i32.ge_u (local.get $cnt) (i32.const 8192))
+        (then (drop (call $ndj_err (i32.const 240))) (return (i32.const -1)))
+      )
+      (local.set $v (call $ndj_read_u32))
+      (if (i32.eq (local.get $v) (i32.const -1)) (then (return (i32.const -1))))
+      (if (i32.eq (local.get $map_kind) (i32.const 1))
+        (then
+          (local.set $v (call $ndj_name_get (local.get $v)))
+          (if (i32.eq (local.get $v) (i32.const -1)) (then (return (i32.const -1))))
+        )
+        (else
+          (if (i32.eq (local.get $map_kind) (i32.const 2))
+            (then
+              (local.set $v (call $ndj_lvl_get (local.get $v)))
+              (if (i32.eq (local.get $v) (i32.const -1)) (then (return (i32.const -1))))
+            )
+          )
+        )
+      )
+      (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $v))
+      (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))
+      (local.set $c (call $ndj_peek))
+      (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
+        (then
+          (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+          (br $al)
+        )
+      )
+      (if (i32.eq (local.get $c) (i32.const 93)) ;; ']'
+        (then
+          (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+          (return (local.get $cnt))
+        )
+      )
+      (drop (call $ndj_err (i32.const 241)))
+      (return (i32.const -1))
+    )
+    (i32.const -1)
+  )
+
+  ;; Copy $cnt u32s from 0x02FE0000 into Aux List Arena; returns aux_off (0 if cnt==0, -1 on OOM)
+  (func $ndj_copy_arr_to_aux (param $cnt i32) (result i32)
+    (local $off i32)
+    (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
+    (local.set $off (call $aux_alloc (local.get $cnt)))
+    (if (i32.eqz (local.get $off)) (then (return (i32.const -1))))
+    (memory.copy (local.get $off) (i32.const 0x02FE0000) (i32.shl (local.get $cnt) (i32.const 2)))
+    (local.get $off)
+  )
+
+  ;; Parse binderInfo: "default"(0) | "implicit"(1) | "strictImplicit"(2) | "instImplicit"(3) | int
+  (func $ndj_parse_binfo (result i32)
+    (local $c i32)
+    (local $p i32)
+    (local $n i32)
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+      (then
+        (if (i32.eqz (call $ndj_read_string)) (then (return (i32.const -1))))
+        (local.set $p (global.get $g_ndj_str_ptr))
+        (local.set $n (global.get $g_ndj_str_len))
+        (if (i32.eq (local.get $n) (i32.const 7))  (then (return (i32.const 0)))) ;; "default"
+        (if (i32.eq (local.get $n) (i32.const 8))  (then (return (i32.const 1)))) ;; "implicit"
+        (if (i32.eq (local.get $n) (i32.const 14)) (then (return (i32.const 2)))) ;; "strictImplicit"
+        (if (i32.eq (local.get $n) (i32.const 12)) (then (return (i32.const 3)))) ;; "instImplicit"
+        (drop (call $ndj_err (i32.const 242)))
+        (return (i32.const -1))
+      )
+    )
+    (call $ndj_read_u32)
+  )
+
+  ;; Parse reducibility hints: "opaque"->0, "abbrev"->0xFFFFFFFF, {"regular":h}->clamp(h,1,0xFFFFFFFE), int->val
+  ;; Returns 1 on success (stores result at 0x02FE0000), 0 on error.
+  ;; (Using 0x02FE0000 avoided so we don't collide with lparams: we return via i64 or just return u32?
+  ;;  Since 0xFFFFFFFF is a valid hints value (abbrev), return i64: -1i64 on error, else zext(hints)!)
+  (func $ndj_parse_hints (result i64)
+    (local $c i32)
+    (local $p i32)
+    (local $n i32)
+    (local $kid i32)
+    (local $h i32)
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+      (then
+        (if (i32.eqz (call $ndj_read_string)) (then (return (i64.const -1))))
+        (local.set $p (global.get $g_ndj_str_ptr))
+        (local.set $n (global.get $g_ndj_str_len))
+        (if (i32.eq (local.get $n) (i32.const 6))
+          (then
+            (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 111)) ;; 'o' "opaque"
+              (then (return (i64.const 0)))
+            )
+            (if (i32.eq (i32.load8_u (local.get $p)) (i32.const 97)) ;; 'a' "abbrev"
+              (then (return (i64.const 0xFFFFFFFF)))
+            )
+          )
+        )
+        (drop (call $ndj_err (i32.const 243)))
+        (return (i64.const -1))
+      )
+    )
+    (if (i32.eq (local.get $c) (i32.const 123)) ;; '{'
+      (then
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+        (local.set $h (i32.const 1))
+        (if (i32.ne (call $ndj_peek) (i32.const 125))
+          (then
+            (loop $hl
+              (local.set $kid (call $ndj_read_key))
+              (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i64.const -1))))
+              (if (i32.eq (local.get $kid) (i32.const 44)) ;; "regular"
+                (then
+                  (local.set $h (call $ndj_read_u32))
+                  (if (i32.eq (local.get $h) (i32.const -1)) (then (return (i64.const -1))))
+                  (if (i32.eqz (local.get $h)) (then (local.set $h (i32.const 1))))
+                  (if (i32.eq (local.get $h) (i32.const -1)) (then (local.set $h (i32.const 0xFFFFFFFE))))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i64.const -1))))
+                )
+              )
+              (local.set $c (call $ndj_peek))
+              (if (i32.eq (local.get $c) (i32.const 44))
+                (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $hl))
+              )
+              (if (i32.ne (local.get $c) (i32.const 125))
+                (then (drop (call $ndj_err (i32.const 244))) (return (i64.const -1)))
+              )
+            )
+          )
+        )
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) ;; '}'
+        (return (i64.extend_i32_u (local.get $h)))
+      )
+    )
+    ;; Integer fallback
+    (local.set $h (call $ndj_read_u32))
+    (if (i32.eq (local.get $h) (i32.const -1)) (then (return (i64.const -1))))
+    (i64.extend_i32_u (local.get $h))
+  )
+
+  ;; Parse decimal string (or unquoted int) into LitNat ExprId (fast u64 path + arbitrary-precision limbs)
+  (func $ndj_parse_nat_val (result i32)
+    (local $p i32)
+    (local $len i32)
+    (local $i i32)
+    (local $d i32)
+    (local $acc i64)
+    (local $nlimbs i32)
+    (local $k i32)
+    (local $carry i64)
+    (local $t i64)
+    (local $off i32)
+    (local $c i32)
+
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+      (then
+        (if (i32.eqz (call $ndj_read_string)) (then (return (i32.const 0))))
+        (local.set $p (global.get $g_ndj_str_ptr))
+        (local.set $len (global.get $g_ndj_str_len))
+      )
+      (else
+        ;; Unquoted decimal digits fallback
+        (local.set $p (global.get $g_ndj_pos))
+        (local.set $len (i32.const 0))
+        (block $udone
+          (loop $ul
+            (br_if $udone (i32.ge_u (i32.add (local.get $p) (local.get $len)) (global.get $g_ndj_end)))
+            (local.set $d (i32.sub (i32.load8_u (i32.add (local.get $p) (local.get $len))) (i32.const 48)))
+            (br_if $udone (i32.gt_u (local.get $d) (i32.const 9)))
+            (local.set $len (i32.add (local.get $len) (i32.const 1)))
+            (br $ul)
+          )
+        )
+        (global.set $g_ndj_pos (i32.add (local.get $p) (local.get $len)))
+      )
+    )
+
+    (if (i32.eqz (local.get $len))
+      (then (return (call $ndj_err (i32.const 245))))
+    )
+
+    ;; Fast path: <= 19 decimal digits always fits in unsigned 64-bit
+    (if (i32.le_u (local.get $len) (i32.const 19))
+      (then
+        (local.set $acc (i64.const 0))
+        (local.set $i (i32.const 0))
+        (loop $f64
+          (if (i32.lt_u (local.get $i) (local.get $len))
+            (then
+              (local.set $d (i32.sub (i32.load8_u (i32.add (local.get $p) (local.get $i))) (i32.const 48)))
+              (if (i32.gt_u (local.get $d) (i32.const 9))
+                (then (return (call $ndj_err (i32.const 246))))
+              )
+              (local.set $acc (i64.add (i64.mul (local.get $acc) (i64.const 10)) (i64.extend_i32_u (local.get $d))))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $f64)
+            )
+          )
+        )
+        (return (call $expr_mk_lit_nat
+          (i32.wrap_i64 (local.get $acc))
+          (i32.wrap_i64 (i64.shr_u (local.get $acc) (i64.const 32)))))
+      )
+    )
+
+    ;; Arbitrary-precision decimal -> base 2^32 little-endian limbs in 0x02FE0000
+    (local.set $nlimbs (i32.const 0))
+    (local.set $i (i32.const 0))
+    (loop $big_outer
+      (if (i32.lt_u (local.get $i) (local.get $len))
+        (then
+          (local.set $d (i32.sub (i32.load8_u (i32.add (local.get $p) (local.get $i))) (i32.const 48)))
+          (if (i32.gt_u (local.get $d) (i32.const 9))
+            (then (return (call $ndj_err (i32.const 247))))
+          )
+          (local.set $carry (i64.extend_i32_u (local.get $d)))
+          (local.set $k (i32.const 0))
+          (loop $big_inner
+            (if (i32.lt_u (local.get $k) (local.get $nlimbs))
+              (then
+                (local.set $t
+                  (i64.add
+                    (i64.mul
+                      (i64.extend_i32_u (i32.load (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $k) (i32.const 2)))))
+                      (i64.const 10))
+                    (local.get $carry)))
+                (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $k) (i32.const 2))) (i32.wrap_i64 (local.get $t)))
+                (local.set $carry (i64.shr_u (local.get $t) (i64.const 32)))
+                (local.set $k (i32.add (local.get $k) (i32.const 1)))
+                (br $big_inner)
+              )
+            )
+          )
+          (if (i64.ne (local.get $carry) (i64.const 0))
+            (then
+              (if (i32.ge_u (local.get $nlimbs) (i32.const 8192))
+                (then (return (call $ndj_err (i32.const 248))))
+              )
+              (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $nlimbs) (i32.const 2))) (i32.wrap_i64 (local.get $carry)))
+              (local.set $nlimbs (i32.add (local.get $nlimbs) (i32.const 1)))
+            )
+          )
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $big_outer)
+        )
+      )
+    )
+
+    (if (i32.eqz (local.get $nlimbs))
+      (then (return (call $expr_mk_lit_nat (i32.const 0) (i32.const 0))))
+    )
+    (if (i32.le_u (local.get $nlimbs) (i32.const 2))
+      (then (return (call $expr_mk_lit_nat_big (i32.const 0x02FE0000) (local.get $nlimbs))))
+    )
+    (local.set $off (call $aux_alloc (local.get $nlimbs)))
+    (if (i32.eqz (local.get $off)) (then (return (i32.const 0))))
+    (memory.copy (local.get $off) (i32.const 0x02FE0000) (i32.shl (local.get $nlimbs) (i32.const 2)))
+    (call $expr_mk_lit_nat_big (local.get $off) (local.get $nlimbs))
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Primitive Sub-Object Parsers (Names, Levels, Exprs)
+  ;; ---------------------------------------------------------------------------
+
+  ;; {"pre": int, "str": string} -> NameId (0 on error)
+  (func $ndj_parse_name_str (result i32)
+    (local $pre i32)
+    (local $str_off i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $pre (i32.const -1))
+    (local.set $str_off (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 6)) ;; "pre"
+            (then
+              (local.set $pre (call $ndj_read_u32))
+              (if (i32.eq (local.get $pre) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $pre (call $ndj_name_get (local.get $pre)))
+              (if (i32.eq (local.get $pre) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 4)) ;; "str"
+                (then
+                  (if (i32.eqz (call $ndj_read_string)) (then (return (i32.const 0))))
+                  (local.set $str_off (call $str_intern (global.get $g_ndj_str_ptr) (global.get $g_ndj_str_len)))
+                  (if (i32.eqz (local.get $str_off)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 250)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eq (local.get $pre) (i32.const -1)) (i32.eqz (local.get $str_off)))
+      (then (return (call $ndj_err (i32.const 251))))
+    )
+    (call $name_mk_str (local.get $pre) (local.get $str_off))
+  )
+
+  ;; {"pre": int, "i": int} -> NameId (0 on error)
+  (func $ndj_parse_name_num (result i32)
+    (local $pre i32)
+    (local $num i32)
+    (local $has_num i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $pre (i32.const -1))
+    (local.set $has_num (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 6)) ;; "pre"
+            (then
+              (local.set $pre (call $ndj_read_u32))
+              (if (i32.eq (local.get $pre) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $pre (call $ndj_name_get (local.get $pre)))
+              (if (i32.eq (local.get $pre) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 7)) ;; "i"
+                (then
+                  (local.set $num (call $ndj_read_u32))
+                  (if (i32.eq (local.get $num) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $has_num (i32.const 1))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 252)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eq (local.get $pre) (i32.const -1)) (i32.eqz (local.get $has_num)))
+      (then (return (call $ndj_err (i32.const 253))))
+    )
+    (call $name_mk_num (local.get $pre) (local.get $num))
+  )
+
+  ;; [l1, l2] -> LevelId (-1 on error)
+  (func $ndj_parse_lvl_pair (param $is_imax i32) (result i32)
+    (local $l1 i32)
+    (local $l2 i32)
+    (local $res i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 91))) (then (return (i32.const -1))))
+    (local.set $l1 (call $ndj_read_u32))
+    (if (i32.eq (local.get $l1) (i32.const -1)) (then (return (i32.const -1))))
+    (local.set $l1 (call $ndj_lvl_get (local.get $l1)))
+    (if (i32.eq (local.get $l1) (i32.const -1)) (then (return (i32.const -1))))
+    (if (i32.eqz (call $ndj_expect (i32.const 44))) (then (return (i32.const -1))))
+    (local.set $l2 (call $ndj_read_u32))
+    (if (i32.eq (local.get $l2) (i32.const -1)) (then (return (i32.const -1))))
+    (local.set $l2 (call $ndj_lvl_get (local.get $l2)))
+    (if (i32.eq (local.get $l2) (i32.const -1)) (then (return (i32.const -1))))
+    (if (i32.eqz (call $ndj_expect (i32.const 93))) (then (return (i32.const -1))))
+    (if (local.get $is_imax)
+      (then (local.set $res (call $level_mk_imax (local.get $l1) (local.get $l2))))
+      (else (local.set $res (call $level_mk_max (local.get $l1) (local.get $l2))))
+    )
+    (if (call $get_error) (then (return (i32.const -1))))
+    (local.get $res)
+  )
+
+  ;; {"name": int, "us": [int...]} -> ExprId (0 on error)
+  (func $ndj_parse_expr_const (result i32)
+    (local $name i32)
+    (local $us_off i32)
+    (local $us_len i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name (i32.const -1))
+    (local.set $us_off (i32.const 0))
+    (local.set $us_len (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name (call $ndj_read_u32))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name (call $ndj_name_get (local.get $name)))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 16)) ;; "us"
+                (then
+                  (local.set $us_len (call $ndj_read_u32_array (i32.const 2)))
+                  (if (i32.eq (local.get $us_len) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $us_off (call $ndj_copy_arr_to_aux (local.get $us_len)))
+                  (if (i32.eq (local.get $us_off) (i32.const -1)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 254)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.eq (local.get $name) (i32.const -1)) (then (return (call $ndj_err (i32.const 255)))))
+    (call $expr_mk_const (local.get $name) (local.get $us_off) (local.get $us_len))
+  )
+
+  ;; {"fn": int, "arg": int} -> ExprId (0 on error)
+  (func $ndj_parse_expr_app (result i32)
+    (local $fn i32)
+    (local $arg i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $fn (i32.const 0))
+    (local.set $arg (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 18)) ;; "fn"
+            (then
+              (local.set $fn (call $ndj_read_u32))
+              (if (i32.eq (local.get $fn) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $fn (call $ndj_expr_get (local.get $fn)))
+              (if (i32.eqz (local.get $fn)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 19)) ;; "arg"
+                (then
+                  (local.set $arg (call $ndj_read_u32))
+                  (if (i32.eq (local.get $arg) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $arg (call $ndj_expr_get (local.get $arg)))
+                  (if (i32.eqz (local.get $arg)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 256)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eqz (local.get $fn)) (i32.eqz (local.get $arg)))
+      (then (return (call $ndj_err (i32.const 257))))
+    )
+    (call $expr_mk_app (local.get $fn) (local.get $arg))
+  )
+
+  ;; {"name": int, "type": int, "body": int, "binderInfo": ...} -> ExprId (0 on error)
+  (func $ndj_parse_expr_binder (param $is_forall i32) (result i32)
+    (local $name i32)
+    (local $ty i32)
+    (local $body i32)
+    (local $binfo i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name (i32.const 0))
+    (local.set $ty (i32.const 0))
+    (local.set $body (i32.const 0))
+    (local.set $binfo (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name (call $ndj_read_u32))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name (call $ndj_name_get (local.get $name)))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 22)) ;; "type"
+                (then
+                  (local.set $ty (call $ndj_read_u32))
+                  (if (i32.eq (local.get $ty) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $ty (call $ndj_expr_get (local.get $ty)))
+                  (if (i32.eqz (local.get $ty)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 23)) ;; "body"
+                    (then
+                      (local.set $body (call $ndj_read_u32))
+                      (if (i32.eq (local.get $body) (i32.const -1)) (then (return (i32.const 0))))
+                      (local.set $body (call $ndj_expr_get (local.get $body)))
+                      (if (i32.eqz (local.get $body)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eq (local.get $kid) (i32.const 24)) ;; "binderInfo"
+                        (then
+                          (local.set $binfo (call $ndj_parse_binfo))
+                          (if (i32.eq (local.get $binfo) (i32.const -1)) (then (return (i32.const 0))))
+                        )
+                        (else
+                          (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 258)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eqz (local.get $ty)) (i32.eqz (local.get $body)))
+      (then (return (call $ndj_err (i32.const 259))))
+    )
+    (if (local.get $is_forall)
+      (then (return (call $expr_mk_forall (local.get $name) (local.get $ty) (local.get $body) (local.get $binfo))))
+    )
+    (call $expr_mk_lam (local.get $name) (local.get $ty) (local.get $body) (local.get $binfo))
+  )
+
+  ;; {"name": int, "type": int, "value": int, "body": int, ...} -> ExprId (0 on error)
+  (func $ndj_parse_expr_let (result i32)
+    (local $name i32)
+    (local $ty i32)
+    (local $val i32)
+    (local $body i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name (i32.const 0))
+    (local.set $ty (i32.const 0))
+    (local.set $val (i32.const 0))
+    (local.set $body (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name (call $ndj_read_u32))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name (call $ndj_name_get (local.get $name)))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 22)) ;; "type"
+                (then
+                  (local.set $ty (call $ndj_read_u32))
+                  (if (i32.eq (local.get $ty) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $ty (call $ndj_expr_get (local.get $ty)))
+                  (if (i32.eqz (local.get $ty)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 26)) ;; "value"
+                    (then
+                      (local.set $val (call $ndj_read_u32))
+                      (if (i32.eq (local.get $val) (i32.const -1)) (then (return (i32.const 0))))
+                      (local.set $val (call $ndj_expr_get (local.get $val)))
+                      (if (i32.eqz (local.get $val)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eq (local.get $kid) (i32.const 23)) ;; "body"
+                        (then
+                          (local.set $body (call $ndj_read_u32))
+                          (if (i32.eq (local.get $body) (i32.const -1)) (then (return (i32.const 0))))
+                          (local.set $body (call $ndj_expr_get (local.get $body)))
+                          (if (i32.eqz (local.get $body)) (then (return (i32.const 0))))
+                        )
+                        (else
+                          (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 260)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eqz (local.get $ty)) (i32.or (i32.eqz (local.get $val)) (i32.eqz (local.get $body))))
+      (then (return (call $ndj_err (i32.const 261))))
+    )
+    (call $expr_mk_let (local.get $name) (local.get $ty) (local.get $val) (local.get $body))
+  )
+
+  ;; {"typeName"|"type": int, "idx": int, "struct": int} -> ExprId (0 on error)
+  (func $ndj_parse_expr_proj (result i32)
+    (local $sname i32)
+    (local $idx i32)
+    (local $has_idx i32)
+    (local $st i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $sname (i32.const -1))
+    (local.set $has_idx (i32.const 0))
+    (local.set $st (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.or (i32.eq (local.get $kid) (i32.const 30)) (i32.eq (local.get $kid) (i32.const 22))) ;; "typeName" | "type"
+            (then
+              (local.set $sname (call $ndj_read_u32))
+              (if (i32.eq (local.get $sname) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $sname (call $ndj_name_get (local.get $sname)))
+              (if (i32.eq (local.get $sname) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 31)) ;; "idx"
+                (then
+                  (local.set $idx (call $ndj_read_u32))
+                  (if (i32.eq (local.get $idx) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $has_idx (i32.const 1))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 32)) ;; "struct"
+                    (then
+                      (local.set $st (call $ndj_read_u32))
+                      (if (i32.eq (local.get $st) (i32.const -1)) (then (return (i32.const 0))))
+                      (local.set $st (call $ndj_expr_get (local.get $st)))
+                      (if (i32.eqz (local.get $st)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 262)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.or (i32.eq (local.get $sname) (i32.const -1))
+                (i32.or (i32.eqz (local.get $has_idx)) (i32.eqz (local.get $st))))
+      (then (return (call $ndj_err (i32.const 263))))
+    )
+    (call $expr_mk_proj (local.get $sname) (local.get $idx) (local.get $st))
+  )
+
+  ;; {"expr": int, "data": ...} -> ExprId (0 on error)
+  (func $ndj_parse_expr_mdata (result i32)
+    (local $inner i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $inner (i32.const 0))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 34)) ;; "expr"
+            (then
+              (local.set $inner (call $ndj_read_u32))
+              (if (i32.eq (local.get $inner) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $inner (call $ndj_expr_get (local.get $inner)))
+              (if (i32.eqz (local.get $inner)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 264)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+    (if (i32.eqz (local.get $inner)) (then (return (call $ndj_err (i32.const 265)))))
+    (call $expr_mk_mdata (local.get $inner))
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Declaration Parsers (v3.0 list-wrapped & v3.1 single-object)
+  ;; ---------------------------------------------------------------------------
+
+  ;; Unified parser for single axiom(0), def(1), thm(2), opaque(3) object
+  (func $ndj_parse_simple_decl_obj (param $kind i32) (result i32)
+    (local $name i32)
+    (local $ty i32)
+    (local $val i32)
+    (local $lp_off i32)
+    (local $lp_len i32)
+    (local $hints i32)
+    (local $h64 i64)
+    (local $kid i32)
+    (local $c i32)
+    (local $ok i32)
+
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name (i32.const -1))
+    (local.set $ty (i32.const 0))
+    (local.set $val (i32.const 0))
+    (local.set $lp_off (i32.const 0))
+    (local.set $lp_len (i32.const 0))
+    (local.set $hints (i32.const 0)) ;; default "opaque"
+
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name (call $ndj_read_u32))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name (call $ndj_name_get (local.get $name)))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 22)) ;; "type"
+                (then
+                  (local.set $ty (call $ndj_read_u32))
+                  (if (i32.eq (local.get $ty) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $ty (call $ndj_expr_get (local.get $ty)))
+                  (if (i32.eqz (local.get $ty)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 26)) ;; "value"
+                    (then
+                      (local.set $val (call $ndj_read_u32))
+                      (if (i32.eq (local.get $val) (i32.const -1)) (then (return (i32.const 0))))
+                      (local.set $val (call $ndj_expr_get (local.get $val)))
+                      (if (i32.eqz (local.get $val)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eq (local.get $kid) (i32.const 42)) ;; "levelParams"
+                        (then
+                          (local.set $lp_len (call $ndj_read_u32_array (i32.const 1)))
+                          (if (i32.eq (local.get $lp_len) (i32.const -1)) (then (return (i32.const 0))))
+                          (local.set $lp_off (call $ndj_copy_arr_to_aux (local.get $lp_len)))
+                          (if (i32.eq (local.get $lp_off) (i32.const -1)) (then (return (i32.const 0))))
+                        )
+                        (else
+                          (if (i32.eq (local.get $kid) (i32.const 43)) ;; "hints"
+                            (then
+                              (local.set $h64 (call $ndj_parse_hints))
+                              (if (i64.eq (local.get $h64) (i64.const -1)) (then (return (i32.const 0))))
+                              (local.set $hints (i32.wrap_i64 (local.get $h64)))
+                            )
+                            (else
+                              (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 266)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+
+    (if (i32.or (i32.eq (local.get $name) (i32.const -1)) (i32.eqz (local.get $ty)))
+      (then (return (call $ndj_err (i32.const 267))))
+    )
+
+    (if (i32.eqz (local.get $kind)) ;; axiom
+      (then
+        (local.set $ok (call $add_axiom (local.get $name) (local.get $lp_off) (local.get $lp_len) (local.get $ty)))
+      )
+      (else
+        (if (i32.eqz (local.get $val)) (then (return (call $ndj_err (i32.const 268)))))
+        (if (i32.eq (local.get $kind) (i32.const 1)) ;; def
+          (then
+            (local.set $ok (call $add_def (local.get $name) (local.get $lp_off) (local.get $lp_len)
+                                          (local.get $ty) (local.get $val) (local.get $hints)))
+          )
+          (else
+            (if (i32.eq (local.get $kind) (i32.const 2)) ;; thm
+              (then
+                (local.set $ok (call $add_thm (local.get $name) (local.get $lp_off) (local.get $lp_len)
+                                              (local.get $ty) (local.get $val)))
+              )
+              (else ;; opaque
+                (local.set $ok (call $add_opaque (local.get $name) (local.get $lp_off) (local.get $lp_len)
+                                                 (local.get $ty) (local.get $val)))
+              )
+            )
+          )
+        )
+      )
+    )
+    (if (i32.eqz (local.get $ok)) (then (return (i32.const 0))))
+    (global.set $g_ndj_decls (i32.add (global.get $g_ndj_decls) (i32.const 1)))
+    (i32.const 1)
+  )
+
+  ;; Parse either a single simple decl object or a v3.0 array of them
+  (func $ndj_parse_simple_decl (param $kind i32) (result i32)
+    (local $c i32)
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 91)) ;; '['
+      (then
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+        (if (i32.eq (call $ndj_peek) (i32.const 93))
+          (then
+            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (loop $al
+          (if (i32.eqz (call $ndj_parse_simple_decl_obj (local.get $kind))) (then (return (i32.const 0))))
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $al))
+          )
+          (if (i32.eq (local.get $c) (i32.const 93))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (return (i32.const 1)))
+          )
+          (return (call $ndj_err (i32.const 269)))
+        )
+      )
+    )
+    (call $ndj_parse_simple_decl_obj (local.get $kind))
+  )
+
+  ;; Parse single quot object: first calls $add_quot(), subsequent verify $env_find(name) != 0
+  (func $ndj_parse_quot_obj (result i32)
+    (local $name i32)
+    (local $kid i32)
+    (local $c i32)
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name (i32.const -1))
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name (call $ndj_read_u32))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name (call $ndj_name_get (local.get $name)))
+              (if (i32.eq (local.get $name) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 270)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+
+    (if (i32.eqz (global.get $g_ndj_quot_emitted))
+      (then
+        (if (i32.eqz (call $add_quot)) (then (return (i32.const 0))))
+        (global.set $g_ndj_quot_emitted (i32.const 1))
+        (global.set $g_ndj_decls (i32.add (global.get $g_ndj_decls) (i32.const 1)))
+      )
+      (else
+        (if (i32.ne (local.get $name) (i32.const -1))
+          (then
+            (if (i32.eqz (call $env_find (local.get $name)))
+              (then
+                (call $set_error (i32.const 2) (local.get $name) (global.get $g_ndj_line))
+                (return (i32.const 0))
+              )
+            )
+          )
+        )
+      )
+    )
+    (i32.const 1)
+  )
+
+  ;; Parse quot (single object or v3.0 array)
+  (func $ndj_parse_quot (result i32)
+    (local $c i32)
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 91)) ;; '['
+      (then
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+        (if (i32.eq (call $ndj_peek) (i32.const 93))
+          (then
+            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (loop $al
+          (if (i32.eqz (call $ndj_parse_quot_obj)) (then (return (i32.const 0))))
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $al))
+          )
+          (if (i32.eq (local.get $c) (i32.const 93))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (return (i32.const 1)))
+          )
+          (return (call $ndj_err (i32.const 271)))
+        )
+      )
+    )
+    (call $ndj_parse_quot_obj)
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Inductive & Mutual Inductive Parser
+  ;; ---------------------------------------------------------------------------
+  ;; Type record at 0x02FE8000 + idx*64 (max 512):
+  ;;   +0:  name_raw
+  ;;   +4:  name_id
+  ;;   +8:  type_id
+  ;;   +12: num_params
+  ;;   +16: is_rec
+  ;;   +20: lp_off
+  ;;   +24: lp_len
+  ;;   +28: has_ctors_field (0 or 1)
+  ;;   +32: ctors_list_ptr (byte offset in 0x02FF8000..0x02FFFFF0)
+  ;;   +36: ctors_list_len
+  ;;
+  ;; Ctor record at 0x02FF0000 + idx*32 (max 1024):
+  ;;   +0:  name_raw
+  ;;   +4:  name_id
+  ;;   +8:  type_id
+  ;;   +12: induct_raw
+  ;;   +16: cidx
+
+  (func $ndj_parse_ind_type_obj (param $rec i32) (result i32)
+    (local $name_raw i32)
+    (local $name_id i32)
+    (local $ty i32)
+    (local $num_params i32)
+    (local $is_rec i32)
+    (local $lp_off i32)
+    (local $lp_len i32)
+    (local $has_ctors i32)
+    (local $c_ptr i32)
+    (local $c_len i32)
+    (local $bytes i32)
+    (local $kid i32)
+    (local $c i32)
+
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name_raw (i32.const -1))
+    (local.set $name_id (i32.const -1))
+    (local.set $ty (i32.const 0))
+    (local.set $num_params (i32.const 0))
+    (local.set $is_rec (i32.const 0))
+    (local.set $lp_off (i32.const 0))
+    (local.set $lp_len (i32.const 0))
+    (local.set $has_ctors (i32.const 0))
+    (local.set $c_ptr (i32.const 0))
+    (local.set $c_len (i32.const 0))
+
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name_raw (call $ndj_read_u32))
+              (if (i32.eq (local.get $name_raw) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name_id (call $ndj_name_get (local.get $name_raw)))
+              (if (i32.eq (local.get $name_id) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 22)) ;; "type"
+                (then
+                  (local.set $ty (call $ndj_read_u32))
+                  (if (i32.eq (local.get $ty) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $ty (call $ndj_expr_get (local.get $ty)))
+                  (if (i32.eqz (local.get $ty)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 49)) ;; "numParams"
+                    (then
+                      (local.set $num_params (call $ndj_read_u32))
+                      (if (i32.eq (local.get $num_params) (i32.const -1)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eq (local.get $kid) (i32.const 50)) ;; "isRec"
+                        (then
+                          (local.set $is_rec (call $ndj_read_bool))
+                          (if (i32.eq (local.get $is_rec) (i32.const -1)) (then (return (i32.const 0))))
+                        )
+                        (else
+                          (if (i32.eq (local.get $kid) (i32.const 42)) ;; "levelParams"
+                            (then
+                              (local.set $lp_len (call $ndj_read_u32_array (i32.const 1)))
+                              (if (i32.eq (local.get $lp_len) (i32.const -1)) (then (return (i32.const 0))))
+                              (local.set $lp_off (call $ndj_copy_arr_to_aux (local.get $lp_len)))
+                              (if (i32.eq (local.get $lp_off) (i32.const -1)) (then (return (i32.const 0))))
+                            )
+                            (else
+                              (if (i32.eq (local.get $kid) (i32.const 47)) ;; "ctors"
+                                (then
+                                  (local.set $c_len (call $ndj_read_u32_array (i32.const 0)))
+                                  (if (i32.eq (local.get $c_len) (i32.const -1)) (then (return (i32.const 0))))
+                                  (local.set $has_ctors (i32.const 1))
+                                  (local.set $c_ptr (global.get $g_ndj_ctor_ids_ptr))
+                                  (local.set $bytes (i32.shl (local.get $c_len) (i32.const 2)))
+                                  (if (i32.gt_u (i32.add (local.get $c_ptr) (local.get $bytes)) (i32.const 0x02FFFFF0))
+                                    (then (return (call $ndj_err (i32.const 272))))
+                                  )
+                                  (if (local.get $bytes)
+                                    (then (memory.copy (local.get $c_ptr) (i32.const 0x02FE0000) (local.get $bytes)))
+                                  )
+                                  (global.set $g_ndj_ctor_ids_ptr (i32.add (local.get $c_ptr) (local.get $bytes)))
+                                )
+                                (else
+                                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 273)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+
+    (if (i32.or (i32.eq (local.get $name_raw) (i32.const -1)) (i32.eqz (local.get $ty)))
+      (then (return (call $ndj_err (i32.const 274))))
+    )
+    (i32.store (local.get $rec) (local.get $name_raw))
+    (i32.store (i32.add (local.get $rec) (i32.const 4)) (local.get $name_id))
+    (i32.store (i32.add (local.get $rec) (i32.const 8)) (local.get $ty))
+    (i32.store (i32.add (local.get $rec) (i32.const 12)) (local.get $num_params))
+    (i32.store (i32.add (local.get $rec) (i32.const 16)) (local.get $is_rec))
+    (i32.store (i32.add (local.get $rec) (i32.const 20)) (local.get $lp_off))
+    (i32.store (i32.add (local.get $rec) (i32.const 24)) (local.get $lp_len))
+    (i32.store (i32.add (local.get $rec) (i32.const 28)) (local.get $has_ctors))
+    (i32.store (i32.add (local.get $rec) (i32.const 32)) (local.get $c_ptr))
+    (i32.store (i32.add (local.get $rec) (i32.const 36)) (local.get $c_len))
+    (i32.const 1)
+  )
+
+  (func $ndj_parse_ind_ctor_obj (param $rec i32) (result i32)
+    (local $name_raw i32)
+    (local $name_id i32)
+    (local $ty i32)
+    (local $induct_raw i32)
+    (local $cidx i32)
+    (local $kid i32)
+    (local $c i32)
+
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (local.set $name_raw (i32.const -1))
+    (local.set $name_id (i32.const -1))
+    (local.set $ty (i32.const 0))
+    (local.set $induct_raw (i32.const -1))
+    (local.set $cidx (i32.const 0))
+
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.eq (local.get $kid) (i32.const 15)) ;; "name"
+            (then
+              (local.set $name_raw (call $ndj_read_u32))
+              (if (i32.eq (local.get $name_raw) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $name_id (call $ndj_name_get (local.get $name_raw)))
+              (if (i32.eq (local.get $name_id) (i32.const -1)) (then (return (i32.const 0))))
+            )
+            (else
+              (if (i32.eq (local.get $kid) (i32.const 22)) ;; "type"
+                (then
+                  (local.set $ty (call $ndj_read_u32))
+                  (if (i32.eq (local.get $ty) (i32.const -1)) (then (return (i32.const 0))))
+                  (local.set $ty (call $ndj_expr_get (local.get $ty)))
+                  (if (i32.eqz (local.get $ty)) (then (return (i32.const 0))))
+                )
+                (else
+                  (if (i32.eq (local.get $kid) (i32.const 51)) ;; "induct"
+                    (then
+                      (local.set $induct_raw (call $ndj_read_u32))
+                      (if (i32.eq (local.get $induct_raw) (i32.const -1)) (then (return (i32.const 0))))
+                    )
+                    (else
+                      (if (i32.eq (local.get $kid) (i32.const 52)) ;; "cidx"
+                        (then
+                          (local.set $cidx (call $ndj_read_u32))
+                          (if (i32.eq (local.get $cidx) (i32.const -1)) (then (return (i32.const 0))))
+                        )
+                        (else
+                          (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 275)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+
+    (if (i32.or (i32.eq (local.get $name_raw) (i32.const -1)) (i32.eqz (local.get $ty)))
+      (then (return (call $ndj_err (i32.const 276))))
+    )
+    (i32.store (local.get $rec) (local.get $name_raw))
+    (i32.store (i32.add (local.get $rec) (i32.const 4)) (local.get $name_id))
+    (i32.store (i32.add (local.get $rec) (i32.const 8)) (local.get $ty))
+    (i32.store (i32.add (local.get $rec) (i32.const 12)) (local.get $induct_raw))
+    (i32.store (i32.add (local.get $rec) (i32.const 16)) (local.get $cidx))
+    (i32.const 1)
+  )
+
+  ;; Build Aux List Arena [ctor_name_id, ctor_type_id] pairs for type record $trec.
+  ;; Writes count to 0x02FE0000 and returns ctors_off (0 if count==0, -1 on error).
+  (func $ndj_build_type_ctors (param $trec i32) (param $num_ctors_all i32) (result i32)
+    (local $has_ctors i32)
+    (local $c_ptr i32)
+    (local $c_len i32)
+    (local $off i32)
+    (local $i i32)
+    (local $j i32)
+    (local $cn i32)
+    (local $crec i32)
+    (local $found i32)
+    (local $t_name_raw i32)
+    (local $cnt i32)
+    (local $ci i32)
+    (local $cj i32)
+    (local $key_idx i32)
+    (local $key_cidx i32)
+
+    (local.set $has_ctors (i32.load (i32.add (local.get $trec) (i32.const 28))))
+    (if (local.get $has_ctors)
+      (then
+        (local.set $c_ptr (i32.load (i32.add (local.get $trec) (i32.const 32))))
+        (local.set $c_len (i32.load (i32.add (local.get $trec) (i32.const 36))))
+        (i32.store (i32.const 0x02FE0000) (local.get $c_len))
+        (if (i32.eqz (local.get $c_len)) (then (return (i32.const 0))))
+        (local.set $off (call $aux_alloc (i32.shl (local.get $c_len) (i32.const 1))))
+        (if (i32.eqz (local.get $off)) (then (return (i32.const -1))))
+        (local.set $i (i32.const 0))
+        (loop $cl
+          (if (i32.lt_u (local.get $i) (local.get $c_len))
+            (then
+              (local.set $cn (i32.load (i32.add (local.get $c_ptr) (i32.shl (local.get $i) (i32.const 2)))))
+              (local.set $found (i32.const 0))
+              (local.set $j (i32.const 0))
+              (block $fnd
+                (loop $sl
+                  (br_if $fnd (i32.ge_u (local.get $j) (local.get $num_ctors_all)))
+                  (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+                  (if (i32.eq (i32.load (local.get $crec)) (local.get $cn))
+                    (then
+                      (i32.store (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3)))
+                                 (i32.load (i32.add (local.get $crec) (i32.const 4))))
+                      (i32.store (i32.add (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3))) (i32.const 4))
+                                 (i32.load (i32.add (local.get $crec) (i32.const 8))))
+                      (local.set $found (i32.const 1))
+                      (br $fnd)
+                    )
+                  )
+                  (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                  (br $sl)
+                )
+              )
+              (if (i32.eqz (local.get $found))
+                (then (drop (call $ndj_err (i32.const 277))) (return (i32.const -1)))
+              )
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $cl)
+            )
+          )
+        )
+        (return (local.get $off))
+      )
+    )
+
+    ;; Fallback: group by c.induct == t.name_raw, sorted by c.cidx using scratch 0x02FE0004..
+    (local.set $t_name_raw (i32.load (local.get $trec)))
+    (local.set $cnt (i32.const 0))
+    (local.set $j (i32.const 0))
+    (loop $gl
+      (if (i32.lt_u (local.get $j) (local.get $num_ctors_all))
+        (then
+          (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+          (if (i32.eq (i32.load (i32.add (local.get $crec) (i32.const 12))) (local.get $t_name_raw))
+            (then
+              (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $j))
+              (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))
+            )
+          )
+          (local.set $j (i32.add (local.get $j) (i32.const 1)))
+          (br $gl)
+        )
+      )
+    )
+    (i32.store (i32.const 0x02FE0000) (local.get $cnt))
+    (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
+
+    ;; Insertion sort indices by cidx
+    (local.set $i (i32.const 1))
+    (loop $isort_o
+      (if (i32.lt_u (local.get $i) (local.get $cnt))
+        (then
+          (local.set $key_idx (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $i) (i32.const 2)))))
+          (local.set $key_cidx (i32.load (i32.add (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $key_idx) (i32.const 5))) (i32.const 16))))
+          (local.set $j (local.get $i))
+          (block $idone
+            (loop $isort_i
+              (br_if $idone (i32.eqz (local.get $j)))
+              (local.set $cj (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (i32.sub (local.get $j) (i32.const 1)) (i32.const 2)))))
+              (local.set $ci (i32.load (i32.add (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $cj) (i32.const 5))) (i32.const 16))))
+              (br_if $idone (i32.le_u (local.get $ci) (local.get $key_cidx)))
+              (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $j) (i32.const 2))) (local.get $cj))
+              (local.set $j (i32.sub (local.get $j) (i32.const 1)))
+              (br $isort_i)
+            )
+          )
+          (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $j) (i32.const 2))) (local.get $key_idx))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $isort_o)
+        )
+      )
+    )
+
+    ;; Emit sorted ctors into Aux List Arena
+    (local.set $off (call $aux_alloc (i32.shl (local.get $cnt) (i32.const 1))))
+    (if (i32.eqz (local.get $off)) (then (return (i32.const -1))))
+    (local.set $i (i32.const 0))
+    (loop $el
+      (if (i32.lt_u (local.get $i) (local.get $cnt))
+        (then
+          (local.set $j (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $i) (i32.const 2)))))
+          (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+          (i32.store (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3)))
+                     (i32.load (i32.add (local.get $crec) (i32.const 4))))
+          (i32.store (i32.add (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3))) (i32.const 4))
+                     (i32.load (i32.add (local.get $crec) (i32.const 8))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $el)
+        )
+      )
+    )
+    (local.get $off)
+  )
+
+  ;; Parse {"types"|"inductiveVals": [...], "ctors"|"constructorVals": [...], "recs": ...}
+  (func $ndj_parse_inductive_obj (result i32)
+    (local $num_types i32)
+    (local $num_ctors i32)
+    (local $kid i32)
+    (local $c i32)
+    (local $t0 i32)
+    (local $trec i32)
+    (local $ctors_off i32)
+    (local $n_ctors i32)
+    (local $inds_off i32)
+    (local $ind_rec i32)
+    (local $is_rec i32)
+    (local $i i32)
+
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
+    (global.set $g_ndj_ctor_ids_ptr (i32.const 0x02FF8000))
+    (local.set $num_types (i32.const 0))
+    (local.set $num_ctors (i32.const 0))
+
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+          (if (i32.or (i32.eq (local.get $kid) (i32.const 45)) (i32.eq (local.get $kid) (i32.const 46))) ;; "types" | "inductiveVals"
+            (then
+              (if (i32.eqz (call $ndj_expect (i32.const 91))) (then (return (i32.const 0))))
+              (if (i32.ne (call $ndj_peek) (i32.const 93))
+                (then
+                  (loop $tl
+                    (if (i32.ge_u (local.get $num_types) (i32.const 512)) (then (return (call $ndj_err (i32.const 278)))))
+                    (if (i32.eqz (call $ndj_parse_ind_type_obj (i32.add (i32.const 0x02FE8000) (i32.shl (local.get $num_types) (i32.const 6)))))
+                      (then (return (i32.const 0)))
+                    )
+                    (local.set $num_types (i32.add (local.get $num_types) (i32.const 1)))
+                    (local.set $c (call $ndj_peek))
+                    (if (i32.eq (local.get $c) (i32.const 44))
+                      (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $tl))
+                    )
+                    (if (i32.ne (local.get $c) (i32.const 93)) (then (return (call $ndj_err (i32.const 279)))))
+                  )
+                )
+              )
+              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            )
+            (else
+              (if (i32.or (i32.eq (local.get $kid) (i32.const 47)) (i32.eq (local.get $kid) (i32.const 48))) ;; "ctors" | "constructorVals"
+                (then
+                  (if (i32.eqz (call $ndj_expect (i32.const 91))) (then (return (i32.const 0))))
+                  (if (i32.ne (call $ndj_peek) (i32.const 93))
+                    (then
+                      (loop $cl
+                        (if (i32.ge_u (local.get $num_ctors) (i32.const 1024)) (then (return (call $ndj_err (i32.const 280)))))
+                        (if (i32.eqz (call $ndj_parse_ind_ctor_obj (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $num_ctors) (i32.const 5)))))
+                          (then (return (i32.const 0)))
+                        )
+                        (local.set $num_ctors (i32.add (local.get $num_ctors) (i32.const 1)))
+                        (local.set $c (call $ndj_peek))
+                        (if (i32.eq (local.get $c) (i32.const 44))
+                          (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $cl))
+                        )
+                        (if (i32.ne (local.get $c) (i32.const 93)) (then (return (call $ndj_err (i32.const 281)))))
+                      )
+                    )
+                  )
+                  (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+                )
+                (else
+                  (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                )
+              )
+            )
+          )
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 282)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+
+    (if (i32.eqz (local.get $num_types))
+      (then (return (call $ndj_err (i32.const 283))))
+    )
+
+    ;; Single inductive
+    (if (i32.eq (local.get $num_types) (i32.const 1))
+      (then
+        (local.set $t0 (i32.const 0x02FE8000))
+        (local.set $ctors_off (call $ndj_build_type_ctors (local.get $t0) (local.get $num_ctors)))
+        (if (i32.eq (local.get $ctors_off) (i32.const -1)) (then (return (i32.const 0))))
+        (local.set $n_ctors (i32.load (i32.const 0x02FE0000)))
+        (if (i32.eqz (call $add_inductive
+                       (i32.load (i32.add (local.get $t0) (i32.const 4)))   ;; name
+                       (i32.load (i32.add (local.get $t0) (i32.const 20)))  ;; lp_off
+                       (i32.load (i32.add (local.get $t0) (i32.const 24)))  ;; lp_len
+                       (i32.load (i32.add (local.get $t0) (i32.const 12)))  ;; num_params
+                       (i32.load (i32.add (local.get $t0) (i32.const 8)))   ;; type
+                       (local.get $ctors_off)
+                       (local.get $n_ctors)
+                       (i32.load (i32.add (local.get $t0) (i32.const 16))))) ;; is_rec
+          (then (return (i32.const 0)))
+        )
+        (global.set $g_ndj_decls (i32.add (global.get $g_ndj_decls) (i32.const 1)))
+        (return (i32.const 1))
+      )
+    )
+
+    ;; Mutual inductive
+    (local.set $inds_off (call $aux_alloc (i32.shl (local.get $num_types) (i32.const 2))))
+    (if (i32.eqz (local.get $inds_off)) (then (return (i32.const 0))))
+    (local.set $is_rec (i32.const 0))
+    (local.set $i (i32.const 0))
+    (loop $ml
+      (if (i32.lt_u (local.get $i) (local.get $num_types))
+        (then
+          (local.set $trec (i32.add (i32.const 0x02FE8000) (i32.shl (local.get $i) (i32.const 6))))
+          (if (i32.load (i32.add (local.get $trec) (i32.const 16))) (then (local.set $is_rec (i32.const 1))))
+          (local.set $ctors_off (call $ndj_build_type_ctors (local.get $trec) (local.get $num_ctors)))
+          (if (i32.eq (local.get $ctors_off) (i32.const -1)) (then (return (i32.const 0))))
+          (local.set $n_ctors (i32.load (i32.const 0x02FE0000)))
+          (local.set $ind_rec (i32.add (local.get $inds_off) (i32.shl (local.get $i) (i32.const 4))))
+          (i32.store (local.get $ind_rec) (i32.load (i32.add (local.get $trec) (i32.const 4))))
+          (i32.store (i32.add (local.get $ind_rec) (i32.const 4)) (i32.load (i32.add (local.get $trec) (i32.const 8))))
+          (i32.store (i32.add (local.get $ind_rec) (i32.const 8)) (local.get $ctors_off))
+          (i32.store (i32.add (local.get $ind_rec) (i32.const 12)) (local.get $n_ctors))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $ml)
+        )
+      )
+    )
+
+    (local.set $t0 (i32.const 0x02FE8000))
+    (if (i32.eqz (call $add_mutual_inductive
+                   (i32.load (i32.add (local.get $t0) (i32.const 20))) ;; lp_off
+                   (i32.load (i32.add (local.get $t0) (i32.const 24))) ;; lp_len
+                   (i32.load (i32.add (local.get $t0) (i32.const 12))) ;; num_params
+                   (local.get $inds_off)
+                   (local.get $num_types)
+                   (local.get $is_rec)))
+      (then (return (i32.const 0)))
+    )
+    (global.set $g_ndj_decls (i32.add (global.get $g_ndj_decls) (local.get $num_types)))
+    (i32.const 1)
+  )
+
+  ;; Parse inductive (single object or v3.0 array)
+  (func $ndj_parse_inductive (result i32)
+    (local $c i32)
+    (local.set $c (call $ndj_peek))
+    (if (i32.eq (local.get $c) (i32.const 91)) ;; '['
+      (then
+        (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+        (if (i32.eq (call $ndj_peek) (i32.const 93))
+          (then
+            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (loop $al
+          (if (i32.eqz (call $ndj_parse_inductive_obj)) (then (return (i32.const 0))))
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $al))
+          )
+          (if (i32.eq (local.get $c) (i32.const 93))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (return (i32.const 1)))
+          )
+          (return (call $ndj_err (i32.const 284)))
+        )
+      )
+    )
+    (call $ndj_parse_inductive_obj)
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Top-Level NDJSON Object Parser (handles keys in ANY order!)
+  ;; ---------------------------------------------------------------------------
+  ;; kind_tag: 0=none, 1=name("in"), 2=level("il"), 3=expr("ie"), 4=meta/decl
+  (func $ndj_parse_line (result i32)
+    (local $id_kind i32)
+    (local $id_val i32)
+    (local $res_kind i32)
+    (local $res_val i32)
+    (local $kid i32)
+    (local $c i32)
+    (local $tmp i32)
+    (local $off i32)
+
+    (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0)))) ;; '{'
+    (local.set $id_kind (i32.const 0))
+    (local.set $id_val (i32.const -1))
+    (local.set $res_kind (i32.const 0))
+    (local.set $res_val (i32.const -1))
+
+    (if (i32.ne (call $ndj_peek) (i32.const 125))
+      (then
+        (loop $kv
+          (local.set $kid (call $ndj_read_key))
+          (if (i32.eq (local.get $kid) (i32.const -1)) (then (return (i32.const 0))))
+
+          (block $handled
+            ;; IDs: "ie"(3), "in"(1), "il"(2)
+            (if (i32.eq (local.get $kid) (i32.const 3)) ;; "ie"
+              (then
+                (local.set $id_val (call $ndj_read_u32))
+                (if (i32.eq (local.get $id_val) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $id_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 1)) ;; "in"
+              (then
+                (local.set $id_val (call $ndj_read_u32))
+                (if (i32.eq (local.get $id_val) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $id_kind (i32.const 1))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 2)) ;; "il"
+              (then
+                (local.set $id_val (call $ndj_read_u32))
+                (if (i32.eq (local.get $id_val) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $id_kind (i32.const 2))
+                (br $handled)
+              )
+            )
+
+            ;; Expr payloads (hottest first!)
+            (if (i32.eq (local.get $kid) (i32.const 17)) ;; "app"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_app))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 14)) ;; "const"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_const))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 20)) ;; "lam"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_binder (i32.const 0)))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 21)) ;; "forallE"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_binder (i32.const 1)))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 12)) ;; "bvar"
+              (then
+                (local.set $tmp (call $ndj_read_u32))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_val (call $expr_mk_bvar (local.get $tmp)))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 29)) ;; "proj"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_proj))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 25)) ;; "letE"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_let))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 13)) ;; "sort"
+              (then
+                (local.set $tmp (call $ndj_read_u32))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $tmp (call $ndj_lvl_get (local.get $tmp)))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_val (call $expr_mk_sort (local.get $tmp)))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 33)) ;; "mdata"
+              (then
+                (local.set $res_val (call $ndj_parse_expr_mdata))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 27)) ;; "natVal"
+              (then
+                (local.set $res_val (call $ndj_parse_nat_val))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 28)) ;; "strVal"
+              (then
+                (if (i32.eqz (call $ndj_read_string)) (then (return (i32.const 0))))
+                (local.set $off (call $str_intern (global.get $g_ndj_str_ptr) (global.get $g_ndj_str_len)))
+                (if (i32.eqz (local.get $off)) (then (return (i32.const 0))))
+                (local.set $res_val (call $expr_mk_lit_str (local.get $off)))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 3))
+                (br $handled)
+              )
+            )
+
+            ;; Name payloads: "str"(4), "num"(5)
+            (if (i32.eq (local.get $kid) (i32.const 4)) ;; "str"
+              (then
+                (local.set $res_val (call $ndj_parse_name_str))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 1))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 5)) ;; "num"
+              (then
+                (local.set $res_val (call $ndj_parse_name_num))
+                (if (i32.eqz (local.get $res_val)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 1))
+                (br $handled)
+              )
+            )
+
+            ;; Level payloads: "succ"(8), "max"(9), "imax"(10), "param"(11)
+            (if (i32.eq (local.get $kid) (i32.const 8)) ;; "succ"
+              (then
+                (local.set $tmp (call $ndj_read_u32))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $tmp (call $ndj_lvl_get (local.get $tmp)))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_val (call $level_mk_succ (local.get $tmp)))
+                (if (call $get_error) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 2))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 9)) ;; "max"
+              (then
+                (local.set $res_val (call $ndj_parse_lvl_pair (i32.const 0)))
+                (if (i32.eq (local.get $res_val) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 2))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 10)) ;; "imax"
+              (then
+                (local.set $res_val (call $ndj_parse_lvl_pair (i32.const 1)))
+                (if (i32.eq (local.get $res_val) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 2))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 11)) ;; "param"
+              (then
+                (local.set $tmp (call $ndj_read_u32))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $tmp (call $ndj_name_get (local.get $tmp)))
+                (if (i32.eq (local.get $tmp) (i32.const -1)) (then (return (i32.const 0))))
+                (local.set $res_val (call $level_mk_param (local.get $tmp)))
+                (if (call $get_error) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 2))
+                (br $handled)
+              )
+            )
+
+            ;; Metadata & Declarations
+            (if (i32.eq (local.get $kid) (i32.const 35)) ;; "meta"
+              (then
+                (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 36)) ;; "axiom"
+              (then
+                (if (i32.eqz (call $ndj_parse_simple_decl (i32.const 0))) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 37)) ;; "def"
+              (then
+                (if (i32.eqz (call $ndj_parse_simple_decl (i32.const 1))) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 38)) ;; "thm"
+              (then
+                (if (i32.eqz (call $ndj_parse_simple_decl (i32.const 2))) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 39)) ;; "opaque"
+              (then
+                (if (i32.eqz (call $ndj_parse_simple_decl (i32.const 3))) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 40)) ;; "quot"
+              (then
+                (if (i32.eqz (call $ndj_parse_quot)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+            (if (i32.eq (local.get $kid) (i32.const 41)) ;; "inductive"
+              (then
+                (if (i32.eqz (call $ndj_parse_inductive)) (then (return (i32.const 0))))
+                (local.set $res_kind (i32.const 4))
+                (br $handled)
+              )
+            )
+
+            ;; Unknown top-level key: skip value
+            (if (i32.eqz (call $ndj_skip_value (i32.const 0))) (then (return (i32.const 0))))
+          )
+
+          (local.set $c (call $ndj_peek))
+          (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $kv))
+          )
+          (if (i32.ne (local.get $c) (i32.const 125)) (then (return (call $ndj_err (i32.const 290)))))
+        )
+      )
+    )
+    (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) ;; '}'
+
+    ;; Finalize map insertion for primitives
+    (if (i32.eq (local.get $res_kind) (i32.const 4)) (then (return (i32.const 1))))
+    (if (i32.or (i32.eqz (local.get $res_kind)) (i32.ne (local.get $id_kind) (local.get $res_kind)))
+      (then (return (call $ndj_err (i32.const 291))))
+    )
+    (if (i32.eq (local.get $id_kind) (i32.const 1))
+      (then (return (call $ndj_name_set (local.get $id_val) (local.get $res_val))))
+    )
+    (if (i32.eq (local.get $id_kind) (i32.const 2))
+      (then (return (call $ndj_lvl_set (local.get $id_val) (local.get $res_val))))
+    )
+    (call $ndj_expr_set (local.get $id_val) (local.get $res_val))
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Public Exported Entry Points
+  ;; ---------------------------------------------------------------------------
+  (func $check_ndjson (export "check_ndjson") (param $buf_ptr i32) (param $byte_len i32) (result i32)
+    (local $mem_bytes i32)
+    (local.set $mem_bytes (i32.shl (memory.size) (i32.const 16)))
+
+    ;; Validate buffer bounds against linear memory
+    (if (i32.or (i32.gt_u (local.get $buf_ptr) (local.get $mem_bytes))
+                (i32.gt_u (local.get $byte_len) (i32.sub (local.get $mem_bytes) (local.get $buf_ptr))))
+      (then
+        (call $set_error (i32.const 12) (i32.const 200) (local.get $byte_len))
+        (return (i32.const 0))
+      )
+    )
+
+    ;; Reset state & clear Name/Level/Expr maps (1.75 MiB: 0x02E00000..0x02FBFFFF)
+    (global.set $g_ndj_decls (i32.const 0))
+    (global.set $g_ndj_quot_emitted (i32.const 0))
+    (global.set $g_ndj_line (i32.const 0))
+    (global.set $g_ndj_pos (local.get $buf_ptr))
+    (global.set $g_ndj_end (i32.add (local.get $buf_ptr) (local.get $byte_len)))
+    (memory.fill (i32.const 0x02E00000) (i32.const 0) (i32.const 0x001C0000))
+
+    (block $done
+      (loop $lines
+        (call $ndj_skip_ws)
+        (br_if $done (i32.ge_u (global.get $g_ndj_pos) (global.get $g_ndj_end)))
+        (global.set $g_ndj_line (i32.add (global.get $g_ndj_line) (i32.const 1)))
+        (if (i32.eqz (call $ndj_parse_line))
+          (then (return (i32.const 0)))
+        )
+        (br $lines)
+      )
+    )
+
+    (i32.const 1)
+  )
+
+  (func $get_ndjson_decls_checked (export "get_ndjson_decls_checked") (result i32)
+    (global.get $g_ndj_decls)
+  )
