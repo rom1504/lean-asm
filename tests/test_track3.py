@@ -1725,7 +1725,15 @@ def test_real_lean4_corpora():
   assert res.ok and res.canaries_ok, f"Init.Prelude failed: {res}"
   assert meta["decl_count"] == 1837
 
-  # 3. Negative soundness test: ProjFromProp/export MUST be rejected with ERR_INVALID_PROJ (10)
+  # 3. Init.Core.ndjson (3477/3477 top-level / 3913 total decls with verify_recs=True)
+  core_path = root / "corpora" / "Init.Core.ndjson"
+  if core_path.is_file():
+    data, meta = pack_ndjson(core_path, verify_recs=True)
+    res = runner.check_binary(data)
+    assert res.ok and res.canaries_ok, f"Init.Core failed: {res}"
+    assert meta["decl_count"] == 3477
+
+  # 4. Negative soundness test: ProjFromProp/export MUST be rejected with ERR_INVALID_PROJ (10)
   data, _ = pack_ndjson(root / "corpora" / "nanoda_lib" / "test_resources" / "ProjFromProp" / "export")
   res = runner.check_binary(data)
   assert not res.ok and res.err_code == 10 and res.canaries_ok, f"ProjFromProp unexpected result: {res}"

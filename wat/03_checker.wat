@@ -517,151 +517,316 @@
   ;; Iterative App type inference ($chk_infer_app) using Work Stack B ($g_sp_b)
   ;; Frame (12 bytes): [+0: expr, +4: state (1=wait_fn, 2=wait_arg), +8: t1]
   ;; ---------------------------------------------------------------------------
+  ;; ---------------------------------------------------------------------------
+  ;; Fully iterative spine-based App type inference ($chk_infer_app)
+  ;; Uses Work Stack B for BOTH left App spines (with lazy batch $expr_instantiate_rev)
+  ;; AND nested right-hand App arguments (zero Wasm call-stack recursion for deep Apps).
+  ;; Frame layout on Work Stack B (28 bytes): [root, sp_args, k, i, j, f_ty, dom]
+  ;; ---------------------------------------------------------------------------
   (func $chk_infer_app (param $root i32) (result i32)
-    (local $sp_base i32)
+    (local $outer_sp i32)
+    (local $sp_args i32)
     (local $cur i32)
+    (local $k i32)
+    (local $i i32)
+    (local $j i32)
+    (local $lo i32)
+    (local $hi i32)
+    (local $tmp i32)
+    (local $f_ty i32)
+    (local $dom i32)
+    (local $arg i32)
+    (local $arg_ty i32)
     (local $val i32)
-    (local $fe i32)
-    (local $state i32)
-    (local $ft1 i32)
-    (local $sp i32)
-    (local $lctx_sp i32)
+    (local $lctx_key i32)
     (local $epoch i32)
     (local $cidx i32)
     (local $caddr i32)
+    (local $fp i32)
 
-    (local.set $sp_base (global.get $g_sp_b))
-    (local.set $cur (local.get $root))
-    (local.set $lctx_sp (global.get $g_lctx_sp))
+    (local.set $outer_sp (global.get $g_sp_b))
     (local.set $epoch (global.get $g_cache_epoch))
 
-    (loop $main
-      ;; Phase 1: descend through App nodes until non-App or cache hit
-      (block $got_val
-        (loop $down
-          ;; Check InferType Cache for $cur (key2 = 0 for closed exprs, $g_lctx_gen for FVar exprs)
-          (local.set $lctx_sp
-            (select
-              (global.get $g_lctx_gen)
-              (i32.const 0)
-              (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
-          (local.set $cidx
-            (i32.and
-              (i32.xor
-                (i32.mul (local.get $cur) (i32.const 0x9E3779B1))
-                (i32.mul (local.get $lctx_sp) (i32.const 0x85EBCA6B)))
-              (i32.const 0x7FFF)))
-          (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
-          (if (i32.and
+    (loop $enter_root
+      ;; 1. Walk left App spine of $root, pushing args [ak..a1] onto Work Stack B
+      (local.set $sp_args (global.get $g_sp_b))
+      (local.set $cur (local.get $root))
+      (local.set $k (i32.const 0))
+      (local.set $f_ty (i32.const 0))
+
+      (block $spine_done
+        (loop $spine
+          (if (i32.ne (local.get $cur) (local.get $root))
+            (then
+              (local.set $lctx_key
+                (select
+                  (global.get $g_lctx_gen)
+                  (i32.const 0)
+                  (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
+              (local.set $cidx
                 (i32.and
-                  (i32.eq (i32.load (local.get $caddr)) (local.get $cur))
-                  (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_sp)))
-                (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
-            (then
-              (local.set $val (i32.load (i32.add (local.get $caddr) (i32.const 8))))
-              (if (local.get $val)
+                  (i32.xor
+                    (i32.mul (local.get $cur) (i32.const 0x9E3779B1))
+                    (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
+                  (i32.const 0xFFFF)))
+              (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
+              (if (i32.and
+                    (i32.and
+                      (i32.eq (i32.load (local.get $caddr)) (local.get $cur))
+                      (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_key)))
+                    (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
                 (then
-                  (call $stat_inc (i32.const 0x28))
-                  (br $got_val)
+                  (local.set $f_ty (i32.load (i32.add (local.get $caddr) (i32.const 8))))
+                  (if (local.get $f_ty)
+                    (then
+                      (call $stat_inc (i32.const 0x28))
+                      (br $spine_done)
+                    )
+                  )
                 )
               )
             )
           )
-
-          ;; If not App, call $infer_type directly
-          (if (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 4))
+          (br_if $spine_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 4)))
+          (if (i32.ge_u (global.get $g_sp_b) (i32.const 0x02DFFFF0))
             (then
-              (local.set $val (call $infer_type (local.get $cur)))
-              (if (i32.eqz (local.get $val))
-                (then
-                  (global.set $g_sp_b (local.get $sp_base))
-                  (return (i32.const 0))
-                )
-              )
-              (br $got_val)
-            )
-          )
-
-          ;; App node: push frame ($cur, 1, 0) and descend into fn = expr_a($cur)
-          (local.set $sp (global.get $g_sp_b))
-          (if (i32.gt_u (i32.add (local.get $sp) (i32.const 12)) (i32.const 0x02DFFFF0))
-            (then
-              (global.set $g_sp_b (local.get $sp_base))
+              (global.set $g_sp_b (local.get $outer_sp))
               (call $set_error (i32.const 13) (local.get $cur) (i32.const 0))
               (return (i32.const 0))
             )
           )
-          (i32.store (local.get $sp) (local.get $cur))
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (i32.const 1))
-          (i32.store (i32.add (local.get $sp) (i32.const 8)) (i32.const 0))
-          (global.set $g_sp_b (i32.add (local.get $sp) (i32.const 12)))
+          (i32.store (global.get $g_sp_b) (call $chk_expr_b (local.get $cur)))
+          (global.set $g_sp_b (i32.add (global.get $g_sp_b) (i32.const 4)))
+          (local.set $k (i32.add (local.get $k) (i32.const 1)))
           (local.set $cur (call $chk_expr_a (local.get $cur)))
-          (br $down)
+          (br $spine)
         )
       )
 
-      ;; Phase 2: unwind frames while state == 2
-      (loop $up
-        (if (i32.eq (global.get $g_sp_b) (local.get $sp_base))
-          (then (return (local.get $val)))
+      ;; 2. Reverse args slice in-place on Work Stack B so args[0]=a1 .. args[k-1]=ak
+      (if (i32.gt_u (local.get $k) (i32.const 1))
+        (then
+          (local.set $lo (local.get $sp_args))
+          (local.set $hi (i32.sub (global.get $g_sp_b) (i32.const 4)))
+          (block $rev_done
+            (loop $rev
+              (br_if $rev_done (i32.ge_u (local.get $lo) (local.get $hi)))
+              (local.set $tmp (i32.load (local.get $lo)))
+              (i32.store (local.get $lo) (i32.load (local.get $hi)))
+              (i32.store (local.get $hi) (local.get $tmp))
+              (local.set $lo (i32.add (local.get $lo) (i32.const 4)))
+              (local.set $hi (i32.sub (local.get $hi) (i32.const 4)))
+              (br $rev)
+            )
+          )
         )
-        (local.set $sp (i32.sub (global.get $g_sp_b) (i32.const 12)))
-        (global.set $g_sp_b (local.get $sp))
-        (local.set $fe (i32.load (local.get $sp)))
-        (local.set $state (i32.load (i32.add (local.get $sp) (i32.const 4))))
-        (local.set $ft1 (i32.load (i32.add (local.get $sp) (i32.const 8))))
+      )
 
-        (if (i32.eq (local.get $state) (i32.const 1))
+      ;; 3. Infer head type if not already obtained from cache
+      (if (i32.eqz (local.get $f_ty))
+        (then
+          (local.set $f_ty (call $infer_type (local.get $cur)))
+          (if (i32.eqz (local.get $f_ty))
+            (then
+              (global.set $g_sp_b (local.get $outer_sp))
+              (return (i32.const 0))
+            )
+          )
+          (local.set $epoch (global.get $g_cache_epoch))
+        )
+      )
+
+      (local.set $i (i32.const 0))
+      (local.set $j (i32.const 0))
+
+      ;; 4. Check each arg iteratively; unwind parent frames when a spine finishes
+      (loop $arg_loop
+        (if (i32.ge_u (local.get $i) (local.get $k))
           (then
-            ;; $val is infer_type(fn(fe)); reduce to ForallE
-            (local.set $ft1 (call $whnf (local.get $val)))
-            (if (i32.ne (call $chk_expr_tag (local.get $ft1)) (i32.const 6))
+            ;; Flush remaining batch instantiation once at the end of this spine
+            (if (i32.gt_u (local.get $k) (local.get $j))
               (then
-                (global.set $g_sp_b (local.get $sp_base))
-                (call $set_error (i32.const 4) (local.get $fe) (local.get $ft1))
+                (local.set $f_ty
+                  (call $expr_instantiate_rev
+                    (local.get $f_ty)
+                    (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
+                    (i32.sub (local.get $k) (local.get $j))))
+              )
+            )
+            ;; Pop this spine's args
+            (global.set $g_sp_b (local.get $sp_args))
+            ;; Store ($root -> $f_ty) in InferType Cache
+            (local.set $lctx_key
+              (select
+                (global.get $g_lctx_gen)
+                (i32.const 0)
+                (i32.and (call $chk_expr_flags (local.get $root)) (i32.const 1))))
+            (local.set $cidx
+              (i32.and
+                (i32.xor
+                  (i32.mul (local.get $root) (i32.const 0x9E3779B1))
+                  (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
+                (i32.const 0xFFFF)))
+            (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
+            (i32.store (local.get $caddr) (local.get $root))
+            (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_key))
+            (i32.store (i32.add (local.get $caddr) (i32.const 8)) (local.get $f_ty))
+            (i32.store (i32.add (local.get $caddr) (i32.const 12)) (global.get $g_cache_epoch))
+
+            ;; If back at outer_sp, we are done!
+            (if (i32.eq (global.get $g_sp_b) (local.get $outer_sp))
+              (then (return (local.get $f_ty)))
+            )
+
+            ;; Otherwise, pop parent frame and finish checking its arg_ty = $f_ty
+            (local.set $arg_ty (local.get $f_ty))
+            (local.set $fp (i32.sub (global.get $g_sp_b) (i32.const 28)))
+            (global.set $g_sp_b (local.get $fp))
+            (local.set $root    (i32.load (local.get $fp)))
+            (local.set $sp_args (i32.load (i32.add (local.get $fp) (i32.const 4))))
+            (local.set $k       (i32.load (i32.add (local.get $fp) (i32.const 8))))
+            (local.set $i       (i32.load (i32.add (local.get $fp) (i32.const 12))))
+            (local.set $j       (i32.load (i32.add (local.get $fp) (i32.const 16))))
+            (local.set $f_ty    (i32.load (i32.add (local.get $fp) (i32.const 20))))
+            (local.set $dom     (i32.load (i32.add (local.get $fp) (i32.const 24))))
+
+            (if (i32.ne (local.get $arg_ty) (local.get $dom))
+              (then
+                (if (i32.eqz (call $is_def_eq (local.get $arg_ty) (local.get $dom)))
+                  (then
+                    (global.set $g_sp_b (local.get $outer_sp))
+                    (call $set_error (i32.const 3) (local.get $arg_ty) (local.get $dom))
+                    (return (i32.const 0))
+                  )
+                )
+              )
+            )
+            (local.set $f_ty (call $chk_expr_c (local.get $f_ty)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $arg_loop)
+          )
+        )
+
+        ;; Ensure f_ty is a ForallE (flush pending batch before whnf if needed)
+        (if (i32.ne (call $chk_expr_tag (local.get $f_ty)) (i32.const 6))
+          (then
+            (if (i32.gt_u (local.get $i) (local.get $j))
+              (then
+                (local.set $f_ty
+                  (call $expr_instantiate_rev
+                    (local.get $f_ty)
+                    (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
+                    (i32.sub (local.get $i) (local.get $j))))
+                (local.set $j (local.get $i))
+              )
+            )
+            (local.set $f_ty (call $whnf (local.get $f_ty)))
+            (if (i32.ne (call $chk_expr_tag (local.get $f_ty)) (i32.const 6))
+              (then
+                (global.set $g_sp_b (local.get $outer_sp))
+                (call $set_error (i32.const 4) (local.get $root) (local.get $f_ty))
                 (return (i32.const 0))
               )
             )
-            ;; Push frame (fe, 2, ft1) and descend into arg = expr_b(fe)
-            (i32.store (local.get $sp) (local.get $fe))
-            (i32.store (i32.add (local.get $sp) (i32.const 4)) (i32.const 2))
-            (i32.store (i32.add (local.get $sp) (i32.const 8)) (local.get $ft1))
-            (global.set $g_sp_b (i32.add (local.get $sp) (i32.const 12)))
-            (local.set $cur (call $chk_expr_b (local.get $fe)))
-            (br $main)
           )
         )
 
-        ;; state == 2: $val is infer_type(arg(fe)), $ft1 is whnf(infer_type(fn(fe)))
-        (if (i32.eqz (call $is_def_eq (local.get $val) (call $chk_expr_b (local.get $ft1))))
+        ;; Instantiate domain only if pending batch is non-empty AND dom has loose bvars
+        (local.set $dom (call $chk_expr_b (local.get $f_ty)))
+        (if (i32.and
+              (i32.gt_u (local.get $i) (local.get $j))
+              (i32.gt_u (call $chk_expr_loose_bvar (local.get $dom)) (i32.const 0)))
           (then
-            (global.set $g_sp_b (local.get $sp_base))
-            (call $set_error (i32.const 3) (local.get $val) (call $chk_expr_b (local.get $ft1)))
-            (return (i32.const 0))
+            (local.set $dom
+              (call $expr_instantiate_rev
+                (local.get $dom)
+                (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
+                (i32.sub (local.get $i) (local.get $j))))
           )
         )
-        (local.set $val (call $expr_instantiate1 (call $chk_expr_c (local.get $ft1)) (call $chk_expr_b (local.get $fe))))
-        ;; Store (fe -> $val) in InferType Cache (key2 = 0 for closed, $g_lctx_gen for FVar exprs)
-        (local.set $lctx_sp
-          (select
-            (global.get $g_lctx_gen)
-            (i32.const 0)
-            (i32.and (call $chk_expr_flags (local.get $fe)) (i32.const 1))))
-        (local.set $cidx
-          (i32.and
-            (i32.xor
-              (i32.mul (local.get $fe) (i32.const 0x9E3779B1))
-              (i32.mul (local.get $lctx_sp) (i32.const 0x85EBCA6B)))
-            (i32.const 0x7FFF)))
-        (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
-        (i32.store (local.get $caddr) (local.get $fe))
-        (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_sp))
-        (i32.store (i32.add (local.get $caddr) (i32.const 8)) (local.get $val))
-        (i32.store (i32.add (local.get $caddr) (i32.const 12)) (local.get $epoch))
-        (br $up)
+
+        (local.set $arg (i32.load (i32.add (local.get $sp_args) (i32.shl (local.get $i) (i32.const 2)))))
+
+        ;; If arg is an App, check cache first; on miss, push 28B frame and iterate (zero Wasm recursion!)
+        (if (i32.eq (call $chk_expr_tag (local.get $arg)) (i32.const 4))
+          (then
+            (local.set $lctx_key
+              (select
+                (global.get $g_lctx_gen)
+                (i32.const 0)
+                (i32.and (call $chk_expr_flags (local.get $arg)) (i32.const 1))))
+            (local.set $cidx
+              (i32.and
+                (i32.xor
+                  (i32.mul (local.get $arg) (i32.const 0x9E3779B1))
+                  (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
+                (i32.const 0xFFFF)))
+            (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
+            (local.set $arg_ty (i32.const 0))
+            (if (i32.and
+                  (i32.and
+                    (i32.eq (i32.load (local.get $caddr)) (local.get $arg))
+                    (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_key)))
+                  (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
+              (then
+                (local.set $arg_ty (i32.load (i32.add (local.get $caddr) (i32.const 8))))
+                (if (local.get $arg_ty)
+                  (then (call $stat_inc (i32.const 0x28)))
+                )
+              )
+            )
+            (if (i32.eqz (local.get $arg_ty))
+              (then
+                (local.set $fp (global.get $g_sp_b))
+                (if (i32.gt_u (i32.add (local.get $fp) (i32.const 28)) (i32.const 0x02DFFFF0))
+                  (then
+                    (global.set $g_sp_b (local.get $outer_sp))
+                    (call $set_error (i32.const 13) (local.get $arg) (i32.const 0))
+                    (return (i32.const 0))
+                  )
+                )
+                (i32.store (local.get $fp) (local.get $root))
+                (i32.store (i32.add (local.get $fp) (i32.const 4)) (local.get $sp_args))
+                (i32.store (i32.add (local.get $fp) (i32.const 8)) (local.get $k))
+                (i32.store (i32.add (local.get $fp) (i32.const 12)) (local.get $i))
+                (i32.store (i32.add (local.get $fp) (i32.const 16)) (local.get $j))
+                (i32.store (i32.add (local.get $fp) (i32.const 20)) (local.get $f_ty))
+                (i32.store (i32.add (local.get $fp) (i32.const 24)) (local.get $dom))
+                (global.set $g_sp_b (i32.add (local.get $fp) (i32.const 28)))
+                (local.set $root (local.get $arg))
+                (br $enter_root)
+              )
+            )
+          )
+          (else
+            (local.set $arg_ty (call $infer_type (local.get $arg)))
+            (if (i32.eqz (local.get $arg_ty))
+              (then
+                (global.set $g_sp_b (local.get $outer_sp))
+                (return (i32.const 0))
+              )
+            )
+            (local.set $epoch (global.get $g_cache_epoch))
+          )
+        )
+
+        (if (i32.ne (local.get $arg_ty) (local.get $dom))
+          (then
+            (if (i32.eqz (call $is_def_eq (local.get $arg_ty) (local.get $dom)))
+              (then
+                (global.set $g_sp_b (local.get $outer_sp))
+                (call $set_error (i32.const 3) (local.get $arg_ty) (local.get $dom))
+                (return (i32.const 0))
+              )
+            )
+          )
+        )
+        (local.set $f_ty (call $chk_expr_c (local.get $f_ty)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $arg_loop)
       )
     )
-    (local.get $val)
+    (i32.const 0)
   )
 
   ;; ---------------------------------------------------------------------------
@@ -1044,7 +1209,7 @@
         (i32.xor
           (i32.mul (local.get $e) (i32.const 0x9E3779B1))
           (i32.mul (local.get $lctx_sp) (i32.const 0x85EBCA6B)))
-        (i32.const 0x7FFF)))
+        (i32.const 0xFFFF)))
     (local.set $caddr (i32.add (i32.const 0x02500000) (i32.shl (local.get $cidx) (i32.const 4))))
     (if (i32.and
           (i32.and
@@ -1264,7 +1429,12 @@
     (i32.store (i32.add (local.get $addr) (i32.const 16)) (local.get $type))
 
     (if (i32.eqz (call $env_insert (local.get $id))) (then (return (i32.const 0))))
-    (call $bump_cache_epoch)
+    (if (i32.load (i32.const 0x3C))
+      (then
+        (i32.store (i32.const 0x3C) (i32.const 0))
+        (call $bump_cache_epoch)
+      )
+    )
     (i32.const 1)
   )
 
@@ -1305,7 +1475,12 @@
     (i32.store (i32.add (local.get $addr) (i32.const 24)) (local.get $hints))
 
     (if (i32.eqz (call $env_insert (local.get $id))) (then (return (i32.const 0))))
-    (call $bump_cache_epoch)
+    (if (i32.load (i32.const 0x3C))
+      (then
+        (i32.store (i32.const 0x3C) (i32.const 0))
+        (call $bump_cache_epoch)
+      )
+    )
     (i32.const 1)
   )
 
@@ -1355,7 +1530,12 @@
     (i32.store (i32.add (local.get $addr) (i32.const 24)) (i32.const 0)) ;; hints = 0 (opaque)
 
     (if (i32.eqz (call $env_insert (local.get $id))) (then (return (i32.const 0))))
-    (call $bump_cache_epoch)
+    (if (i32.load (i32.const 0x3C))
+      (then
+        (i32.store (i32.const 0x3C) (i32.const 0))
+        (call $bump_cache_epoch)
+      )
+    )
     (i32.const 1)
   )
 
@@ -1396,7 +1576,12 @@
     (i32.store (i32.add (local.get $addr) (i32.const 24)) (i32.const 0))
 
     (if (i32.eqz (call $env_insert (local.get $id))) (then (return (i32.const 0))))
-    (call $bump_cache_epoch)
+    (if (i32.load (i32.const 0x3C))
+      (then
+        (i32.store (i32.const 0x3C) (i32.const 0))
+        (call $bump_cache_epoch)
+      )
+    )
     (i32.const 1)
   )
 
