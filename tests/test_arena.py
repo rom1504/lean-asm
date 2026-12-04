@@ -64,12 +64,22 @@ class TestArenaRunner(unittest.TestCase):
           msg=f"{engine_key} had timeouts: {summary['timeouts']}",
       )
 
-    # lean-asm must have zero completeness regressions (false rejects)
+    # lean-asm must pass 28/28 with zero soundness or completeness failures
     lean_summary = report["summary"]["lean_asm"]
+    self.assertEqual(
+        lean_summary["passed"],
+        28,
+        msg=f"lean-asm passed {lean_summary['passed']}/28",
+    )
+    self.assertEqual(
+        lean_summary["false_accepts"],
+        [],
+        msg=f"lean-asm false accepts (soundness failures): {lean_summary['false_accepts']}",
+    )
     self.assertEqual(
         lean_summary["false_rejects"],
         [],
-        msg=f"lean-asm false rejects: {lean_summary['false_rejects']}",
+        msg=f"lean-asm false rejects (completeness failures): {lean_summary['false_rejects']}",
     )
 
   def test_yaml_parser(self) -> None:
