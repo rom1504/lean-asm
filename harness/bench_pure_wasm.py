@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pure-Wasm standalone CLI end-to-end benchmark: lean-asm (WASI AOT & JIT) vs. Rust nanoda_bin.
+"""Pure-Wasm standalone CLI 3-way head-to-head benchmark: lean-asm (WASI AOT & JIT) vs. Rust nanoda_bin vs. Rust nano-lean.
 
 Zero-Python-at-runtime benchmark comparing standalone CLI invocations on identical
 Lean 4 NDJSON export files:
@@ -9,11 +9,13 @@ Lean 4 NDJSON export files:
        corpora/wasmtime run build/lean_kernel_wasi.wasm < <file.ndjson>
   3. nanoda_bin (Rust LTO, 1 thread):
        corpora/nanoda_lib/target/release/nanoda_bin <cfg.json>
+  4. nano-lean (Rust, hash-consing + de Bruijn, 1 thread default, optional -j 4):
+       corpora/nano-lean/target/release/nl-fast -q -j <threads> <file.ndjson>
 
-Measures exact verdict (ACCEPT/REJECT), differential agreement (MATCH/DIVERGE),
+Measures exact verdict (ACCEPT/REJECT), 3-way differential agreement (MATCH/DIVERGE),
 median wall-clock ms across --iters runs, peak RSS in MiB via os.wait4 ru_maxrss,
-binary sizes (.wasm KiB, .cwasm KiB vs nanoda_bin MiB), and true end-to-end
-speed ratio (nanoda_ms / lean_asm_aot_ms).
+binary sizes (.wasm KiB, .cwasm KiB vs nanoda_bin MiB & nl-fast MiB), and true
+end-to-end speed ratios (nanoda_ms / lean_asm_aot_ms, nano_lean_ms / lean_asm_aot_ms).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ CORPORA_DIR = ROOT / "corpora"
 
 DEFAULT_WASMTIME = CORPORA_DIR / "wasmtime"
 DEFAULT_NANODA_BIN = CORPORA_DIR / "nanoda_lib" / "target" / "release" / "nanoda_bin"
+DEFAULT_NANO_LEAN_BIN = CORPORA_DIR / "nano-lean" / "target" / "release" / "nl-fast"
 DEFAULT_WASM = BUILD_DIR / "lean_kernel_wasi.wasm"
 DEFAULT_CWASM = BUILD_DIR / "lean_kernel_wasi.cwasm"
 
@@ -53,6 +56,7 @@ DEFAULT_BENCHMARKS: List[Tuple[str, Path]] = [
 INIT_BENCHMARK: Tuple[str, Path] = ("Init", CORPORA_DIR / "Init.ndjson")
 
 _CHECKED_RE = re.compile(r"Checked\s+(\d+)\s+declarations")
+_NANO_LEAN_DECLS_RE = re.compile(r"\b(?:ok|FAIL)\s+(\d+)\s+declarations\b")
 _WASI_OK_RE = re.compile(r"\bOK\s+(\d+)(?:\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*\))?")
 _WASI_ERR_RE = re.compile(r"\bERR\s+(\d+)(?:\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*\))?")
 
@@ -87,7 +91,13 @@ class BenchmarkEntry:
   lean_asm_aot: EngineRun
   lean_asm_jit: EngineRun
   nanoda: EngineRun
+  nano_lean: EngineRun
   speed_ratio_aot_self: Optional[float] = None  # nanoda_median_ms / aot_self_median_ms
+  speed_ratio_nano_lean_aot: Optional[float] = None  # nano_lean_median_ms / aot_median_ms
+  speed_ratio_nano_lean_aot_self: Optional[float] = None  # nano_lean_median_ms / aot_self_median_ms
+  speed_ratio_nano_lean_jit: Optional[float] = None  # nano_lean_median_ms / jit_median_ms
+  nano_lean_mt: Optional[EngineRun] = None
+  speed_ratio_nano_lean_mt_aot: Optional[float] = None  # nano_lean_mt_median_ms / aot_median_ms
 
 
 def _find_executable(explicit: Optional[Path], default: Path, fallback_names: Tuple[str, ...]) -> Optional[Path]:
@@ -364,6 +374,73 @@ def run_nanoda_cli(
     cfg_path.unlink(missing_ok=True)
 
 
+def run_nano_lean_cli(
+    nano_lean_bin: Path,
+    ndjson_path: Path,
+    *,
+    threads: int = 1,
+    iters: int,
+    warmup: int,
+    timeout: float,
+) -> EngineRun:
+  """Benchmark Rust nano-lean (nl-fast) via `nl-fast -q -j <threads> <file.ndjson>`."""
+  cmd = [
+      str(nano_lean_bin),
+      "-q",
+      "-j",
+      str(max(1, threads)),
+      str(ndjson_path.resolve()),
+  ]
+  try:
+    for _ in range(max(0, warmup)):
+      _run_subprocess_with_rusage(cmd, timeout=timeout)
+
+    all_ms: List[float] = []
+    peak_rss = 0.0
+    rc = 0
+    stdout = ""
+    stderr = ""
+    for _ in range(max(1, iters)):
+      rc, dt_ms, rss_mib, stdout, stderr = _run_subprocess_with_rusage(
+          cmd, timeout=timeout
+      )
+      all_ms.append(dt_ms)
+      if rss_mib > peak_rss:
+        peak_rss = rss_mib
+
+    checked_decls: Optional[int] = None
+    m = _NANO_LEAN_DECLS_RE.search(stderr) or _NANO_LEAN_DECLS_RE.search(stdout)
+    if m:
+      checked_decls = int(m.group(1))
+
+    ok = rc == 0
+    return EngineRun(
+        available=True,
+        verdict="ACCEPT" if ok else "REJECT",
+        ok=ok,
+        returncode=rc,
+        median_ms=statistics.median(all_ms),
+        min_ms=min(all_ms),
+        all_ms=all_ms,
+        peak_rss_mib=peak_rss,
+        checked_decls=checked_decls,
+        stdout=stdout.strip(),
+        stderr=stderr.strip(),
+    )
+  except subprocess.TimeoutExpired:
+    return EngineRun(
+        available=True,
+        verdict="REJECT",
+        ok=False,
+        returncode=-1,
+        median_ms=timeout * 1000.0,
+        min_ms=timeout * 1000.0,
+        all_ms=[],
+        peak_rss_mib=None,
+        note=f"timeout after {timeout:.1f}s",
+    )
+
+
 def ensure_wasi_artifacts(
     wasm_path: Path,
     cwasm_path: Path,
@@ -453,14 +530,11 @@ def ensure_wasi_artifacts(
   return has_wasm, has_cwasm, "ok"
 
 
-def _compute_diff(aot: EngineRun, jit: EngineRun, nanoda: EngineRun) -> str:
+def _compute_diff(*runs: Optional[EngineRun]) -> str:
   verdicts: List[bool] = []
-  if aot.available and aot.ok is not None:
-    verdicts.append(aot.ok)
-  if jit.available and jit.ok is not None:
-    verdicts.append(jit.ok)
-  if nanoda.available and nanoda.ok is not None:
-    verdicts.append(nanoda.ok)
+  for run in runs:
+    if run is not None and run.available and run.ok is not None:
+      verdicts.append(run.ok)
   if len(verdicts) < 2:
     return "N/A"
   return "MATCH" if all(v == verdicts[0] for v in verdicts) else "DIVERGE"
@@ -520,8 +594,8 @@ def _discover_full_ladder_corpora(corpora_dir: Path) -> List[Tuple[str, Path]]:
 
 
 def _fmt_decls(entry: BenchmarkEntry) -> str:
-  for run in (entry.lean_asm_aot, entry.lean_asm_jit, entry.nanoda):
-    if run.checked_decls is not None:
+  for run in (entry.lean_asm_aot, entry.lean_asm_jit, entry.nanoda, entry.nano_lean, entry.nano_lean_mt):
+    if run is not None and run.checked_decls is not None:
       return f"{run.checked_decls:,}"
   return "N/A"
 
@@ -532,13 +606,43 @@ def _print_table(
     wasm_bytes: Optional[int],
     cwasm_bytes: Optional[int],
     nanoda_bytes: Optional[int],
+    nano_lean_bytes: Optional[int],
     wasmtime_version: Optional[str],
     iters: int,
+    nano_threads: int,
+    nano_mt_threads: Optional[int],
+    show_jit: bool,
     status_msg: str,
 ) -> None:
-  width = 132
+  nl_col = f"nl {nano_threads}t ms"
+  header_parts = [
+      f"{'Benchmark':<18}",
+      f"{'Input':>9}",
+      f"{'Decls':>7}",
+      f"{'AOT cli':>9}",
+      f"{'AOT wasm':>9}",
+      f"{'AOT RSS':>8}",
+  ]
+  if show_jit:
+    header_parts.extend([f"{'JIT cli':>9}", f"{'JIT wasm':>9}"])
+  header_parts.extend([
+      f"{'nan 1t ms':>10}",
+      f"{'nan RSS':>8}",
+      f"{nl_col:>9}",
+      f"{'nl RSS':>7}",
+  ])
+  if nano_mt_threads is not None:
+    header_parts.append(f"{f'nl {nano_mt_threads}t ms':>9}")
+  header_parts.extend([
+      f"{'nan/AOT':>8}",
+      f"{'nl/AOT':>8}",
+      f"{'Verdict':>14}",
+  ])
+  header = " ".join(header_parts)
+  width = max(132, len(header))
+
   print("=" * width)
-  print("lean-asm Pure-Wasm Standalone CLI Benchmark vs. Rust nanoda_bin (Zero-Python-at-Runtime)")
+  print("lean-asm Pure-Wasm Standalone CLI 3-Way Benchmark: lean-asm vs. nanoda_bin vs. nano-lean (Zero-Python-at-Runtime)")
   print("=" * width)
   print(
       f"Runtime  : {wasmtime_version or 'wasmtime (not found)'} | "
@@ -558,25 +662,28 @@ def _print_table(
     size_parts.append(f"nanoda_bin = {nanoda_bytes / (1024.0 * 1024.0):.2f} MiB ({nanoda_bytes:,} B)")
   else:
     size_parts.append("nanoda_bin = N/A")
+  if nano_lean_bytes is not None:
+    size_parts.append(f"nl-fast = {nano_lean_bytes / (1024.0 * 1024.0):.2f} MiB ({nano_lean_bytes:,} B)")
+  else:
+    size_parts.append("nl-fast = N/A")
   print("Binaries : " + " | ".join(size_parts))
 
+  ratio_parts: List[str] = []
   if nanoda_bytes is not None and wasm_bytes:
-    ratio_str = f"nanoda_bin / .wasm = {nanoda_bytes / wasm_bytes:.1f}x"
+    ratio_parts.append(f"nanoda_bin / .wasm = {nanoda_bytes / wasm_bytes:.1f}x")
     if cwasm_bytes:
-      ratio_str += f" | nanoda_bin / .cwasm = {nanoda_bytes / cwasm_bytes:.1f}x"
-    print(f"SizeRatio: {ratio_str}")
+      ratio_parts.append(f"nanoda_bin / .cwasm = {nanoda_bytes / cwasm_bytes:.1f}x")
+  if nano_lean_bytes is not None and wasm_bytes:
+    ratio_parts.append(f"nl-fast / .wasm = {nano_lean_bytes / wasm_bytes:.1f}x")
+    if cwasm_bytes:
+      ratio_parts.append(f"nl-fast / .cwasm = {nano_lean_bytes / cwasm_bytes:.1f}x")
+  if ratio_parts:
+    print("SizeRatio: " + " | ".join(ratio_parts))
 
   if status_msg and status_msg != "ok":
     print(f"[NOTICE] {status_msg}")
 
   print("-" * width)
-  header = (
-      f"{'Benchmark':<20} {'Input':>9} {'Decls':>7} "
-      f"{'AOT cli':>9} {'AOT wasm':>9} {'AOT RSS':>8} "
-      f"{'JIT cli':>9} {'JIT wasm':>9} "
-      f"{'nanoda ms':>10} {'nan RSS':>8} "
-      f"{'Speedup':>8} {'Verdict':>14}"
-  )
   print(header)
   print("-" * width)
 
@@ -588,6 +695,8 @@ def _print_table(
       verdict_parts.append(e.lean_asm_jit.verdict)
     elif e.nanoda.available:
       verdict_parts.append(e.nanoda.verdict)
+    elif e.nano_lean.available:
+      verdict_parts.append(e.nano_lean.verdict)
     else:
       verdict_parts.append("N/A")
 
@@ -596,45 +705,81 @@ def _print_table(
     else:
       verdict_str = verdict_parts[0]
 
-    row = (
-        f"{e.name:<20} {_fmt_size_bytes(e.input_bytes):>9} {_fmt_decls(e):>7} "
-        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9} {_fmt_ms(e.lean_asm_aot.self_median_ms):>9} "
-        f"{_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8} "
-        f"{_fmt_ms(e.lean_asm_jit.median_ms):>9} {_fmt_ms(e.lean_asm_jit.self_median_ms):>9} "
-        f"{_fmt_ms(e.nanoda.median_ms):>10} {_fmt_rss(e.nanoda.peak_rss_mib):>8} "
-        f"{_fmt_ratio(e.speed_ratio_aot):>8} {verdict_str:>14}"
-    )
-    print(row)
+    row_parts = [
+        f"{e.name:<18}",
+        f"{_fmt_size_bytes(e.input_bytes):>9}",
+        f"{_fmt_decls(e):>7}",
+        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9}",
+        f"{_fmt_ms(e.lean_asm_aot.self_median_ms):>9}",
+        f"{_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8}",
+    ]
+    if show_jit:
+      row_parts.extend([
+          f"{_fmt_ms(e.lean_asm_jit.median_ms):>9}",
+          f"{_fmt_ms(e.lean_asm_jit.self_median_ms):>9}",
+      ])
+    row_parts.extend([
+        f"{_fmt_ms(e.nanoda.median_ms):>10}",
+        f"{_fmt_rss(e.nanoda.peak_rss_mib):>8}",
+        f"{_fmt_ms(e.nano_lean.median_ms):>9}",
+        f"{_fmt_rss(e.nano_lean.peak_rss_mib):>7}",
+    ])
+    if nano_mt_threads is not None:
+      mt_ms = e.nano_lean_mt.median_ms if e.nano_lean_mt is not None else None
+      row_parts.append(f"{_fmt_ms(mt_ms):>9}")
+    row_parts.extend([
+        f"{_fmt_ratio(e.speed_ratio_aot):>8}",
+        f"{_fmt_ratio(e.speed_ratio_nano_lean_aot):>8}",
+        f"{verdict_str:>14}",
+    ])
+    print(" ".join(row_parts))
 
     if e.diff == "DIVERGE":
-      print(
-          f"  [DIVERGE] AOT={e.lean_asm_aot.verdict}(rc={e.lean_asm_aot.returncode}) "
-          f"JIT={e.lean_asm_jit.verdict}(rc={e.lean_asm_jit.returncode}) "
-          f"nanoda={e.nanoda.verdict}(rc={e.nanoda.returncode})"
-      )
+      div_parts = [
+          f"AOT={e.lean_asm_aot.verdict}(rc={e.lean_asm_aot.returncode})",
+          f"JIT={e.lean_asm_jit.verdict}(rc={e.lean_asm_jit.returncode})",
+          f"nanoda={e.nanoda.verdict}(rc={e.nanoda.returncode})",
+          f"nl-{nano_threads}t={e.nano_lean.verdict}(rc={e.nano_lean.returncode})",
+      ]
+      if e.nano_lean_mt is not None and nano_mt_threads is not None:
+        div_parts.append(
+            f"nl-{nano_mt_threads}t={e.nano_lean_mt.verdict}(rc={e.nano_lean_mt.returncode})"
+        )
+      print("  [DIVERGE] " + " ".join(div_parts))
       if e.lean_asm_aot.stderr:
         print(f"    AOT stderr   : {e.lean_asm_aot.stderr.splitlines()[0][:120]}")
       if e.nanoda.stderr:
         print(f"    nanoda stderr: {e.nanoda.stderr.splitlines()[0][:120]}")
+      if e.nano_lean.stderr:
+        print(f"    nl stderr    : {e.nano_lean.stderr.splitlines()[0][:120]}")
 
   print("-" * width)
   print(
       "Notes: AOT/JIT cli = total CLI wall-clock ms; AOT/JIT wasm = WASI clock_time_get self-timed ms; "
       "RSS in MiB (os.wait4 ru_maxrss)."
   )
-  print("       Speedup = nanoda_ms / AOT_cli_ms (>1.00x means lean-asm AOT is faster).")
+  print(
+      f"       nan/AOT = nanoda_1t_ms / AOT_cli_ms; nl/AOT = nl_{nano_threads}t_ms / AOT_cli_ms "
+      "(>1.00x means lean-asm AOT is faster)."
+  )
 
   matched = sum(1 for e in entries if e.diff == "MATCH")
   diverged = sum(1 for e in entries if e.diff == "DIVERGE")
   compared = matched + diverged
   if compared > 0:
-    print(f"Differential summary: {matched}/{compared} MATCH, {diverged} DIVERGE.")
+    print(f"3-way differential summary: {matched}/{compared} MATCH, {diverged} DIVERGE.")
   print("=" * width)
+
+
+def _ratio(num: Optional[float], den: Optional[float]) -> Optional[float]:
+  if num is not None and den is not None and den > 0:
+    return num / den
+  return None
 
 
 def main(argv: Optional[List[str]] = None) -> int:
   parser = argparse.ArgumentParser(
-      description="Zero-Python-at-runtime Pure-Wasm CLI benchmark vs. Rust nanoda_bin."
+      description="Zero-Python-at-runtime 3-way Pure-Wasm CLI benchmark: lean-asm vs. Rust nanoda_bin vs. Rust nano-lean."
   )
   parser.add_argument(
       "files",
@@ -694,6 +839,27 @@ def main(argv: Optional[List[str]] = None) -> int:
       help=f"Path to Rust nanoda_bin executable (default: {DEFAULT_NANODA_BIN}).",
   )
   parser.add_argument(
+      "--nano-lean",
+      type=Path,
+      default=None,
+      help=f"Path to Rust nano-lean (nl-fast) executable (default: {DEFAULT_NANO_LEAN_BIN}).",
+  )
+  parser.add_argument(
+      "--nano-threads",
+      type=int,
+      default=1,
+      help="Thread count for primary nano-lean (nl-fast -j N) runs (default: 1 for fair single-thread comparison).",
+  )
+  parser.add_argument(
+      "--nano-mt",
+      type=int,
+      nargs="?",
+      const=4,
+      default=None,
+      metavar="N",
+      help="Optional extra multi-threaded nano-lean column (default 4 threads when flag is passed without a value).",
+  )
+  parser.add_argument(
       "--rebuild",
       action="store_true",
       help="Force rebuilding WASI .wasm and .cwasm via harness/build.py --wasi --compile-aot.",
@@ -701,12 +867,17 @@ def main(argv: Optional[List[str]] = None) -> int:
   parser.add_argument(
       "--skip-jit",
       action="store_true",
-      help="Skip Pure Wasm JIT runs (only run AOT and nanoda_bin).",
+      help="Skip Pure Wasm JIT runs (only run AOT, nanoda_bin, and nano-lean).",
   )
   parser.add_argument(
       "--skip-nanoda",
       action="store_true",
       help="Skip Rust nanoda_bin runs.",
+  )
+  parser.add_argument(
+      "--skip-nano-lean",
+      action="store_true",
+      help="Skip Rust nano-lean (nl-fast) runs.",
   )
   parser.add_argument(
       "--json",
@@ -715,11 +886,19 @@ def main(argv: Optional[List[str]] = None) -> int:
   )
   args = parser.parse_args(argv)
 
+  nano_threads = max(1, args.nano_threads)
+  nano_mt_threads: Optional[int] = max(1, args.nano_mt) if args.nano_mt is not None else None
+
   wasmtime_bin = _find_executable(args.wasmtime, DEFAULT_WASMTIME, ("wasmtime",))
   nanoda_bin = (
       None
       if args.skip_nanoda
       else _find_executable(args.nanoda_bin, DEFAULT_NANODA_BIN, ("nanoda_bin", "nanoda_lib"))
+  )
+  nano_lean_bin = (
+      None
+      if args.skip_nano_lean
+      else _find_executable(args.nano_lean, DEFAULT_NANO_LEAN_BIN, ("nl-fast",))
   )
 
   has_wasm, has_cwasm, status_msg = ensure_wasi_artifacts(
@@ -775,6 +954,7 @@ def main(argv: Optional[List[str]] = None) -> int:
   wasm_bytes = args.wasm.stat().st_size if has_wasm else None
   cwasm_bytes = args.cwasm.stat().st_size if has_cwasm else None
   nanoda_bytes = nanoda_bin.stat().st_size if nanoda_bin is not None else None
+  nano_lean_bytes = nano_lean_bin.stat().st_size if nano_lean_bin is not None else None
   wasmtime_version = _get_wasmtime_version(wasmtime_bin)
 
   entries: List[BenchmarkEntry] = []
@@ -819,37 +999,66 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
       nanoda_res = _unavailable_run("skipped via --skip-nanoda" if args.skip_nanoda else "nanoda_bin not found")
 
-    diff = _compute_diff(aot_res, jit_res, nanoda_res)
+    if nano_lean_bin is not None:
+      nano_lean_res = run_nano_lean_cli(
+          nano_lean_bin,
+          path,
+          threads=nano_threads,
+          iters=args.iters,
+          warmup=args.warmup,
+          timeout=args.timeout,
+      )
+    else:
+      nano_lean_res = _unavailable_run(
+          "skipped via --skip-nano-lean" if args.skip_nano_lean else "nl-fast not found"
+      )
 
-    speed_ratio_aot: Optional[float] = None
-    if (
-        nanoda_res.available
-        and aot_res.available
-        and nanoda_res.median_ms is not None
-        and aot_res.median_ms is not None
-        and aot_res.median_ms > 0
-    ):
-      speed_ratio_aot = nanoda_res.median_ms / aot_res.median_ms
+    nano_lean_mt_res: Optional[EngineRun] = None
+    if nano_mt_threads is not None:
+      if nano_lean_bin is not None:
+        nano_lean_mt_res = run_nano_lean_cli(
+            nano_lean_bin,
+            path,
+            threads=nano_mt_threads,
+            iters=args.iters,
+            warmup=args.warmup,
+            timeout=args.timeout,
+        )
+      else:
+        nano_lean_mt_res = _unavailable_run(
+            "skipped via --skip-nano-lean" if args.skip_nano_lean else "nl-fast not found"
+        )
 
-    speed_ratio_jit: Optional[float] = None
-    if (
-        nanoda_res.available
-        and jit_res.available
-        and nanoda_res.median_ms is not None
-        and jit_res.median_ms is not None
-        and jit_res.median_ms > 0
-    ):
-      speed_ratio_jit = nanoda_res.median_ms / jit_res.median_ms
+    diff = _compute_diff(aot_res, jit_res, nanoda_res, nano_lean_res, nano_lean_mt_res)
 
-    speed_ratio_aot_self: Optional[float] = None
-    if (
-        nanoda_res.available
-        and aot_res.available
-        and nanoda_res.median_ms is not None
-        and aot_res.self_median_ms is not None
-        and aot_res.self_median_ms > 0
-    ):
-      speed_ratio_aot_self = nanoda_res.median_ms / aot_res.self_median_ms
+    speed_ratio_aot = _ratio(
+        nanoda_res.median_ms if nanoda_res.available else None,
+        aot_res.median_ms if aot_res.available else None,
+    )
+    speed_ratio_jit = _ratio(
+        nanoda_res.median_ms if nanoda_res.available else None,
+        jit_res.median_ms if jit_res.available else None,
+    )
+    speed_ratio_aot_self = _ratio(
+        nanoda_res.median_ms if nanoda_res.available else None,
+        aot_res.self_median_ms if aot_res.available else None,
+    )
+    speed_ratio_nano_lean_aot = _ratio(
+        nano_lean_res.median_ms if nano_lean_res.available else None,
+        aot_res.median_ms if aot_res.available else None,
+    )
+    speed_ratio_nano_lean_aot_self = _ratio(
+        nano_lean_res.median_ms if nano_lean_res.available else None,
+        aot_res.self_median_ms if aot_res.available else None,
+    )
+    speed_ratio_nano_lean_jit = _ratio(
+        nano_lean_res.median_ms if nano_lean_res.available else None,
+        jit_res.median_ms if jit_res.available else None,
+    )
+    speed_ratio_nano_lean_mt_aot = _ratio(
+        nano_lean_mt_res.median_ms if (nano_lean_mt_res is not None and nano_lean_mt_res.available) else None,
+        aot_res.median_ms if aot_res.available else None,
+    )
 
     entries.append(
         BenchmarkEntry(
@@ -862,7 +1071,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             lean_asm_aot=aot_res,
             lean_asm_jit=jit_res,
             nanoda=nanoda_res,
+            nano_lean=nano_lean_res,
             speed_ratio_aot_self=speed_ratio_aot_self,
+            speed_ratio_nano_lean_aot=speed_ratio_nano_lean_aot,
+            speed_ratio_nano_lean_aot_self=speed_ratio_nano_lean_aot_self,
+            speed_ratio_nano_lean_jit=speed_ratio_nano_lean_jit,
+            nano_lean_mt=nano_lean_mt_res,
+            speed_ratio_nano_lean_mt_aot=speed_ratio_nano_lean_mt_aot,
         )
     )
 
@@ -871,6 +1086,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "wasmtime_version": wasmtime_version,
         "iters": args.iters,
         "warmup": args.warmup,
+        "nano_threads": nano_threads,
+        "nano_mt_threads": nano_mt_threads,
         "status": status_msg,
         "binaries": {
             "wasm_path": str(args.wasm),
@@ -882,8 +1099,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             "nanoda_path": str(nanoda_bin) if nanoda_bin is not None else None,
             "nanoda_bytes": nanoda_bytes,
             "nanoda_mib": round(nanoda_bytes / (1024.0 * 1024.0), 3) if nanoda_bytes is not None else None,
+            "nano_lean_path": str(nano_lean_bin) if nano_lean_bin is not None else None,
+            "nano_lean_bytes": nano_lean_bytes,
+            "nano_lean_mib": round(nano_lean_bytes / (1024.0 * 1024.0), 3) if nano_lean_bytes is not None else None,
             "size_ratio_wasm": round(nanoda_bytes / wasm_bytes, 2) if (nanoda_bytes and wasm_bytes) else None,
             "size_ratio_cwasm": round(nanoda_bytes / cwasm_bytes, 2) if (nanoda_bytes and cwasm_bytes) else None,
+            "size_ratio_nano_lean_wasm": round(nano_lean_bytes / wasm_bytes, 2) if (nano_lean_bytes and wasm_bytes) else None,
+            "size_ratio_nano_lean_cwasm": round(nano_lean_bytes / cwasm_bytes, 2) if (nano_lean_bytes and cwasm_bytes) else None,
         },
         "benchmarks": [asdict(e) for e in entries],
     }
@@ -894,8 +1116,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         wasm_bytes=wasm_bytes,
         cwasm_bytes=cwasm_bytes,
         nanoda_bytes=nanoda_bytes,
+        nano_lean_bytes=nano_lean_bytes,
         wasmtime_version=wasmtime_version,
         iters=args.iters,
+        nano_threads=nano_threads,
+        nano_mt_threads=nano_mt_threads,
+        show_jit=not args.skip_jit,
         status_msg=status_msg,
     )
 
