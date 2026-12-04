@@ -2,15 +2,15 @@
   ;; 05_ndjson.wat — Streaming Hand-Written WAT lean4export v3.0/v3.1 NDJSON Parser
   ;; ===========================================================================
   ;;
-  ;; Memory Layout inside IO Scratch (0x02E00000 .. 0x02FFFFF0; canary at 0x02FFFFFC):
-  ;;   0x02E00000 .. 0x02E3FFFF : Name map  (65,536 u32s = 256 KiB; [0] = 0 = Name.anonymous)
-  ;;   0x02E40000 .. 0x02E7FFFF : Level map (65,536 u32s = 256 KiB; [0] = 0 = Level.zero)
-  ;;   0x02E80000 .. 0x02FBFFFF : Expr map  (327,680 u32s = 1.25 MiB; 0 = unset)
-  ;;   0x02FC0000 .. 0x02FDFFFF : Decoded UTF-8 string scratch (128 KiB, slow-path escapes)
-  ;;   0x02FE0000 .. 0x02FE7FFF : Temp u32 array buffer (8,192 u32s = 32 KiB: us/lparams/limbs)
-  ;;   0x02FE8000 .. 0x02FEFFFF : Inductive types scratch (512 * 64B = 32 KiB)
-  ;;   0x02FF0000 .. 0x02FF7FFF : Inductive ctors scratch (1,024 * 32B = 32 KiB)
-  ;;   0x02FF8000 .. 0x02FFFFEF : Inductive per-type ctor-id lists (8,188 u32s < 0x02FFFFF0)
+  ;; Memory Layout inside IO Scratch (0x3C000000 .. 0x41FFFFF0; canary at 0x41FFFFFC):
+  ;;   0x3C000000 .. 0x3C7FFFFF : Name map  (2,097,152 u32s = 8 MiB; [0] = 0 = Name.anonymous)
+  ;;   0x3C800000 .. 0x3CBFFFFF : Level map (1,048,576 u32s = 4 MiB; [0] = 0 = Level.zero)
+  ;;   0x3CC00000 .. 0x40BFFFFF : Expr map  (16,777,216 u32s = 64 MiB; 0 = unset)
+  ;;   0x40C00000 .. 0x413FFFFF : Decoded UTF-8 string scratch (8 MiB, slow-path escapes)
+  ;;   0x41400000 .. 0x417FFFFF : Temp u32 array buffer (1,048,576 u32s = 4 MiB: us/lparams/limbs)
+  ;;   0x41800000 .. 0x419FFFFF : Inductive types scratch (32,768 * 64B = 2 MiB)
+  ;;   0x41A00000 .. 0x41BFFFFF : Inductive ctors scratch (65,536 * 32B = 2 MiB)
+  ;;   0x41C00000 .. 0x41FFFFEF : Inductive per-type ctor-id lists (~4 MiB < 0x41FFFFF0)
   ;; ===========================================================================
 
   (global $g_ndj_decls        (mut i32) (i32.const 0))
@@ -20,7 +20,7 @@
   (global $g_ndj_str_len      (mut i32) (i32.const 0))
   (global $g_ndj_quot_emitted (mut i32) (i32.const 0))
   (global $g_ndj_line         (mut i32) (i32.const 0))
-  (global $g_ndj_ctor_ids_ptr (mut i32) (i32.const 0x02FF8000))
+  (global $g_ndj_ctor_ids_ptr (mut i32) (i32.const 0x41C00000))
 
   ;; ---------------------------------------------------------------------------
   ;; Error helper: ERR_MALFORMED_INPUT = 12
@@ -31,59 +31,59 @@
   )
 
   ;; ---------------------------------------------------------------------------
-  ;; ID Map Helpers (Name: 65536, Level: 65536, Expr: 327680)
+  ;; ID Map Helpers (Name: 2,097,152, Level: 1,048,576, Expr: 16,777,216)
   ;; ---------------------------------------------------------------------------
   (func $ndj_name_get (param $idx i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
       (then
         (call $set_error (i32.const 12) (i32.const 201) (local.get $idx))
         (return (i32.const -1))
       )
     )
-    (i32.load (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))))
+    (i32.load (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))))
   )
 
   (func $ndj_name_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
       (then
         (call $set_error (i32.const 12) (i32.const 202) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
   (func $ndj_lvl_get (param $idx i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 1048576))
       (then
         (call $set_error (i32.const 12) (i32.const 203) (local.get $idx))
         (return (i32.const -1))
       )
     )
-    (i32.load (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))))
+    (i32.load (i32.add (i32.const 0x3C800000) (i32.shl (local.get $idx) (i32.const 2))))
   )
 
   (func $ndj_lvl_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 1048576))
       (then
         (call $set_error (i32.const 12) (i32.const 204) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3C800000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
   (func $ndj_expr_get (param $idx i32) (result i32)
     (local $e i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 327680))
+    (if (i32.ge_u (local.get $idx) (i32.const 16777216))
       (then
         (call $set_error (i32.const 12) (i32.const 205) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (local.set $e (i32.load (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2)))))
+    (local.set $e (i32.load (i32.add (i32.const 0x3CC00000) (i32.shl (local.get $idx) (i32.const 2)))))
     (if (i32.eqz (local.get $e))
       (then
         (call $set_error (i32.const 12) (i32.const 206) (local.get $idx))
@@ -94,13 +94,13 @@
   )
 
   (func $ndj_expr_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 327680))
+    (if (i32.ge_u (local.get $idx) (i32.const 16777216))
       (then
         (call $set_error (i32.const 12) (i32.const 207) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3CC00000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
@@ -197,7 +197,7 @@
 
   ;; Encode Unicode codepoint $cp as UTF-8 at $dst; returns new $dst (or 0 on overflow)
   (func $ndj_emit_utf8 (param $dst i32) (param $cp i32) (result i32)
-    (if (i32.gt_u (i32.add (local.get $dst) (i32.const 4)) (i32.const 0x02FE0000))
+    (if (i32.gt_u (i32.add (local.get $dst) (i32.const 4)) (i32.const 0x41400000))
       (then (return (i32.const 0)))
     )
     (if (i32.lt_u (local.get $cp) (i32.const 0x80))
@@ -230,7 +230,7 @@
 
   ;; Read JSON string into ($g_ndj_str_ptr, $g_ndj_str_len).
   ;; Fast-path: zero-copy slice into input buffer when no backslash escape is present.
-  ;; Slow-path: unescapes into 0x02FC0000..0x02FDFFFF.
+  ;; Slow-path: unescapes into 0x40C00000..0x413FFFFF.
   ;; Returns 1 on success, 0 on error.
   (func $ndj_read_string (result i32)
     (local $p i32)
@@ -275,15 +275,15 @@
       )
     )
 
-    ;; Slow path: copy prefix before first '\' into 0x02FC0000
+    ;; Slow path: copy prefix before first '\' into 0x40C00000
     (local.set $pref (i32.sub (local.get $p) (local.get $start)))
-    (if (i32.gt_u (local.get $pref) (i32.const 0x0001FFF0))
+    (if (i32.gt_u (local.get $pref) (i32.const 0x007FFFF0))
       (then (return (call $ndj_err (i32.const 215))))
     )
     (if (local.get $pref)
-      (then (memory.copy (i32.const 0x02FC0000) (local.get $start) (local.get $pref)))
+      (then (memory.copy (i32.const 0x40C00000) (local.get $start) (local.get $pref)))
     )
-    (local.set $dst (i32.add (i32.const 0x02FC0000) (local.get $pref)))
+    (local.set $dst (i32.add (i32.const 0x40C00000) (local.get $pref)))
 
     (loop $slow
       (if (i32.ge_u (local.get $p) (local.get $e))
@@ -292,8 +292,8 @@
       (local.set $c (i32.load8_u (local.get $p)))
       (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
         (then
-          (global.set $g_ndj_str_ptr (i32.const 0x02FC0000))
-          (global.set $g_ndj_str_len (i32.sub (local.get $dst) (i32.const 0x02FC0000)))
+          (global.set $g_ndj_str_ptr (i32.const 0x40C00000))
+          (global.set $g_ndj_str_len (i32.sub (local.get $dst) (i32.const 0x40C00000)))
           (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
           (return (i32.const 1))
         )
@@ -346,7 +346,7 @@
             )
           )
           ;; Single-char escapes
-          (if (i32.ge_u (local.get $dst) (i32.const 0x02FE0000))
+          (if (i32.ge_u (local.get $dst) (i32.const 0x41400000))
             (then (return (call $ndj_err (i32.const 220))))
           )
           (if (i32.eq (local.get $c) (i32.const 34))       (then (i32.store8 (local.get $dst) (i32.const 34)))
@@ -363,7 +363,7 @@
         )
       )
       ;; Ordinary byte
-      (if (i32.ge_u (local.get $dst) (i32.const 0x02FE0000))
+      (if (i32.ge_u (local.get $dst) (i32.const 0x41400000))
         (then (return (call $ndj_err (i32.const 222))))
       )
       (i32.store8 (local.get $dst) (local.get $c))
@@ -826,7 +826,7 @@
   ;; Array & Enum Value Parsers
   ;; ---------------------------------------------------------------------------
 
-  ;; Parse array of u32s into 0x02FE0000; returns count (>= 0) or -1 on error.
+  ;; Parse array of u32s into 0x41400000; returns count (>= 0) or -1 on error.
   ;; If $map_kind == 1: map through $ndj_name_get
   ;; If $map_kind == 2: map through $ndj_lvl_get
   ;; If $map_kind == 0: store raw u32
@@ -843,7 +843,7 @@
     )
     (local.set $cnt (i32.const 0))
     (loop $al
-      (if (i32.ge_u (local.get $cnt) (i32.const 8192))
+      (if (i32.ge_u (local.get $cnt) (i32.const 1048576))
         (then (drop (call $ndj_err (i32.const 240))) (return (i32.const -1)))
       )
       (local.set $v (call $ndj_read_u32))
@@ -862,7 +862,7 @@
           )
         )
       )
-      (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $v))
+      (i32.store (i32.add (i32.const 0x41400000) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $v))
       (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))
       (local.set $c (call $ndj_peek))
       (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
@@ -883,13 +883,13 @@
     (i32.const -1)
   )
 
-  ;; Copy $cnt u32s from 0x02FE0000 into Aux List Arena; returns aux_off (0 if cnt==0, -1 on OOM)
+  ;; Copy $cnt u32s from 0x41400000 into Aux List Arena; returns aux_off (0 if cnt==0, -1 on OOM)
   (func $ndj_copy_arr_to_aux (param $cnt i32) (result i32)
     (local $off i32)
     (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
     (local.set $off (call $aux_alloc (local.get $cnt)))
     (if (i32.eqz (local.get $off)) (then (return (i32.const -1))))
-    (memory.copy (local.get $off) (i32.const 0x02FE0000) (i32.shl (local.get $cnt) (i32.const 2)))
+    (memory.copy (local.get $off) (i32.const 0x41400000) (i32.shl (local.get $cnt) (i32.const 2)))
     (local.get $off)
   )
 
@@ -1051,7 +1051,7 @@
       )
     )
 
-    ;; Arbitrary-precision decimal -> base 2^32 little-endian limbs in 0x02FE0000
+    ;; Arbitrary-precision decimal -> base 2^32 little-endian limbs in 0x41400000
     (local.set $nlimbs (i32.const 0))
     (local.set $i (i32.const 0))
     (loop $big_outer
@@ -1069,10 +1069,10 @@
                 (local.set $t
                   (i64.add
                     (i64.mul
-                      (i64.extend_i32_u (i32.load (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $k) (i32.const 2)))))
+                      (i64.extend_i32_u (i32.load (i32.add (i32.const 0x41400000) (i32.shl (local.get $k) (i32.const 2)))))
                       (i64.const 10))
                     (local.get $carry)))
-                (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $k) (i32.const 2))) (i32.wrap_i64 (local.get $t)))
+                (i32.store (i32.add (i32.const 0x41400000) (i32.shl (local.get $k) (i32.const 2))) (i32.wrap_i64 (local.get $t)))
                 (local.set $carry (i64.shr_u (local.get $t) (i64.const 32)))
                 (local.set $k (i32.add (local.get $k) (i32.const 1)))
                 (br $big_inner)
@@ -1081,10 +1081,10 @@
           )
           (if (i64.ne (local.get $carry) (i64.const 0))
             (then
-              (if (i32.ge_u (local.get $nlimbs) (i32.const 8192))
+              (if (i32.ge_u (local.get $nlimbs) (i32.const 1048576))
                 (then (return (call $ndj_err (i32.const 248))))
               )
-              (i32.store (i32.add (i32.const 0x02FE0000) (i32.shl (local.get $nlimbs) (i32.const 2))) (i32.wrap_i64 (local.get $carry)))
+              (i32.store (i32.add (i32.const 0x41400000) (i32.shl (local.get $nlimbs) (i32.const 2))) (i32.wrap_i64 (local.get $carry)))
               (local.set $nlimbs (i32.add (local.get $nlimbs) (i32.const 1)))
             )
           )
@@ -1098,11 +1098,11 @@
       (then (return (call $expr_mk_lit_nat (i32.const 0) (i32.const 0))))
     )
     (if (i32.le_u (local.get $nlimbs) (i32.const 2))
-      (then (return (call $expr_mk_lit_nat_big (i32.const 0x02FE0000) (local.get $nlimbs))))
+      (then (return (call $expr_mk_lit_nat_big (i32.const 0x41400000) (local.get $nlimbs))))
     )
     (local.set $off (call $aux_alloc (local.get $nlimbs)))
     (if (i32.eqz (local.get $off)) (then (return (i32.const 0))))
-    (memory.copy (local.get $off) (i32.const 0x02FE0000) (i32.shl (local.get $nlimbs) (i32.const 2)))
+    (memory.copy (local.get $off) (i32.const 0x41400000) (i32.shl (local.get $nlimbs) (i32.const 2)))
     (call $expr_mk_lit_nat_big (local.get $off) (local.get $nlimbs))
   )
 
@@ -1822,7 +1822,7 @@
   ;; ---------------------------------------------------------------------------
   ;; Inductive & Mutual Inductive Parser
   ;; ---------------------------------------------------------------------------
-  ;; Type record at 0x02FE8000 + idx*64 (max 512):
+  ;; Type record at 0x41800000 + idx*64 (max 32,768):
   ;;   +0:  name_raw
   ;;   +4:  name_id
   ;;   +8:  type_id
@@ -1831,10 +1831,10 @@
   ;;   +20: lp_off
   ;;   +24: lp_len
   ;;   +28: has_ctors_field (0 or 1)
-  ;;   +32: ctors_list_ptr (byte offset in 0x02FF8000..0x02FFFFF0)
+  ;;   +32: ctors_list_ptr (byte offset in 0x41C00000..0x41FFFFF0)
   ;;   +36: ctors_list_len
   ;;
-  ;; Ctor record at 0x02FF0000 + idx*32 (max 1024):
+  ;; Ctor record at 0x41A00000 + idx*32 (max 65,536):
   ;;   +0:  name_raw
   ;;   +4:  name_id
   ;;   +8:  type_id
@@ -1916,11 +1916,11 @@
                                   (local.set $has_ctors (i32.const 1))
                                   (local.set $c_ptr (global.get $g_ndj_ctor_ids_ptr))
                                   (local.set $bytes (i32.shl (local.get $c_len) (i32.const 2)))
-                                  (if (i32.gt_u (i32.add (local.get $c_ptr) (local.get $bytes)) (i32.const 0x02FFFFF0))
+                                  (if (i32.gt_u (i32.add (local.get $c_ptr) (local.get $bytes)) (i32.const 0x41FFFFF0))
                                     (then (return (call $ndj_err (i32.const 272))))
                                   )
                                   (if (local.get $bytes)
-                                    (then (memory.copy (local.get $c_ptr) (i32.const 0x02FE0000) (local.get $bytes)))
+                                    (then (memory.copy (local.get $c_ptr) (i32.const 0x41400000) (local.get $bytes)))
                                   )
                                   (global.set $g_ndj_ctor_ids_ptr (i32.add (local.get $c_ptr) (local.get $bytes)))
                                 )
@@ -2044,7 +2044,7 @@
   )
 
   ;; Build Aux List Arena [ctor_name_id, ctor_type_id] pairs for type record $trec.
-  ;; Writes count to 0x02FE0000 and returns ctors_off (0 if count==0, -1 on error).
+  ;; Writes count to 0x41400000 and returns ctors_off (0 if count==0, -1 on error).
   (func $ndj_build_type_ctors (param $trec i32) (param $num_ctors_all i32) (result i32)
     (local $has_ctors i32)
     (local $c_ptr i32)
@@ -2067,7 +2067,7 @@
       (then
         (local.set $c_ptr (i32.load (i32.add (local.get $trec) (i32.const 32))))
         (local.set $c_len (i32.load (i32.add (local.get $trec) (i32.const 36))))
-        (i32.store (i32.const 0x02FE0000) (local.get $c_len))
+        (i32.store (i32.const 0x41400000) (local.get $c_len))
         (if (i32.eqz (local.get $c_len)) (then (return (i32.const 0))))
         (local.set $off (call $aux_alloc (i32.shl (local.get $c_len) (i32.const 1))))
         (if (i32.eqz (local.get $off)) (then (return (i32.const -1))))
@@ -2081,7 +2081,7 @@
               (block $fnd
                 (loop $sl
                   (br_if $fnd (i32.ge_u (local.get $j) (local.get $num_ctors_all)))
-                  (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+                  (local.set $crec (i32.add (i32.const 0x41A00000) (i32.shl (local.get $j) (i32.const 5))))
                   (if (i32.eq (i32.load (local.get $crec)) (local.get $cn))
                     (then
                       (i32.store (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3)))
@@ -2108,17 +2108,17 @@
       )
     )
 
-    ;; Fallback: group by c.induct == t.name_raw, sorted by c.cidx using scratch 0x02FE0004..
+    ;; Fallback: group by c.induct == t.name_raw, sorted by c.cidx using scratch 0x41400004..
     (local.set $t_name_raw (i32.load (local.get $trec)))
     (local.set $cnt (i32.const 0))
     (local.set $j (i32.const 0))
     (loop $gl
       (if (i32.lt_u (local.get $j) (local.get $num_ctors_all))
         (then
-          (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+          (local.set $crec (i32.add (i32.const 0x41A00000) (i32.shl (local.get $j) (i32.const 5))))
           (if (i32.eq (i32.load (i32.add (local.get $crec) (i32.const 12))) (local.get $t_name_raw))
             (then
-              (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $j))
+              (i32.store (i32.add (i32.const 0x41400004) (i32.shl (local.get $cnt) (i32.const 2))) (local.get $j))
               (local.set $cnt (i32.add (local.get $cnt) (i32.const 1)))
             )
           )
@@ -2127,7 +2127,7 @@
         )
       )
     )
-    (i32.store (i32.const 0x02FE0000) (local.get $cnt))
+    (i32.store (i32.const 0x41400000) (local.get $cnt))
     (if (i32.eqz (local.get $cnt)) (then (return (i32.const 0))))
 
     ;; Insertion sort indices by cidx
@@ -2135,21 +2135,21 @@
     (loop $isort_o
       (if (i32.lt_u (local.get $i) (local.get $cnt))
         (then
-          (local.set $key_idx (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $i) (i32.const 2)))))
-          (local.set $key_cidx (i32.load (i32.add (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $key_idx) (i32.const 5))) (i32.const 16))))
+          (local.set $key_idx (i32.load (i32.add (i32.const 0x41400004) (i32.shl (local.get $i) (i32.const 2)))))
+          (local.set $key_cidx (i32.load (i32.add (i32.add (i32.const 0x41A00000) (i32.shl (local.get $key_idx) (i32.const 5))) (i32.const 16))))
           (local.set $j (local.get $i))
           (block $idone
             (loop $isort_i
               (br_if $idone (i32.eqz (local.get $j)))
-              (local.set $cj (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (i32.sub (local.get $j) (i32.const 1)) (i32.const 2)))))
-              (local.set $ci (i32.load (i32.add (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $cj) (i32.const 5))) (i32.const 16))))
+              (local.set $cj (i32.load (i32.add (i32.const 0x41400004) (i32.shl (i32.sub (local.get $j) (i32.const 1)) (i32.const 2)))))
+              (local.set $ci (i32.load (i32.add (i32.add (i32.const 0x41A00000) (i32.shl (local.get $cj) (i32.const 5))) (i32.const 16))))
               (br_if $idone (i32.le_u (local.get $ci) (local.get $key_cidx)))
-              (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $j) (i32.const 2))) (local.get $cj))
+              (i32.store (i32.add (i32.const 0x41400004) (i32.shl (local.get $j) (i32.const 2))) (local.get $cj))
               (local.set $j (i32.sub (local.get $j) (i32.const 1)))
               (br $isort_i)
             )
           )
-          (i32.store (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $j) (i32.const 2))) (local.get $key_idx))
+          (i32.store (i32.add (i32.const 0x41400004) (i32.shl (local.get $j) (i32.const 2))) (local.get $key_idx))
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br $isort_o)
         )
@@ -2163,8 +2163,8 @@
     (loop $el
       (if (i32.lt_u (local.get $i) (local.get $cnt))
         (then
-          (local.set $j (i32.load (i32.add (i32.const 0x02FE0004) (i32.shl (local.get $i) (i32.const 2)))))
-          (local.set $crec (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $j) (i32.const 5))))
+          (local.set $j (i32.load (i32.add (i32.const 0x41400004) (i32.shl (local.get $i) (i32.const 2)))))
+          (local.set $crec (i32.add (i32.const 0x41A00000) (i32.shl (local.get $j) (i32.const 5))))
           (i32.store (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3)))
                      (i32.load (i32.add (local.get $crec) (i32.const 4))))
           (i32.store (i32.add (i32.add (local.get $off) (i32.shl (local.get $i) (i32.const 3))) (i32.const 4))
@@ -2193,7 +2193,7 @@
     (local $i i32)
 
     (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
-    (global.set $g_ndj_ctor_ids_ptr (i32.const 0x02FF8000))
+    (global.set $g_ndj_ctor_ids_ptr (i32.const 0x41C00000))
     (local.set $num_types (i32.const 0))
     (local.set $num_ctors (i32.const 0))
 
@@ -2208,8 +2208,8 @@
               (if (i32.ne (call $ndj_peek) (i32.const 93))
                 (then
                   (loop $tl
-                    (if (i32.ge_u (local.get $num_types) (i32.const 512)) (then (return (call $ndj_err (i32.const 278)))))
-                    (if (i32.eqz (call $ndj_parse_ind_type_obj (i32.add (i32.const 0x02FE8000) (i32.shl (local.get $num_types) (i32.const 6)))))
+                    (if (i32.ge_u (local.get $num_types) (i32.const 32768)) (then (return (call $ndj_err (i32.const 278)))))
+                    (if (i32.eqz (call $ndj_parse_ind_type_obj (i32.add (i32.const 0x41800000) (i32.shl (local.get $num_types) (i32.const 6)))))
                       (then (return (i32.const 0)))
                     )
                     (local.set $num_types (i32.add (local.get $num_types) (i32.const 1)))
@@ -2230,8 +2230,8 @@
                   (if (i32.ne (call $ndj_peek) (i32.const 93))
                     (then
                       (loop $cl
-                        (if (i32.ge_u (local.get $num_ctors) (i32.const 1024)) (then (return (call $ndj_err (i32.const 280)))))
-                        (if (i32.eqz (call $ndj_parse_ind_ctor_obj (i32.add (i32.const 0x02FF0000) (i32.shl (local.get $num_ctors) (i32.const 5)))))
+                        (if (i32.ge_u (local.get $num_ctors) (i32.const 65536)) (then (return (call $ndj_err (i32.const 280)))))
+                        (if (i32.eqz (call $ndj_parse_ind_ctor_obj (i32.add (i32.const 0x41A00000) (i32.shl (local.get $num_ctors) (i32.const 5)))))
                           (then (return (i32.const 0)))
                         )
                         (local.set $num_ctors (i32.add (local.get $num_ctors) (i32.const 1)))
@@ -2268,10 +2268,10 @@
     ;; Single inductive
     (if (i32.eq (local.get $num_types) (i32.const 1))
       (then
-        (local.set $t0 (i32.const 0x02FE8000))
+        (local.set $t0 (i32.const 0x41800000))
         (local.set $ctors_off (call $ndj_build_type_ctors (local.get $t0) (local.get $num_ctors)))
         (if (i32.eq (local.get $ctors_off) (i32.const -1)) (then (return (i32.const 0))))
-        (local.set $n_ctors (i32.load (i32.const 0x02FE0000)))
+        (local.set $n_ctors (i32.load (i32.const 0x41400000)))
         (if (i32.eqz (call $add_inductive
                        (i32.load (i32.add (local.get $t0) (i32.const 4)))   ;; name
                        (i32.load (i32.add (local.get $t0) (i32.const 20)))  ;; lp_off
@@ -2296,11 +2296,11 @@
     (loop $ml
       (if (i32.lt_u (local.get $i) (local.get $num_types))
         (then
-          (local.set $trec (i32.add (i32.const 0x02FE8000) (i32.shl (local.get $i) (i32.const 6))))
+          (local.set $trec (i32.add (i32.const 0x41800000) (i32.shl (local.get $i) (i32.const 6))))
           (if (i32.load (i32.add (local.get $trec) (i32.const 16))) (then (local.set $is_rec (i32.const 1))))
           (local.set $ctors_off (call $ndj_build_type_ctors (local.get $trec) (local.get $num_ctors)))
           (if (i32.eq (local.get $ctors_off) (i32.const -1)) (then (return (i32.const 0))))
-          (local.set $n_ctors (i32.load (i32.const 0x02FE0000)))
+          (local.set $n_ctors (i32.load (i32.const 0x41400000)))
           (local.set $ind_rec (i32.add (local.get $inds_off) (i32.shl (local.get $i) (i32.const 4))))
           (i32.store (local.get $ind_rec) (i32.load (i32.add (local.get $trec) (i32.const 4))))
           (i32.store (i32.add (local.get $ind_rec) (i32.const 4)) (i32.load (i32.add (local.get $trec) (i32.const 8))))
@@ -2312,7 +2312,7 @@
       )
     )
 
-    (local.set $t0 (i32.const 0x02FE8000))
+    (local.set $t0 (i32.const 0x41800000))
     (if (i32.eqz (call $add_mutual_inductive
                    (i32.load (i32.add (local.get $t0) (i32.const 20))) ;; lp_off
                    (i32.load (i32.add (local.get $t0) (i32.const 24))) ;; lp_len
@@ -2647,10 +2647,57 @@
   )
 
   ;; ---------------------------------------------------------------------------
-  ;; Public Exported Entry Points
+  ;; Public Exported Entry Points (Streaming Line-by-Line + Full-Buffer)
   ;; ---------------------------------------------------------------------------
+  (func $ndj_stream_init (export "ndj_stream_init")
+    (global.set $g_ndj_decls (i32.const 0))
+    (global.set $g_ndj_quot_emitted (i32.const 0))
+    (global.set $g_ndj_line (i32.const 0))
+    ;; Clear IO ID maps (76 MiB: 0x3C000000..0x40BFFFFF) ONLY if previously dirtied
+    (if (global.get $g_io_dirty)
+      (then
+        (memory.fill (i32.const 0x3C000000) (i32.const 0) (i32.const 0x04C00000))
+      )
+    )
+    (global.set $g_io_dirty (i32.const 1))
+  )
+
+  (func $ndj_process_line (export "ndj_process_line") (param $line_ptr i32) (param $line_len i32) (result i32)
+    (local $mem_bytes i32)
+    (local.set $mem_bytes (i32.shl (memory.size) (i32.const 16)))
+
+    ;; Validate line bounds against linear memory
+    (if (i32.or (i32.gt_u (local.get $line_ptr) (local.get $mem_bytes))
+                (i32.gt_u (local.get $line_len) (i32.sub (local.get $mem_bytes) (local.get $line_ptr))))
+      (then
+        (call $set_error (i32.const 12) (i32.const 200) (local.get $line_len))
+        (return (i32.const 0))
+      )
+    )
+
+    (global.set $g_ndj_pos (local.get $line_ptr))
+    (global.set $g_ndj_end (i32.add (local.get $line_ptr) (local.get $line_len)))
+
+    (block $done
+      (loop $objs
+        (call $ndj_skip_ws)
+        (br_if $done (i32.ge_u (global.get $g_ndj_pos) (global.get $g_ndj_end)))
+        (global.set $g_ndj_line (i32.add (global.get $g_ndj_line) (i32.const 1)))
+        (if (i32.eqz (call $ndj_parse_line))
+          (then (return (i32.const 0)))
+        )
+        (br $objs)
+      )
+    )
+
+    (i32.const 1)
+  )
+
   (func $check_ndjson (export "check_ndjson") (param $buf_ptr i32) (param $byte_len i32) (result i32)
     (local $mem_bytes i32)
+    (local $cur i32)
+    (local $end i32)
+    (local $line_start i32)
     (local.set $mem_bytes (i32.shl (memory.size) (i32.const 16)))
 
     ;; Validate buffer bounds against linear memory
@@ -2662,23 +2709,40 @@
       )
     )
 
-    ;; Reset state & clear Name/Level/Expr maps (1.75 MiB: 0x02E00000..0x02FBFFFF)
-    (global.set $g_ndj_decls (i32.const 0))
-    (global.set $g_ndj_quot_emitted (i32.const 0))
-    (global.set $g_ndj_line (i32.const 0))
-    (global.set $g_ndj_pos (local.get $buf_ptr))
-    (global.set $g_ndj_end (i32.add (local.get $buf_ptr) (local.get $byte_len)))
-    (memory.fill (i32.const 0x02E00000) (i32.const 0) (i32.const 0x001C0000))
+    (call $ndj_stream_init)
+
+    (local.set $cur (local.get $buf_ptr))
+    (local.set $end (i32.add (local.get $buf_ptr) (local.get $byte_len)))
+    (local.set $line_start (local.get $cur))
 
     (block $done
-      (loop $lines
-        (call $ndj_skip_ws)
-        (br_if $done (i32.ge_u (global.get $g_ndj_pos) (global.get $g_ndj_end)))
-        (global.set $g_ndj_line (i32.add (global.get $g_ndj_line) (i32.const 1)))
-        (if (i32.eqz (call $ndj_parse_line))
+      (loop $scan
+        (br_if $done (i32.ge_u (local.get $cur) (local.get $end)))
+        (if (i32.eq (i32.load8_u (local.get $cur)) (i32.const 10)) ;; '\n'
+          (then
+            (if (i32.eqz (call $ndj_process_line
+                           (local.get $line_start)
+                           (i32.sub (local.get $cur) (local.get $line_start))))
+              (then (return (i32.const 0)))
+            )
+            (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+            (local.set $line_start (local.get $cur))
+            (br $scan)
+          )
+        )
+        (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+        (br $scan)
+      )
+    )
+
+    ;; Final line without trailing newline
+    (if (i32.lt_u (local.get $line_start) (local.get $end))
+      (then
+        (if (i32.eqz (call $ndj_process_line
+                       (local.get $line_start)
+                       (i32.sub (local.get $end) (local.get $line_start))))
           (then (return (i32.const 0)))
         )
-        (br $lines)
       )
     )
 

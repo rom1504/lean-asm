@@ -2,69 +2,73 @@
   ;; 04_io.wat — Compact Binary Export Decoder & Public Wasm ABI Exports
   ;; ===========================================================================
   ;;
-  ;; IO Scratch region: 0x02E00000 .. 0x02FFFFFB (canary at 0x02FFFFFC)
-  ;;   0x02E00000 .. 0x02E3FFFF : Name map  (65,536 u32s; [0] = 0 = Name.anonymous)
-  ;;   0x02E40000 .. 0x02E7FFFF : Level map (65,536 u32s; [0] = 0 = Level.zero)
-  ;;   0x02E80000 .. 0x02EFFFFF : Expr map  (131,072 u32s; 0 = unset)
-  ;;   0x02F00000 .. 0x02FFFFF0 : Temp scratch
+  ;; IO Scratch region: 0x3C000000 .. 0x41FFFFF0 (96 MiB; canary at 0x41FFFFFC)
+  ;;   0x3C000000 .. 0x3C7FFFFF : Name map  (2,097,152 u32s = 8 MiB; [0] = 0 = Name.anonymous)
+  ;;   0x3C800000 .. 0x3CBFFFFF : Level map (1,048,576 u32s = 4 MiB; [0] = 0 = Level.zero)
+  ;;   0x3CC00000 .. 0x40BFFFFF : Expr map  (16,777,216 u32s = 64 MiB; 0 = unset)
+  ;;   0x40C00000 .. 0x41FFFFF0 : Temp scratch (20 MiB)
   ;;
-  ;; Input Buffer: 0x03000000 .. 0x03FFFFFF (16 MiB)
+  ;; Input / Stream Buffer: 0x42000000 .. 0x43FFFFF0 (32 MiB)
   ;; ===========================================================================
+
+  ;; Tracks whether IO ID maps (0x3C000000..0x40BFFFFF, 76 MiB) have been dirtied.
+  ;; On fresh Wasm memory, pages are already zeroed by demand-paging (skip memory.fill!).
+  (global $g_io_dirty (mut i32) (i32.const 0))
 
   ;; ---------------------------------------------------------------------------
   ;; IO ID-map helpers
   ;; ---------------------------------------------------------------------------
   (func $io_name_get (param $idx i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
       (then
         (call $set_error (i32.const 12) (i32.const 1) (local.get $idx))
         (return (i32.const -1))
       )
     )
-    (i32.load (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))))
+    (i32.load (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))))
   )
 
   (func $io_name_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
       (then
         (call $set_error (i32.const 12) (i32.const 2) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E00000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
   (func $io_lvl_get (param $idx i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 1048576))
       (then
         (call $set_error (i32.const 12) (i32.const 3) (local.get $idx))
         (return (i32.const -1))
       )
     )
-    (i32.load (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))))
+    (i32.load (i32.add (i32.const 0x3C800000) (i32.shl (local.get $idx) (i32.const 2))))
   )
 
   (func $io_lvl_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 65536))
+    (if (i32.ge_u (local.get $idx) (i32.const 1048576))
       (then
         (call $set_error (i32.const 12) (i32.const 4) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E40000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3C800000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
   (func $io_expr_get (param $idx i32) (result i32)
     (local $e i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 131072))
+    (if (i32.ge_u (local.get $idx) (i32.const 16777216))
       (then
         (call $set_error (i32.const 12) (i32.const 5) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (local.set $e (i32.load (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2)))))
+    (local.set $e (i32.load (i32.add (i32.const 0x3CC00000) (i32.shl (local.get $idx) (i32.const 2)))))
     (if (i32.eqz (local.get $e))
       (then
         (call $set_error (i32.const 12) (i32.const 6) (local.get $idx))
@@ -75,13 +79,13 @@
   )
 
   (func $io_expr_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 131072))
+    (if (i32.ge_u (local.get $idx) (i32.const 16777216))
       (then
         (call $set_error (i32.const 12) (i32.const 7) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x02E80000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store (i32.add (i32.const 0x3CC00000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
     (i32.const 1)
   )
 
@@ -158,20 +162,25 @@
     (local $inds_off i32)
     (local $ind_rec i32)
 
-    ;; Validate input buffer length (at least 12B header, at most 16 MiB)
+    ;; Validate input buffer length (at least 12B header, at most 32 MiB)
     (if (i32.or (i32.lt_u (local.get $byte_len) (i32.const 12))
-                (i32.gt_u (local.get $byte_len) (i32.const 0x01000000)))
+                (i32.gt_u (local.get $byte_len) (i32.const 0x02000000)))
       (then
         (call $set_error (i32.const 12) (i32.const 100) (local.get $byte_len))
         (return (i32.const 0))
       )
     )
 
-    ;; Clear IO ID maps (1 MiB: 0x02E00000..0x02EFFFFF; name[0]=0, level[0]=0, expr[*]=0)
-    (memory.fill (i32.const 0x02E00000) (i32.const 0) (i32.const 0x00100000))
+    ;; Clear IO ID maps (76 MiB: 0x3C000000..0x40BFFFFF) ONLY if previously dirtied
+    (if (global.get $g_io_dirty)
+      (then
+        (memory.fill (i32.const 0x3C000000) (i32.const 0) (i32.const 0x04C00000))
+      )
+    )
+    (global.set $g_io_dirty (i32.const 1))
 
-    (local.set $pos (i32.const 0x03000000))
-    (local.set $end (i32.add (i32.const 0x03000000) (local.get $byte_len)))
+    (local.set $pos (i32.const 0x42000000))
+    (local.set $end (i32.add (i32.const 0x42000000) (local.get $byte_len)))
 
     ;; Check header: magic == 0x4C45414E ("LEAN"), version == 1
     (if (i32.ne (i32.load (local.get $pos)) (i32.const 0x4C45414E))

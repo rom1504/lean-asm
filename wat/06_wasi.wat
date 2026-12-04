@@ -1,17 +1,23 @@
   ;; ===========================================================================
-  ;; 06_wasi.wat — Standalone WASI Preview 1 CLI Entry Point (`_start`)
+  ;; 06_wasi.wat — Standalone WASI Preview 1 Streaming CLI Entry Point (`_start`)
   ;; ===========================================================================
   ;; Scratch memory layout (inside reserved 0x0000..0x0000FFFC, after 0x0000..0x003F):
   ;;   0x00000100 : iov.buf_ptr (u32)
   ;;   0x00000104 : iov.buf_len (u32)
   ;;   0x00000108 : nread / nwritten (u32)
   ;;   0x00000110 : decimal digit reversal scratch (16 bytes)
-  ;;   0x00000120 : stdout/stderr formatted message buffer ("OK <decls>\n" / "ERR <code>\n")
+  ;;   0x00000120 : stdout/stderr formatted message buffer ("OK <decls> (<ms> ms)\n" / "ERR <code>\n")
+  ;;   0x00000180 : start timestamp (u64 nanoseconds, CLOCK_MONOTONIC)
+  ;;   0x00000188 : end timestamp (u64 nanoseconds, CLOCK_MONOTONIC)
+  ;;
+  ;; Streaming Line Buffer:
+  ;;   0x42000000 .. 0x43FFFFF0 (32 MiB capacity = 0x01FFFFF0 bytes, 256 KiB read chunks)
   ;;
   ;; Expects WASI Preview 1 imports prepended at top of module:
-  ;;   $wasi_fd_read  (param i32 i32 i32 i32) (result i32)
-  ;;   $wasi_fd_write (param i32 i32 i32 i32) (result i32)
-  ;;   $wasi_proc_exit (param i32)
+  ;;   $wasi_fd_read        (param i32 i32 i32 i32) (result i32)
+  ;;   $wasi_fd_write       (param i32 i32 i32 i32) (result i32)
+  ;;   $wasi_clock_time_get (param i32 i64 i32) (result i32)
+  ;;   $wasi_proc_exit      (param i32)
 
   ;; ---------------------------------------------------------------------------
   ;; Format unsigned 32-bit integer in decimal at $dst; returns bytes written
@@ -107,48 +113,55 @@
   )
 
   ;; ---------------------------------------------------------------------------
-  ;; WASI Preview 1 CLI Entry Point: _start
+  ;; WASI Preview 1 CLI Entry Point: _start (Streaming Line-by-Line NDJSON)
   ;; ---------------------------------------------------------------------------
   (func $wasi_start (export "_start")
-    (local $total i32)
-    (local $needed_end i32)
-    (local $mem_bytes i32)
+    (local $valid_len i32)
+    (local $avail i32)
+    (local $chunk i32)
     (local $errno i32)
     (local $nread i32)
+    (local $line_start i32)
+    (local $cur i32)
+    (local $end i32)
+    (local $tail_len i32)
     (local $ok i32)
     (local $canaries i32)
-    (local $n i32)
+    (local $start_ns i64)
+    (local $end_ns i64)
+    (local $elapsed_ms i32)
+    (local $p i32)
 
-    ;; 1. Initialize kernel arenas, tables, and canaries
+    ;; 1. Record start timestamp (CLOCK_MONOTONIC = 1, precision = 0)
+    (drop (call $wasi_clock_time_get (i32.const 1) (i64.const 0) (i32.const 0x00000180)))
+
+    ;; 2. Initialize kernel arenas, tables, canaries, and NDJSON streaming state
     (call $kernel_init)
+    (call $ndj_stream_init)
 
-    ;; 2. Stream stdin (fd=0) into Input Buffer at 0x03000000 in 64 KiB chunks
-    (local.set $total (i32.const 0))
+    ;; 3. Stream stdin (fd=0) in 256 KiB chunks into 0x42000000..0x43FFFFF0 (32 MiB cap)
+    (local.set $valid_len (i32.const 0))
     (block $read_done
       (loop $read_loop
-        ;; Ensure [0x03000000 + total, 0x03000000 + total + 65536) is within linear memory
-        (local.set $needed_end
-          (i32.add (i32.add (i32.const 0x03000000) (local.get $total)) (i32.const 65536))
-        )
-        (block $mem_ok
-          (loop $grow_loop
-            (local.set $mem_bytes (i32.shl (memory.size) (i32.const 16)))
-            (br_if $mem_ok (i32.le_u (local.get $needed_end) (local.get $mem_bytes)))
-            ;; Grow in 64-page (4 MiB) increments
-            (if (i32.eq (memory.grow (i32.const 64)) (i32.const -1))
-              (then
-                (call $set_error (i32.const 1) (local.get $total) (i32.const 64))
-                (call $wasi_fail (i32.const 1))
-                (return)
-              )
-            )
-            (br $grow_loop)
+        ;; Available space in 32 MiB line buffer (0x01FFFFF0 bytes)
+        (local.set $avail (i32.sub (i32.const 0x01FFFFF0) (local.get $valid_len)))
+        (if (i32.eqz (local.get $avail))
+          (then
+            ;; Single NDJSON line exceeded 32 MiB buffer capacity
+            (call $set_error (i32.const 1) (local.get $valid_len) (i32.const 0x01FFFFF0))
+            (call $wasi_fail (i32.const 1))
+            (return)
           )
         )
+        ;; Read up to min(avail, 262144) bytes
+        (local.set $chunk (i32.const 262144))
+        (if (i32.lt_u (local.get $avail) (local.get $chunk))
+          (then (local.set $chunk (local.get $avail)))
+        )
 
-        ;; Set up iov at 0x00000100: { buf_ptr = 0x03000000 + total, buf_len = 65536 }
-        (i32.store (i32.const 0x00000100) (i32.add (i32.const 0x03000000) (local.get $total)))
-        (i32.store (i32.const 0x00000104) (i32.const 65536))
+        ;; Set up iov at 0x00000100: { buf_ptr = 0x42000000 + valid_len, buf_len = chunk }
+        (i32.store (i32.const 0x00000100) (i32.add (i32.const 0x42000000) (local.get $valid_len)))
+        (i32.store (i32.const 0x00000104) (local.get $chunk))
         (i32.store (i32.const 0x00000108) (i32.const 0))
 
         (local.set $errno
@@ -161,7 +174,7 @@
         )
         (if (i32.ne (local.get $errno) (i32.const 0))
           (then
-            (call $set_error (i32.const 98) (local.get $errno) (local.get $total))
+            (call $set_error (i32.const 98) (local.get $errno) (local.get $valid_len))
             (call $wasi_fail (i32.const 98))
             (return)
           )
@@ -169,33 +182,111 @@
 
         (local.set $nread (i32.load (i32.const 0x00000108)))
         (br_if $read_done (i32.eqz (local.get $nread)))
-        (local.set $total (i32.add (local.get $total) (local.get $nread)))
+
+        ;; Scan newly read bytes [0x42000000 + valid_len .. 0x42000000 + valid_len + nread) for '\n'
+        (local.set $line_start (i32.const 0x42000000))
+        (local.set $cur (i32.add (i32.const 0x42000000) (local.get $valid_len)))
+        (local.set $end (i32.add (local.get $cur) (local.get $nread)))
+
+        (block $scan_done
+          (loop $scan_loop
+            (br_if $scan_done (i32.ge_u (local.get $cur) (local.get $end)))
+            (if (i32.eq (i32.load8_u (local.get $cur)) (i32.const 10)) ;; '\n'
+              (then
+                (local.set $ok
+                  (call $ndj_process_line
+                    (local.get $line_start)
+                    (i32.sub (local.get $cur) (local.get $line_start))
+                  )
+                )
+                (if (i32.eqz (local.get $ok))
+                  (then
+                    (if (i32.eqz (call $check_canaries))
+                      (then (call $wasi_fail (i32.const 99)))
+                      (else (call $wasi_fail (call $get_error)))
+                    )
+                    (return)
+                  )
+                )
+                (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+                (local.set $line_start (local.get $cur))
+                (br $scan_loop)
+              )
+            )
+            (local.set $cur (i32.add (local.get $cur) (i32.const 1)))
+            (br $scan_loop)
+          )
+        )
+
+        ;; Shift any remaining partial line to 0x42000000
+        (local.set $tail_len (i32.sub (local.get $end) (local.get $line_start)))
+        (if (i32.and (i32.gt_u (local.get $tail_len) (i32.const 0))
+                     (i32.ne (local.get $line_start) (i32.const 0x42000000)))
+          (then
+            (memory.copy (i32.const 0x42000000) (local.get $line_start) (local.get $tail_len))
+          )
+        )
+        (local.set $valid_len (local.get $tail_len))
         (br $read_loop)
       )
     )
 
-    ;; 3. Type-check streamed NDJSON payload
-    (local.set $ok (call $check_ndjson (i32.const 0x03000000) (local.get $total)))
-    (local.set $canaries (call $check_canaries))
-
-    ;; 4. Report result and exit
-    (if (i32.and (i32.eq (local.get $ok) (i32.const 1)) (i32.eq (local.get $canaries) (i32.const 1)))
+    ;; 4. On EOF, process final partial line if non-empty
+    (if (i32.gt_u (local.get $valid_len) (i32.const 0))
       (then
-        ;; Format "OK <decls>\n" at 0x00000120 and write to stdout (fd=1)
-        (i32.store8 (i32.const 0x00000120) (i32.const 79)) ;; 'O'
-        (i32.store8 (i32.const 0x00000121) (i32.const 75)) ;; 'K'
-        (i32.store8 (i32.const 0x00000122) (i32.const 32)) ;; ' '
-        (local.set $n (call $wasi_fmt_u32 (call $get_ndjson_decls_checked) (i32.const 0x00000123)))
-        (i32.store8 (i32.add (i32.const 0x00000123) (local.get $n)) (i32.const 10)) ;; '\n'
-        (call $wasi_write_all (i32.const 1) (i32.const 0x00000120) (i32.add (i32.const 4) (local.get $n)))
+        (local.set $ok (call $ndj_process_line (i32.const 0x42000000) (local.get $valid_len)))
+        (if (i32.eqz (local.get $ok))
+          (then
+            (if (i32.eqz (call $check_canaries))
+              (then (call $wasi_fail (i32.const 99)))
+              (else (call $wasi_fail (call $get_error)))
+            )
+            (return)
+          )
+        )
+      )
+    )
+
+    ;; 5. Record end timestamp and compute elapsed_ms = (end_ns - start_ns) / 1_000_000
+    (drop (call $wasi_clock_time_get (i32.const 1) (i64.const 0) (i32.const 0x00000188)))
+    (local.set $start_ns (i64.load (i32.const 0x00000180)))
+    (local.set $end_ns (i64.load (i32.const 0x00000188)))
+    (if (i64.ge_u (local.get $end_ns) (local.get $start_ns))
+      (then
+        (local.set $elapsed_ms
+          (i32.wrap_i64 (i64.div_u (i64.sub (local.get $end_ns) (local.get $start_ns)) (i64.const 1000000)))
+        )
+      )
+      (else
+        (local.set $elapsed_ms (i32.const 0))
+      )
+    )
+
+    ;; 6. Verify canaries and report result
+    (local.set $canaries (call $check_canaries))
+    (if (i32.eq (local.get $canaries) (i32.const 1))
+      (then
+        ;; Format "OK <decls> (<ms> ms)\n" at 0x00000120 and write to stdout (fd=1)
+        (i32.store8 (i32.const 0x00000120) (i32.const 79))  ;; 'O'
+        (i32.store8 (i32.const 0x00000121) (i32.const 75))  ;; 'K'
+        (i32.store8 (i32.const 0x00000122) (i32.const 32))  ;; ' '
+        (local.set $p (i32.const 0x00000123))
+        (local.set $p (i32.add (local.get $p) (call $wasi_fmt_u32 (call $get_ndjson_decls_checked) (local.get $p))))
+        (i32.store8 (local.get $p) (i32.const 32))          ;; ' '
+        (i32.store8 (i32.add (local.get $p) (i32.const 1)) (i32.const 40)) ;; '('
+        (local.set $p (i32.add (local.get $p) (i32.const 2)))
+        (local.set $p (i32.add (local.get $p) (call $wasi_fmt_u32 (local.get $elapsed_ms) (local.get $p))))
+        (i32.store8 (local.get $p) (i32.const 32))          ;; ' '
+        (i32.store8 (i32.add (local.get $p) (i32.const 1)) (i32.const 109)) ;; 'm'
+        (i32.store8 (i32.add (local.get $p) (i32.const 2)) (i32.const 115)) ;; 's'
+        (i32.store8 (i32.add (local.get $p) (i32.const 3)) (i32.const 41))  ;; ')'
+        (i32.store8 (i32.add (local.get $p) (i32.const 4)) (i32.const 10))  ;; '\n'
+        (local.set $p (i32.add (local.get $p) (i32.const 5)))
+        (call $wasi_write_all (i32.const 1) (i32.const 0x00000120) (i32.sub (local.get $p) (i32.const 0x00000120)))
         (call $wasi_proc_exit (i32.const 0))
       )
       (else
-        ;; Format "ERR <code>\n" (99 if canary failed, else $get_error()) to stderr (fd=2)
-        (if (i32.eqz (local.get $canaries))
-          (then (call $wasi_fail (i32.const 99)))
-          (else (call $wasi_fail (call $get_error)))
-        )
+        (call $wasi_fail (i32.const 99))
       )
     )
   )

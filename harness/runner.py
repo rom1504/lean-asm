@@ -16,8 +16,10 @@ try:
 except ImportError:
   import build as _build
 
-INPUT_BUFFER_BASE = 0x03000000
-INPUT_BUFFER_MAX = 0x01000000  # 16 MiB
+INPUT_BUFFER_BASE = 0x4200_0000
+INPUT_BUFFER_MAX = 32 * 1024 * 1024  # 32 MiB
+INPUT_BUF_BASE = INPUT_BUFFER_BASE
+INPUT_BUF_MAX = INPUT_BUFFER_MAX
 DEFAULT_FUEL = 10_000_000_000
 
 ERR_NAMES = {
@@ -183,14 +185,21 @@ class KernelRunner:
       self.module = wasmtime.Module(self.engine, raw_wasm)
     self.load_ms = (time.perf_counter() - t0) * 1000.0
 
+    self.peak_pages = 0
+    self._is_fresh = False
+    self._instantiate()
+    self.init()
+
+  def _instantiate(self) -> None:
+    """Create a fresh Store + Instance with zeroed demand-paged 1 GiB linear memory."""
     self.store = wasmtime.Store(self.engine)
-    if consume_fuel:
-      self.store.set_fuel(default_fuel)
+    if self.consume_fuel:
+      self.store.set_fuel(self.default_fuel)
     self.instance = wasmtime.Instance(self.store, self.module, [])
     self.exports = self.instance.exports(self.store)
     self.memory: wasmtime.Memory = self.exports["memory"]
-    self.peak_pages = self.memory.size(self.store)
-    self.init()
+    self._update_peak_pages()
+    self._is_fresh = True
 
   def _refuel(self, fuel: Optional[int] = None) -> int:
     f = self.default_fuel if fuel is None else fuel
@@ -210,8 +219,11 @@ class KernelRunner:
     return pages
 
   def init(self) -> None:
+    if not self._is_fresh:
+      self._instantiate()
     self._refuel()
     self.exports["kernel_init"](self.store)
+    self._is_fresh = False
     self._update_peak_pages()
 
   def call(self, fn_name: str, *args: int, fuel: Optional[int] = None) -> Tuple[Any, int, float]:
