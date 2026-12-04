@@ -69,7 +69,7 @@ EXTRA_EXPORTS = """
   (export "nat_shift_right" (func $nat_shift_right))
 """
 
-SCRATCH_BASE = 0x03000000
+SCRATCH_BASE = 0x40C00000
 
 
 class Track1Env:
@@ -117,7 +117,7 @@ class Track1Env:
     return off
 
   def expr_field(self, eid, field_off):
-    return self.read_u32(0x00A00000 + (eid << 5) + field_off)
+    return self.read_u32(0x06800000 + (eid << 5) + field_off)
 
   def expr_lbr(self, eid):
     return self.expr_field(eid, 24)
@@ -151,7 +151,7 @@ class Track1Env:
       return a | (b << 32)
     assert c >= 3, f"Bignum must have c >= 3, got {c}"
     assert b == 0, f"Bignum must have b == 0, got {b}"
-    assert 0x01E00000 <= a < 0x02000000, f"Bignum limbs_off out of Aux: {hex(a)}"
+    assert 0x2E800000 <= a < 0x32800000, f"Bignum limbs_off out of Aux: {hex(a)}"
     val = 0
     top = 0
     for i in range(c):
