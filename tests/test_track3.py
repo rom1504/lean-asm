@@ -402,9 +402,78 @@ STUBS_AND_EXPORTS = r"""
     (call $st_inst1_aux (local.get $e) (local.get $subst) (i32.const 0))
   )
 
+  (func $st_inst_rev_aux (param $e i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (result i32)
+    (local $tag i32)
+    (local $idx i32)
+    (local $k i32)
+    (local $subst i32)
+    (if (i32.or (i32.eqz (local.get $n)) (i32.le_u (call $chk_expr_loose_bvar (local.get $e)) (local.get $depth)))
+      (then (return (local.get $e)))
+    )
+    (local.set $tag (call $chk_expr_tag (local.get $e)))
+    (if (i32.eq (local.get $tag) (i32.const 0))
+      (then
+        (local.set $idx (call $chk_expr_a (local.get $e)))
+        (if (i32.lt_u (local.get $idx) (local.get $depth)) (then (return (local.get $e))))
+        (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
+        (if (i32.lt_u (local.get $k) (local.get $n))
+          (then
+            (local.set $subst
+              (i32.load
+                (i32.add (local.get $args_ptr)
+                  (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
+            (return (call $expr_lift_bvars (local.get $subst) (i32.const 0) (local.get $depth)))
+          )
+        )
+        (return (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n))))
+      )
+    )
+    (if (i32.eq (local.get $tag) (i32.const 4))
+      (then (return (call $expr_mk_app
+        (call $st_inst_rev_aux (call $chk_expr_a (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth))
+        (call $st_inst_rev_aux (call $chk_expr_b (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth)))))
+    )
+    (if (i32.eq (local.get $tag) (i32.const 5))
+      (then (return (call $expr_mk_lam (call $chk_expr_a (local.get $e))
+        (call $st_inst_rev_aux (call $chk_expr_b (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth))
+        (call $st_inst_rev_aux (call $chk_expr_c (local.get $e)) (local.get $args_ptr) (local.get $n) (i32.add (local.get $depth) (i32.const 1)))
+        (call $chk_expr_d (local.get $e)))))
+    )
+    (if (i32.eq (local.get $tag) (i32.const 6))
+      (then (return (call $expr_mk_forall (call $chk_expr_a (local.get $e))
+        (call $st_inst_rev_aux (call $chk_expr_b (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth))
+        (call $st_inst_rev_aux (call $chk_expr_c (local.get $e)) (local.get $args_ptr) (local.get $n) (i32.add (local.get $depth) (i32.const 1)))
+        (call $chk_expr_d (local.get $e)))))
+    )
+    (if (i32.eq (local.get $tag) (i32.const 7))
+      (then (return (call $expr_mk_let (call $chk_expr_a (local.get $e))
+        (call $st_inst_rev_aux (call $chk_expr_b (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth))
+        (call $st_inst_rev_aux (call $chk_expr_c (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth))
+        (call $st_inst_rev_aux (call $chk_expr_d (local.get $e)) (local.get $args_ptr) (local.get $n) (i32.add (local.get $depth) (i32.const 1))))))
+    )
+    (if (i32.eq (local.get $tag) (i32.const 10))
+      (then (return (call $expr_mk_proj (call $chk_expr_a (local.get $e)) (call $chk_expr_b (local.get $e))
+        (call $st_inst_rev_aux (call $chk_expr_c (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth)))))
+    )
+    (if (i32.eq (local.get $tag) (i32.const 11))
+      (then (return (call $expr_mk_mdata (call $st_inst_rev_aux (call $chk_expr_a (local.get $e)) (local.get $args_ptr) (local.get $n) (local.get $depth)))))
+    )
+    (local.get $e)
+  )
+
+  (func $expr_instantiate_rev (param $e i32) (param $args_ptr i32) (param $n i32) (result i32)
+    (call $st_inst_rev_aux (local.get $e) (local.get $args_ptr) (local.get $n) (i32.const 0))
+  )
+
   (func $st_abs1_aux (param $e i32) (param $fv i32) (param $depth i32) (result i32)
     (local $tag i32)
     (local $idx i32)
+    ;; O(1) fast path: no FVars and no loose BVars >= depth
+    (if (i32.and
+          (i32.eqz (i32.and (call $chk_expr_flags (local.get $e)) (i32.const 1)))
+          (i32.le_u (call $chk_expr_loose_bvar (local.get $e)) (local.get $depth)))
+      (then (return (local.get $e)))
+    )
     (local.set $tag (call $chk_expr_tag (local.get $e)))
     (if (i32.eq (local.get $tag) (i32.const 0))
       (then
@@ -702,6 +771,7 @@ STUBS_AND_EXPORTS = r"""
   (export "add_opaque" (func $add_opaque))
   (export "add_quot" (func $add_quot))
   (export "add_inductive" (func $add_inductive))
+  (export "add_mutual_inductive" (func $add_mutual_inductive))
 """
 
 
@@ -1118,7 +1188,7 @@ def test_inductives_and_proj():
     assert k.call("ensure_sort", k.call("infer_type", qty)) >= 0, f"{qname} type failed type-check (err={k.call('get_error')})"
 
   # 9. Prop inductive with Prop fields: And : Prop -> Prop -> Prop, And.intro : (a b : Prop) -> a -> b -> And a b
-  # Projecting Prop fields out of a Prop inductive MUST SUCCEED, and And.rec eliminates to Prop (small elim)!
+  # Projecting Prop fields out of a Prop inductive MUST SUCCEED, and And.rec allows large elim (subsingleton)!
   n_and = k.mk_name("And")
   n_and_intro = k.mk_name("And.intro")
   c_and = k.call("expr_mk_const", n_and, 0, 0)
@@ -1137,7 +1207,7 @@ def test_inductives_and_proj():
   assert k.call("add_inductive", n_and, 0, 0, 2, ty_and, ctors_and, 1, 0) == 1
   d_and_rec = k.call("env_find", k.mk_name("And.rec"))
   assert d_and_rec > 0
-  assert k.decl_field(d_and_rec, 12) == 0  # small elim (no extra universe param)
+  assert k.decl_field(d_and_rec, 12) == 1  # subsingleton large elim (fresh motive universe param)
   assert k.decl_field(d_and_rec, 48) == 0  # k_rule = 0 (2 fields)
   assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_and_rec, 16))) >= 0
 
@@ -1157,9 +1227,362 @@ def test_inductives_and_proj():
   print("PASS: test_inductives_and_proj")
 
 
+def test_mutual_inductives():
+  k = KernelHarness()
+  prop = k.call("expr_mk_sort", 0)
+  lvl1 = k.call("level_mk_succ", 0)
+  type0 = k.call("expr_mk_sort", lvl1)
+
+  # Register Nat first
+  n_nat = k.mk_name("Nat")
+  n_zero = k.mk_name("Nat.zero")
+  n_succ = k.mk_name("Nat.succ")
+  c_nat = k.call("expr_mk_const", n_nat, 0, 0)
+  c_zero = k.call("expr_mk_const", n_zero, 0, 0)
+  c_succ = k.call("expr_mk_const", n_succ, 0, 0)
+  ty_succ = k.call("expr_mk_forall", 0, c_nat, c_nat, 0)
+  ctors_nat = k.mk_aux_u32s([n_zero, c_nat, n_succ, ty_succ])
+  assert k.call("add_inductive", n_nat, 0, 0, 0, type0, ctors_nat, 2, 1) == 1
+
+  # 1. Mutual inductive Even / Odd : Nat -> Prop
+  # Even.zero : Even Nat.zero
+  # Even.succ : (n : Nat) -> Odd n -> Even (Nat.succ n)
+  # Odd.succ  : (n : Nat) -> Even n -> Odd (Nat.succ n)
+  n_even = k.mk_name("Even")
+  n_odd = k.mk_name("Odd")
+  n_even_zero = k.mk_name("Even.zero")
+  n_even_succ = k.mk_name("Even.succ")
+  n_odd_succ = k.mk_name("Odd.succ")
+  c_even = k.call("expr_mk_const", n_even, 0, 0)
+  c_odd = k.call("expr_mk_const", n_odd, 0, 0)
+
+  ty_even = k.call("expr_mk_forall", 0, c_nat, prop, 0)
+  ty_odd = k.call("expr_mk_forall", 0, c_nat, prop, 0)
+
+  ty_even_zero = k.call("expr_mk_app", c_even, c_zero)
+  # (n : Nat) -> Odd n -> Even (Nat.succ n)
+  ty_even_succ = k.call(
+      "expr_mk_forall", 0, c_nat,
+      k.call(
+          "expr_mk_forall", 0,
+          k.call("expr_mk_app", c_odd, k.call("expr_mk_bvar", 0)),
+          k.call("expr_mk_app", c_even, k.call("expr_mk_app", c_succ, k.call("expr_mk_bvar", 1))),
+          0,
+      ),
+      0,
+  )
+  # (n : Nat) -> Even n -> Odd (Nat.succ n)
+  ty_odd_succ = k.call(
+      "expr_mk_forall", 0, c_nat,
+      k.call(
+          "expr_mk_forall", 0,
+          k.call("expr_mk_app", c_even, k.call("expr_mk_bvar", 0)),
+          k.call("expr_mk_app", c_odd, k.call("expr_mk_app", c_succ, k.call("expr_mk_bvar", 1))),
+          0,
+      ),
+      0,
+  )
+
+  ctors_even = k.mk_aux_u32s([n_even_zero, ty_even_zero, n_even_succ, ty_even_succ])
+  ctors_odd = k.mk_aux_u32s([n_odd_succ, ty_odd_succ])
+  inds_eo = k.mk_aux_u32s([
+      n_even, ty_even, ctors_even, 2,
+      n_odd, ty_odd, ctors_odd, 1,
+  ])
+  assert k.call("add_mutual_inductive", 0, 0, 0, inds_eo, 2, 1) == 1, f"Even/Odd failed err={k.call('get_error')}"
+
+  for nm in ["Even", "Odd", "Even.zero", "Even.succ", "Odd.succ", "Even.rec", "Odd.rec"]:
+    assert k.call("env_find", k.mk_name(nm)) > 0, f"Missing decl {nm}"
+
+  d_even_rec = k.call("env_find", k.mk_name("Even.rec"))
+  d_odd_rec = k.call("env_find", k.mk_name("Odd.rec"))
+  # Mutual Prop inductives restrict to small elim (Sort 0 -> rec_lp_len == 0)
+  assert k.decl_field(d_even_rec, 12) == 0
+  assert k.decl_field(d_odd_rec, 12) == 0
+  assert k.decl_field(d_even_rec, 32) == 2  # num_motives == 2
+  assert k.decl_field(d_even_rec, 36) == 3  # num_minors == 3 (2 + 1)
+  assert k.decl_field(d_even_rec, 44) == 2  # num_rules for Even.rec == 2
+  assert k.decl_field(d_odd_rec, 32) == 2   # num_motives == 2
+  assert k.decl_field(d_odd_rec, 36) == 3   # num_minors == 3
+  assert k.decl_field(d_odd_rec, 44) == 1   # num_rules for Odd.rec == 1
+  # Both recursor types must type-check!
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_even_rec, 16))) >= 0
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_odd_rec, 16))) >= 0
+
+  # 2. Mutual inductive in Type: Tree / Forest : Type
+  n_tree = k.mk_name("Tree")
+  n_forest = k.mk_name("Forest")
+  n_node = k.mk_name("Tree.node")
+  n_fnil = k.mk_name("Forest.nil")
+  n_fcons = k.mk_name("Forest.cons")
+  c_tree = k.call("expr_mk_const", n_tree, 0, 0)
+  c_forest = k.call("expr_mk_const", n_forest, 0, 0)
+  ty_node = k.call("expr_mk_forall", 0, c_forest, c_tree, 0)
+  ty_fnil = c_forest
+  ty_fcons = k.call("expr_mk_forall", 0, c_tree, k.call("expr_mk_forall", 0, c_forest, c_forest, 0), 0)
+  ctors_tree = k.mk_aux_u32s([n_node, ty_node])
+  ctors_forest = k.mk_aux_u32s([n_fnil, ty_fnil, n_fcons, ty_fcons])
+  inds_tf = k.mk_aux_u32s([
+      n_tree, type0, ctors_tree, 1,
+      n_forest, type0, ctors_forest, 2,
+  ])
+  assert k.call("add_mutual_inductive", 0, 0, 0, inds_tf, 2, 1) == 1
+  d_tree_rec = k.call("env_find", k.mk_name("Tree.rec"))
+  d_forest_rec = k.call("env_find", k.mk_name("Forest.rec"))
+  assert k.decl_field(d_tree_rec, 12) == 1   # large elim (fresh motive u)
+  assert k.decl_field(d_forest_rec, 12) == 1
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_tree_rec, 16))) >= 0
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_forest_rec, 16))) >= 0
+
+  # 3. Negative mutual positivity violation -> REJECTED + clean rollback!
+  # MutBadA : Type, MutBadA.mk : MutBadB -> MutBadA
+  # MutBadB : Type, MutBadB.mk : (MutBadA -> Prop) -> MutBadB   <-- NEGATIVE occurrence of MutBadA!
+  n_ba = k.mk_name("MutBadA")
+  n_bb = k.mk_name("MutBadB")
+  n_ba_mk = k.mk_name("MutBadA.mk")
+  n_bb_mk = k.mk_name("MutBadB.mk")
+  c_ba = k.call("expr_mk_const", n_ba, 0, 0)
+  c_bb = k.call("expr_mk_const", n_bb, 0, 0)
+  ty_ba_mk = k.call("expr_mk_forall", 0, c_bb, c_ba, 0)
+  ty_bb_mk = k.call("expr_mk_forall", 0, k.call("expr_mk_forall", 0, c_ba, prop, 0), c_bb, 0)
+  ctors_ba = k.mk_aux_u32s([n_ba_mk, ty_ba_mk])
+  ctors_bb = k.mk_aux_u32s([n_bb_mk, ty_bb_mk])
+  inds_bad = k.mk_aux_u32s([
+      n_ba, type0, ctors_ba, 1,
+      n_bb, type0, ctors_bb, 1,
+  ])
+  assert k.call("add_mutual_inductive", 0, 0, 0, inds_bad, 2, 1) == 0
+  assert k.call("get_error") == 9  # ERR_INVALID_IND
+  for nm in ["MutBadA", "MutBadB", "MutBadA.mk", "MutBadB.mk", "MutBadA.rec", "MutBadB.rec"]:
+    assert k.call("env_find", k.mk_name(nm)) == 0, f"Rollback missed {nm}!"
+  k.call("clear_error")
+
+  # 4. Mismatched param types across mutual block -> REJECTED + clean rollback
+  n_mp1 = k.mk_name("MutP1")
+  n_mp2 = k.mk_name("MutP2")
+  ty_mp1 = k.call("expr_mk_forall", 0, type0, type0, 0)
+  ty_mp2 = k.call("expr_mk_forall", 0, prop, type0, 0)
+  inds_mp = k.mk_aux_u32s([
+      n_mp1, ty_mp1, 0, 0,
+      n_mp2, ty_mp2, 0, 0,
+  ])
+  assert k.call("add_mutual_inductive", 0, 0, 1, inds_mp, 2, 0) == 0
+  assert k.call("get_error") == 9  # ERR_INVALID_IND
+  assert k.call("env_find", n_mp1) == 0
+  assert k.call("env_find", n_mp2) == 0
+  k.call("clear_error")
+
+  k.assert_canaries()
+  print("PASS: test_mutual_inductives")
+
+
+def test_subsingleton_elimination():
+  k = KernelHarness()
+  prop = k.call("expr_mk_sort", 0)
+  lvl1 = k.call("level_mk_succ", 0)
+  type0 = k.call("expr_mk_sort", lvl1)
+  n_u = k.mk_name("u")
+  l_u = k.call("level_mk_param", n_u)
+  sort_u = k.call("expr_mk_sort", l_u)
+  lp_u = k.mk_aux_u32s([n_u])
+  lv_u = k.mk_aux_u32s([l_u])
+
+  # 1. False : Prop (0 ctors) -> LARGE elimination (Sort u, rec_lp_len == 1)
+  n_false = k.mk_name("False")
+  assert k.call("add_inductive", n_false, 0, 0, 0, prop, 0, 0, 0) == 1
+  d_false_rec = k.call("env_find", k.mk_name("False.rec"))
+  assert d_false_rec > 0
+  assert k.decl_field(d_false_rec, 12) == 1  # fresh motive level param -> Sort u
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_false_rec, 16))) >= 0
+
+  # 2. Eq.{u} : (α : Sort u) -> α -> α -> Prop (1 ctor, 0 fields) -> LARGE elim (rec_lp_len == 2), k_rule == 1
+  n_eq = k.mk_name("Eq")
+  n_refl = k.mk_name("Eq.refl")
+  c_eq_u = k.call("expr_mk_const", n_eq, lv_u, 1)
+  ty_eq = k.call(
+      "expr_mk_forall", 0, sort_u,
+      k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0),
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 1), prop, 0), 0),
+      0,
+  )
+  ty_refl = k.call(
+      "expr_mk_forall", 0, sort_u,
+      k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0),
+             k.call("expr_mk_app",
+                    k.call("expr_mk_app",
+                           k.call("expr_mk_app", c_eq_u, k.call("expr_mk_bvar", 1)),
+                           k.call("expr_mk_bvar", 0)),
+                    k.call("expr_mk_bvar", 0)), 0),
+      0,
+  )
+  ctors_eq = k.mk_aux_u32s([n_refl, ty_refl])
+  assert k.call("add_inductive", n_eq, lp_u, 1, 2, ty_eq, ctors_eq, 1, 0) == 1
+  d_eq_rec = k.call("env_find", k.mk_name("Eq.rec"))
+  assert k.decl_field(d_eq_rec, 12) == 2  # [u_1, u] -> large elim
+  assert k.decl_field(d_eq_rec, 48) == 1  # k_rule == 1
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_eq_rec, 16))) >= 0
+
+  # 3. Acc.{u} : (α : Sort u) -> (r : α -> α -> Prop) -> α -> Prop
+  #    Acc.intro : (α : Sort u) -> (r : α -> α -> Prop) -> (x : α) -> (∀ y : α, r y x -> Acc α r y) -> Acc α r x
+  #    Field x : α is NOT Prop, but appears as index arg in return type; field h lives in Prop -> LARGE elim!
+  n_acc = k.mk_name("Acc")
+  n_acc_intro = k.mk_name("Acc.intro")
+  c_acc_u = k.call("expr_mk_const", n_acc, lv_u, 1)
+  rel_ty = k.call(
+      "expr_mk_forall", 0, k.call("expr_mk_bvar", 0),
+      k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 1), prop, 0),
+      0,
+  )
+  ty_acc = k.call(
+      "expr_mk_forall", 0, sort_u,
+      k.call("expr_mk_forall", 0, rel_ty,
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 1), prop, 0), 0),
+      0,
+  )
+  # Under α (2), r (1), x (0): h_ty = ∀ (y : α), r y x -> Acc α r y
+  # Under α (3), r (2), x (1), y (0): r y x = App(App(bvar 2, bvar 0), bvar 1)
+  # Under α (4), r (3), x (2), y (1), h_ryx (0): Acc α r y = App(App(App(c_acc_u, bvar 4), bvar 3), bvar 1)
+  acc_y = k.call(
+      "expr_mk_app",
+      k.call("expr_mk_app", k.call("expr_mk_app", c_acc_u, k.call("expr_mk_bvar", 4)), k.call("expr_mk_bvar", 3)),
+      k.call("expr_mk_bvar", 1),
+  )
+  ryx = k.call("expr_mk_app", k.call("expr_mk_app", k.call("expr_mk_bvar", 2), k.call("expr_mk_bvar", 0)), k.call("expr_mk_bvar", 1))
+  h_ty = k.call(
+      "expr_mk_forall", 0, k.call("expr_mk_bvar", 2),
+      k.call("expr_mk_forall", 0, ryx, acc_y, 0),
+      0,
+  )
+  # Return under α (3), r (2), x (1), h (0): Acc α r x
+  acc_x = k.call(
+      "expr_mk_app",
+      k.call("expr_mk_app", k.call("expr_mk_app", c_acc_u, k.call("expr_mk_bvar", 3)), k.call("expr_mk_bvar", 2)),
+      k.call("expr_mk_bvar", 1),
+  )
+  ty_acc_intro = k.call(
+      "expr_mk_forall", 0, sort_u,
+      k.call("expr_mk_forall", 0, rel_ty,
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 1),
+                    k.call("expr_mk_forall", 0, h_ty, acc_x, 0), 0), 0),
+      0,
+  )
+  ctors_acc = k.mk_aux_u32s([n_acc_intro, ty_acc_intro])
+  assert k.call("add_inductive", n_acc, lp_u, 1, 2, ty_acc, ctors_acc, 1, 1) == 1
+  d_acc_rec = k.call("env_find", k.mk_name("Acc.rec"))
+  assert k.decl_field(d_acc_rec, 12) == 2  # [u_1, u] -> large elim!
+  assert k.decl_field(d_acc_rec, 48) == 0  # k_rule == 0 (has fields)
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_acc_rec, 16))) >= 0
+
+  # 4. Or : Prop -> Prop -> Prop (2 ctors) -> SMALL elimination (Sort 0, rec_lp_len == 0)
+  n_or = k.mk_name("Or")
+  n_inl = k.mk_name("Or.inl")
+  n_inr = k.mk_name("Or.inr")
+  c_or = k.call("expr_mk_const", n_or, 0, 0)
+  ty_or = k.call("expr_mk_forall", 0, prop, k.call("expr_mk_forall", 0, prop, prop, 0), 0)
+  or_ab = k.call("expr_mk_app", k.call("expr_mk_app", c_or, k.call("expr_mk_bvar", 2)), k.call("expr_mk_bvar", 1))
+  ty_inl = k.call(
+      "expr_mk_forall", 0, prop,
+      k.call("expr_mk_forall", 0, prop,
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 1), or_ab, 0), 0),
+      0,
+  )
+  ty_inr = k.call(
+      "expr_mk_forall", 0, prop,
+      k.call("expr_mk_forall", 0, prop,
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0), or_ab, 0), 0),
+      0,
+  )
+  ctors_or = k.mk_aux_u32s([n_inl, ty_inl, n_inr, ty_inr])
+  assert k.call("add_inductive", n_or, 0, 0, 2, ty_or, ctors_or, 2, 0) == 1
+  d_or_rec = k.call("env_find", k.mk_name("Or.rec"))
+  assert d_or_rec > 0
+  assert k.decl_field(d_or_rec, 12) == 0  # small elim (Sort 0)
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_or_rec, 16))) >= 0
+
+  # 5. Ex : (A : Type) -> Prop, Ex.intro : (A : Type) -> A -> Ex A
+  #    Non-Prop field (a : A) does NOT appear as index arg -> SMALL elimination (Sort 0, rec_lp_len == 0)
+  n_ex = k.mk_name("Ex")
+  n_ex_intro = k.mk_name("Ex.intro")
+  c_ex = k.call("expr_mk_const", n_ex, 0, 0)
+  ty_ex = k.call("expr_mk_forall", 0, type0, prop, 0)
+  ty_ex_intro = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0),
+             k.call("expr_mk_app", c_ex, k.call("expr_mk_bvar", 1)), 0),
+      0,
+  )
+  ctors_ex = k.mk_aux_u32s([n_ex_intro, ty_ex_intro])
+  assert k.call("add_inductive", n_ex, 0, 0, 1, ty_ex, ctors_ex, 1, 0) == 1
+  d_ex_rec = k.call("env_find", k.mk_name("Ex.rec"))
+  assert d_ex_rec > 0
+  assert k.decl_field(d_ex_rec, 12) == 0  # small elim (Sort 0)
+  assert k.call("ensure_sort", k.call("infer_type", k.decl_field(d_ex_rec, 16))) >= 0
+
+  k.assert_canaries()
+  print("PASS: test_subsingleton_elimination")
+
+
+def test_deep_binders():
+  k = KernelHarness()
+  prop = k.call("expr_mk_sort", 0)
+  lvl1 = k.call("level_mk_succ", 0)
+  lvl2 = k.call("level_mk_succ", lvl1)
+  type0 = k.call("expr_mk_sort", lvl1)
+  type1 = k.call("expr_mk_sort", lvl2)
+
+  # Axiom A : Type, a : A
+  n_A = k.mk_name("A")
+  n_a = k.mk_name("a")
+  assert k.call("add_axiom", n_A, 0, 0, type0) == 1
+  c_A = k.call("expr_mk_const", n_A, 0, 0)
+  assert k.call("add_axiom", n_a, 0, 0, c_A) == 1
+  c_a = k.call("expr_mk_const", n_a, 0, 0)
+
+  DEPTH = 3000
+
+  # 1. Deep Lam (3,000 nested lambdas returning outermost binder BVar(2999))
+  e_lam = k.call("expr_mk_bvar", DEPTH - 1)
+  for _ in range(DEPTH):
+    e_lam = k.call("expr_mk_lam", 0, c_A, e_lam, 0)
+  ty_lam = k.call("infer_type", e_lam)
+  assert ty_lam > 0, f"Deep Lam failed err={k.call('get_error')}"
+  # Type of deep Lam should be a ForallE (tag == 6)
+  assert k.read_u32(0x00A00000 + (ty_lam << 5)) == 6
+
+  # 2. Deep ForallE (3,000 nested pis ending in Prop -> Sort 0, and ending in Type 0 -> Sort 2)
+  e_pi_prop = prop
+  for _ in range(DEPTH):
+    e_pi_prop = k.call("expr_mk_forall", 0, c_A, e_pi_prop, 0)
+  ty_pi_prop = k.call("infer_type", e_pi_prop)
+  assert ty_pi_prop > 0, f"Deep ForallE (Prop) failed err={k.call('get_error')}"
+  assert k.call("is_def_eq", ty_pi_prop, type0) == 1
+
+  e_pi_type = type0
+  for _ in range(DEPTH):
+    e_pi_type = k.call("expr_mk_forall", 0, c_A, e_pi_type, 0)
+  ty_pi_type = k.call("infer_type", e_pi_type)
+  assert ty_pi_type > 0, f"Deep ForallE (Type) failed err={k.call('get_error')}"
+  assert k.call("is_def_eq", ty_pi_type, type1) == 1
+
+  # 3. Deep LetE (3,000 nested lets: let x0 : A := a; let x1 : A := x0; ...; x_{2999})
+  e_let = k.call("expr_mk_bvar", 0)
+  for i in range(DEPTH - 1, -1, -1):
+    val = c_a if i == 0 else k.call("expr_mk_bvar", 0)
+    e_let = k.call("expr_mk_let", 0, c_A, val, e_let)
+  ty_let = k.call("infer_type", e_let)
+  assert ty_let > 0, f"Deep LetE failed err={k.call('get_error')}"
+  assert k.call("is_def_eq", ty_let, c_A) == 1
+
+  k.assert_canaries()
+  print("PASS: test_deep_binders")
+
+
 if __name__ == "__main__":
   test_env_and_sort()
   test_infer_type_core()
   test_decls_and_quot()
   test_inductives_and_proj()
+  test_mutual_inductives()
+  test_subsingleton_elimination()
+  test_deep_binders()
   print("ALL TRACK 3 TESTS PASSED!")
