@@ -1468,6 +1468,147 @@ def test_wave6_conformance():
   print("PASS: test_wave6_conformance")
 
 
+def test_expr_mark_reclaim():
+  """Verify $expr_mark + $expr_reclaim backward-shift deletion in wat/01_core.wat."""
+  extra_exports = r"""
+  (export "kernel_init"    (func $kernel_init))
+  (export "check_canaries" (func $check_canaries))
+  (export "get_error"      (func $get_error))
+  (export "expr_mk_bvar"   (func $expr_mk_bvar))
+  (export "expr_mk_sort"   (func $expr_mk_sort))
+  (export "expr_mk_app"    (func $expr_mk_app))
+  (export "expr_mk_lit_nat" (func $expr_mk_lit_nat))
+  (export "expr_mk_lam"    (func $expr_mk_lam))
+  """
+  wasm_bytes, _ = assemble(
+      files=["00_header.wat", "01_core.wat"],
+      extra_wat=extra_exports,
+  )
+  engine = wasmtime.Engine()
+  store = wasmtime.Store(engine)
+  module = wasmtime.Module(engine, wasm_bytes)
+  inst = wasmtime.Instance(store, module, [])
+  ex = inst.exports(store)
+
+  ex["kernel_init"](store)
+  assert ex["check_canaries"](store) == 1
+
+  # 1. Intern a base set of 400 Exprs
+  s0 = ex["expr_mk_sort"](store, 0)
+  base_exprs = [s0]
+  for i in range(1, 200):
+    base_exprs.append(ex["expr_mk_lit_nat"](store, i, 0))
+  cur = s0
+  for i in range(200):
+    cur = ex["expr_mk_app"](store, cur, base_exprs[i])
+    base_exprs.append(cur)
+
+  mark = ex["expr_mark"](store)
+  assert mark == len(base_exprs) + 1
+
+  # 2. Intern 5,000 transient Exprs (heavy hash collisions + probing chains)
+  t = s0
+  for i in range(5000):
+    lit = ex["expr_mk_lit_nat"](store, 100000 + i, 0)
+    t = ex["expr_mk_app"](store, t, lit)
+  assert ex["expr_mark"](store) > mark + 5000
+
+  # 3. Reclaim transient Exprs back to mark
+  ex["expr_reclaim"](store, mark)
+  assert ex["expr_mark"](store) == mark
+  assert ex["check_canaries"](store) == 1
+
+  # 4. Re-interning ALL base Exprs must hit existing IDs without allocating any new IDs
+  assert ex["expr_mk_sort"](store, 0) == s0
+  for i in range(1, 200):
+    assert ex["expr_mk_lit_nat"](store, i, 0) == base_exprs[i]
+  cur2 = s0
+  for i in range(200):
+    cur2 = ex["expr_mk_app"](store, cur2, base_exprs[i])
+    assert cur2 == base_exprs[200 + i]
+  assert ex["expr_mark"](store) == mark
+
+  # 5. Interning fresh Exprs after reclaim allocates cleanly starting at mark
+  fresh0 = ex["expr_mk_lit_nat"](store, 999999, 0)
+  assert fresh0 == mark
+  assert ex["expr_mk_lit_nat"](store, 999999, 0) == fresh0
+  # Reclaim again (including idempotent reclaim when cnt == mark)
+  ex["expr_reclaim"](store, mark)
+  ex["expr_reclaim"](store, mark)
+  assert ex["expr_mark"](store) == mark
+  assert ex["get_error"](store) == 0
+  assert ex["check_canaries"](store) == 1
+  print("PASS: test_expr_mark_reclaim")
+
+
+def test_deep_iterative_whnf():
+  """Verify 3,000-deep nested Proj and Rec major-premise chains reduce without Wasm stack overflow."""
+  k = KernelHarness()
+
+  # 1. 3,000-deep nested Proj(Pair, 0, Proj(Pair, 0, ... (Pair.mk x y)))
+  pair_name = k.mk_name("Pair")
+  pair_mk = k.mk_name("Pair.mk")
+  k.add_decl(kind=7, name=pair_mk, val=pair_name, hints=0, extra1=0, extra2=2)
+  c_mk = k.call("expr_mk_const", pair_mk, 0, 0)
+  leaf = k.call("expr_mk_lit_nat", 42, 0)
+  zero = k.call("expr_mk_lit_nat", 0, 0)
+
+  depth = 3000
+  s = k.apps(c_mk, leaf, zero)
+  for _ in range(depth - 1):
+    s = k.apps(c_mk, s, zero)
+  proj_chain = s
+  for _ in range(depth):
+    proj_chain = k.call("expr_mk_proj", pair_name, 0, proj_chain)
+
+  res = k.call("whnf", proj_chain)
+  assert res == leaf, f"expected leaf {leaf}, got {res}"
+
+  # 2. 3,000-deep nested Rec major-premise chain:
+  #    Nat.rec(m, 0, λ n => 0, Nat.rec(m, 0, λ n => 0, ... (1)))
+  nat_rec = k.mk_name("Nat.rec")
+  nat_zero = k.mk_name("Nat.zero")
+  nat_succ = k.mk_name("Nat.succ")
+  nat_name = k.mk_name("Nat")
+  b0 = k.call("expr_mk_bvar", 0)
+  b1 = k.call("expr_mk_bvar", 1)
+  s0 = k.call("expr_mk_sort", 0)
+  def mk_lam(body):
+    return k.call("expr_mk_lam", 0, s0, body, 0)
+  # Rule for Nat.zero: λ m z s => z  (BVar 1)
+  rhs_zero = mk_lam(mk_lam(mk_lam(b1)))
+  # Rule for Nat.succ: λ m z s n => s n
+  rhs_succ = mk_lam(mk_lam(mk_lam(mk_lam(k.apps(b1, b0)))))
+  rules_off = k.alloc_u32s([
+      nat_zero, 0, rhs_zero,
+      nat_succ, 1, rhs_succ,
+  ])
+  k.add_decl(
+      kind=8,
+      name=nat_rec,
+      val=nat_name,
+      hints=0,       # num_params
+      extra1=0,      # num_indices
+      extra2=1,      # num_motives
+      extra3=2,      # num_minors
+      extra4=rules_off,
+      extra5=2,      # num_rules
+      extra6=0,
+  )
+  c_rec = k.call("expr_mk_const", nat_rec, 0, 0)
+  motive = mk_lam(s0)
+  minor_succ = mk_lam(zero)
+  cur = k.call("expr_mk_lit_nat", 1, 0)
+  for _ in range(depth):
+    cur = k.apps(c_rec, motive, zero, minor_succ, cur)
+
+  res2 = k.call("whnf", cur)
+  assert k.expr_tag(res2) == 8 and k.expr_a(res2) == 0
+
+  k.assert_clean()
+  print("PASS: test_deep_iterative_whnf")
+
+
 def main():
   test_mdata_beta_zeta()
   test_delta_and_levels()
@@ -1481,6 +1622,8 @@ def main():
   test_2way_cache()
   test_lean4_conformance()
   test_wave6_conformance()
+  test_expr_mark_reclaim()
+  test_deep_iterative_whnf()
   print("ALL TRACK 2 TESTS PASSED!")
 
 

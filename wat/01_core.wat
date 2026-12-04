@@ -958,6 +958,116 @@
     (i32.const 0)
   )
 
+  ;; ---------------------------------------------------------------------------
+  ;; Transient Expr Arena Reclamation (Wave 7)
+  ;; ---------------------------------------------------------------------------
+  (func $expr_mark (export "expr_mark") (result i32)
+    (global.get $g_expr_cnt)
+  )
+
+  (func $aux_mark (export "aux_mark") (result i32)
+    (global.get $g_aux_ptr)
+  )
+
+  (func $aux_reclaim (export "aux_reclaim") (param $mark i32)
+    (if (i32.and
+          (i32.ge_u (local.get $mark) (i32.const 0x2E800000))
+          (i32.gt_u (global.get $g_aux_ptr) (local.get $mark)))
+      (then
+        (global.set $g_aux_ptr (local.get $mark))
+      )
+    )
+  )
+
+  ;; Removes all ExprIds in [$mark .. $g_expr_cnt - 1] from the Expr Hash Table
+  ;; using Knuth backward-shift deletion, resets $g_expr_cnt = $mark, and bumps
+  ;; $g_cache_epoch so WHNF / InferType / IsDefEq caches never return stale IDs.
+  (func $expr_reclaim (export "expr_reclaim") (param $mark i32)
+    (local $cnt i32)
+    (local $id i32)
+    (local $mask i32)
+    (local $h i32)
+    (local $i i32)
+    (local $j i32)
+    (local $k i32)
+    (local $d i32)
+    (local $do_shift i32)
+    (local.set $cnt (global.get $g_expr_cnt))
+    (if (i32.le_u (local.get $cnt) (local.get $mark))
+      (then (return))
+    )
+    (if (i32.eqz (local.get $mark))
+      (then (local.set $mark (i32.const 1)))
+    )
+    (local.set $mask (global.get $g_expr_ht_mask))
+    (local.set $id (local.get $cnt))
+    (block $reclaim_done
+      (loop $reclaim_lp
+        (br_if $reclaim_done (i32.le_u (local.get $id) (local.get $mark)))
+        (local.set $id (i32.sub (local.get $id) (i32.const 1)))
+        (local.set $h (i32.load offset=0x06800014 (i32.shl (local.get $id) (i32.const 5))))
+        (local.set $i (i32.and (local.get $h) (local.get $mask)))
+        (if (i32.eq (local.get $i) (i32.const 0x1FFFFFF)) (then (local.set $i (i32.const 0))))
+        ;; Locate slot $i containing $id
+        (block $not_found
+          (block $found
+            (loop $find_lp
+              (local.set $d (i32.load offset=0x26800000 (i32.shl (local.get $i) (i32.const 2))))
+              (br_if $not_found (i32.eqz (local.get $d)))
+              (br_if $found (i32.eq (local.get $d) (local.get $id)))
+              (local.set $i (i32.and (i32.add (local.get $i) (i32.const 1)) (local.get $mask)))
+              (if (i32.eq (local.get $i) (i32.const 0x1FFFFFF)) (then (local.set $i (i32.const 0))))
+              (br $find_lp)
+            )
+          )
+          ;; Clear slot $i and backward-shift subsequent colliding entries
+          (i32.store offset=0x26800000 (i32.shl (local.get $i) (i32.const 2)) (i32.const 0))
+          (local.set $j (i32.and (i32.add (local.get $i) (i32.const 1)) (local.get $mask)))
+          (if (i32.eq (local.get $j) (i32.const 0x1FFFFFF)) (then (local.set $j (i32.const 0))))
+          (block $shift_done
+            (loop $shift_lp
+              (local.set $d (i32.load offset=0x26800000 (i32.shl (local.get $j) (i32.const 2))))
+              (br_if $shift_done (i32.eqz (local.get $d)))
+              (local.set $h (i32.load offset=0x06800014 (i32.shl (local.get $d) (i32.const 5))))
+              (local.set $k (i32.and (local.get $h) (local.get $mask)))
+              (if (i32.eq (local.get $k) (i32.const 0x1FFFFFF)) (then (local.set $k (i32.const 0))))
+              ;; Move d from j to i iff i lies cyclically in [k, j):
+              ;;   if i < j:  k <= i || k > j
+              ;;   if i > j:  k <= i && k > j
+              (if (i32.lt_u (local.get $i) (local.get $j))
+                (then
+                  (local.set $do_shift
+                    (i32.or
+                      (i32.le_u (local.get $k) (local.get $i))
+                      (i32.gt_u (local.get $k) (local.get $j))))
+                )
+                (else
+                  (local.set $do_shift
+                    (i32.and
+                      (i32.le_u (local.get $k) (local.get $i))
+                      (i32.gt_u (local.get $k) (local.get $j))))
+                )
+              )
+              (if (local.get $do_shift)
+                (then
+                  (i32.store offset=0x26800000 (i32.shl (local.get $i) (i32.const 2)) (local.get $d))
+                  (i32.store offset=0x26800000 (i32.shl (local.get $j) (i32.const 2)) (i32.const 0))
+                  (local.set $i (local.get $j))
+                )
+              )
+              (local.set $j (i32.and (i32.add (local.get $j) (i32.const 1)) (local.get $mask)))
+              (if (i32.eq (local.get $j) (i32.const 0x1FFFFFF)) (then (local.set $j (i32.const 0))))
+              (br $shift_lp)
+            )
+          )
+        )
+        (br $reclaim_lp)
+      )
+    )
+    (global.set $g_expr_cnt (local.get $mark))
+    (call $bump_cache_epoch)
+  )
+
   ;; 0 = BVar
   (func $expr_mk_bvar (param $idx i32) (result i32)
     (local $h i32)
