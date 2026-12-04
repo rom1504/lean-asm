@@ -203,6 +203,65 @@ class TestNDJSONWat(unittest.TestCase):
     self.assertEqual(self.runner.read_error()[0], 0)
     self.assertTrue(self.runner.check_canaries())
 
+  def test_swar_string_and_skip_edge_cases(self):
+    # Test SWAR 8-byte string scanning across all lengths 0..24, UTF-8 high bytes,
+    # escapes at every alignment offset 0..7, and SWAR skip_value on long meta strings.
+    lines = [
+        json.dumps({
+            "meta": {
+                "long_ascii": "a" * 64,
+                "escaped_meta": "01234567\\\"89abcdef\\\\ghijklmn\\n",
+                "utf8_meta": "αβγδεζηθικλμνξοπρστυφχψω🚀🎉",
+                "nested": [[1, 2, 3], {"k": "v" * 33}],
+            }
+        }),
+    ]
+    idx = 1
+    for length in range(0, 25):
+      s = "x" * length
+      lines.append(json.dumps({"in": idx, "str": {"pre": 0, "str": s}}))
+      idx += 1
+    # Escapes at every byte offset 0..7 within an 8-byte word
+    for off in range(8):
+      s = ("a" * off) + '\"\\' + ("b" * (12 - off))
+      lines.append(json.dumps({"in": idx, "str": {"pre": 0, "str": s}}))
+      idx += 1
+    # UTF-8 multibyte strings (bytes >= 0x80) at various lengths
+    for u in ["α", "αβγδ", "🚀", "prefix_αβγδεζηθ_suffix"]:
+      lines.append(json.dumps({"in": idx, "str": {"pre": 0, "str": u}}))
+      idx += 1
+    raw = ("\n".join(lines) + "\n").encode("utf-8")
+    res = _run_ndjson(self.runner, raw)
+    self.assertTrue(res["ok"], f"SWAR edge cases failed: {res}")
+    self.assertTrue(res["canaries_ok"])
+
+    # Unescaped control chars (< 0x20) in string, key, or skipped value must be rejected without trapping
+    ctrl_inputs = [
+        b'{"in":1,"str":{"pre":0,"str":"bad\x01ctrl"}}',
+        b'{"in":1,"str":{"pre":0,"str":"01234567\x0bctrl"}}',
+        b'{"in":1,"str":{"pre":0,"str":"bad\nnewline"}}',
+        b'{"meta":{"k":"01234567\x07bell"}}',
+        b'{"in\x01":1}',
+    ]
+    for payload in ctrl_inputs:
+      r = _run_ndjson(self.runner, payload)
+      self.assertEqual(r["ret"], 0, f"Expected failure for control char payload {payload!r}")
+      self.assertEqual(r["err_code"], 12, f"Expected ERR_MALFORMED_INPUT for {payload!r}, got {r}")
+      self.assertTrue(r["canaries_ok"])
+
+  def test_expr_reclamation_hook_bounds_live_exprs(self):
+    # Verify per-decl transient Expr reclamation hook runs cleanly on Init.Prelude.ndjson
+    # and keeps live Expr count bounded while preserving full kernel soundness & canaries.
+    raw_ndjson = INIT_PRELUDE.read_bytes()
+    res = _run_ndjson(self.runner, raw_ndjson)
+    self.assertTrue(res["ok"], f"Init.Prelude.ndjson failed with expr_reclaim: {res}")
+    self.assertEqual(res["decls"], 1837)
+    live_exprs, _, _ = self.runner.call("expr_mark")
+    # Init.Prelude has ~55k NDJSON exprs; with reclamation, live_exprs stays well below 200k
+    self.assertGreater(live_exprs, 50000)
+    self.assertLess(live_exprs, 200000, f"Expected bounded live Exprs after reclamation, got {live_exprs}")
+    self.assertTrue(res["canaries_ok"])
+
   def test_init_prelude_full_and_aot_benchmark(self):
     self.assertTrue(INIT_PRELUDE.exists(), f"Missing {INIT_PRELUDE}")
     raw_ndjson = INIT_PRELUDE.read_bytes()
