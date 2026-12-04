@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 
+import bench_compare
 import build
 import packer
 from packer import ExportBuilder
@@ -340,6 +341,256 @@ class TestLeanAsmE2E(unittest.TestCase):
         b.apps(c_refl0, c_P, b.const(n_p1)),
     )
     self._check_ok(b, "Let/Beta/Eta/ProofIrrel")
+
+  # ===========================================================================
+  # SPRINT 2 E2E TESTS
+  # ===========================================================================
+
+  def test_08_bignum_nat_fast_paths(self):
+    b = ExportBuilder()
+    n_eq, n_refl = add_eq(b)
+    n_bool, n_bfalse, n_btrue = add_bool(b)
+    n_nat, _, _ = add_nat(b)
+    l1 = b.lvl_nat(1)
+    c_nat, c_bool = b.const(n_nat), b.const(n_bool)
+    c_bfalse, c_btrue = b.const(n_bfalse), b.const(n_btrue)
+    c_eq1, c_refl1 = b.const(n_eq, [l1]), b.const(n_refl, [l1])
+
+    nat_bin = b.arrow(c_nat, b.arrow(c_nat, c_nat))
+    nat_cmp = b.arrow(c_nat, b.arrow(c_nat, c_bool))
+    for op_name, ty in [
+        ("Nat.add", nat_bin),
+        ("Nat.mul", nat_bin),
+        ("Nat.pow", nat_bin),
+        ("Nat.div", nat_bin),
+        ("Nat.mod", nat_bin),
+        ("Nat.beq", nat_cmp),
+    ]:
+      b.add_axiom(b.name(op_name), ty)
+
+    c_add = b.const(b.name("Nat.add"))
+    c_mul = b.const(b.name("Nat.mul"))
+    c_pow = b.const(b.name("Nat.pow"))
+    c_div = b.const(b.name("Nat.div"))
+    c_mod = b.const(b.name("Nat.mod"))
+    c_beq = b.const(b.name("Nat.beq"))
+
+    a64 = (1 << 62) + 123456789012345
+    b64 = (1 << 61) + 987654321098765
+    a256 = (1 << 220) + 0xFEDCBA98765432100123456789ABCDEF12345678
+    b256 = (1 << 200) + 0x0123456789ABCDEFFEDCBA987654321087654321
+    c128 = (1 << 120) + 0xCAFEBABEDEADBEEF11223344
+
+    nat_cases = [
+        ("add_64", b.apps(c_add, b.lit_nat(a64), b.lit_nat(b64)), b.lit_nat_big(a64 + b64)),
+        ("mul_64", b.apps(c_mul, b.lit_nat(a64), b.lit_nat(b64)), b.lit_nat_big(a64 * b64)),
+        ("add_256", b.apps(c_add, b.lit_nat_big(a256), b.lit_nat_big(b256)), b.lit_nat_big(a256 + b256)),
+        ("mul_256", b.apps(c_mul, b.lit_nat_big(c128), b.lit_nat_big(c128)), b.lit_nat_big(c128 * c128)),
+        ("pow_2_256", b.apps(c_pow, b.lit_nat(2), b.lit_nat(256)), b.lit_nat_big(1 << 256)),
+        ("div_256", b.apps(c_div, b.lit_nat_big(a256), b.lit_nat_big(c128)), b.lit_nat_big(a256 // c128)),
+        ("mod_256", b.apps(c_mod, b.lit_nat_big(a256), b.lit_nat_big(c128)), b.lit_nat_big(a256 % c128)),
+    ]
+    for pname, lhs, rhs in nat_cases:
+      b.add_thm(b.name(pname), b.apps(c_eq1, c_nat, lhs, rhs), b.apps(c_refl1, c_nat, rhs))
+
+    b.add_thm(
+        b.name("beq_256_true"),
+        b.apps(c_eq1, c_bool, b.apps(c_beq, b.lit_nat_big(a256), b.lit_nat_big(a256)), c_btrue),
+        b.apps(c_refl1, c_bool, c_btrue),
+    )
+    b.add_thm(
+        b.name("beq_256_false"),
+        b.apps(c_eq1, c_bool, b.apps(c_beq, b.lit_nat_big(a256), b.lit_nat_big(b256)), c_bfalse),
+        b.apps(c_refl1, c_bool, c_bfalse),
+    )
+    self._check_ok(b, "Bignum Nat fast paths (64-bit & 256-bit)")
+
+  def test_09_structure_eta(self):
+    b = ExportBuilder()
+    n_eq, n_refl = add_eq(b)
+    n_nat, _, _ = add_nat(b)
+    n_bool, _, _ = add_bool(b)
+    n_prod, n_mk = add_prod(b)
+    l0, l1 = b.lvl_zero(), b.lvl_nat(1)
+    c_nat, c_bool = b.const(n_nat), b.const(n_bool)
+    c_prod00 = b.const(n_prod, [l0, l0])
+    c_mk00 = b.const(n_mk, [l0, l0])
+    c_eq1, c_refl1 = b.const(n_eq, [l1]), b.const(n_refl, [l1])
+
+    prod_nb = b.apps(c_prod00, c_nat, c_bool)
+    b0 = b.bvar(0)
+    eta_lhs = b.apps(c_mk00, c_nat, c_bool, b.proj(n_prod, 0, b0), b.proj(n_prod, 1, b0))
+    # forall (p : Prod Nat Bool), Eq (Prod Nat Bool) (Prod.mk p.0 p.1) p := fun p => Eq.refl p
+    b.add_thm(
+        b.name("prod_eta"),
+        b.forall(b.name("p"), prod_nb, b.apps(c_eq1, prod_nb, eta_lhs, b0)),
+        b.lam(b.name("p"), prod_nb, b.apps(c_refl1, prod_nb, b0)),
+    )
+    self._check_ok(b, "Structure eta (Prod.mk p.1 p.2 = p)")
+
+  def test_10_mutual_inductive_even_odd(self):
+    # Positive: valid mutual inductive Even / Odd
+    b = ExportBuilder()
+    n_nat, n_zero, n_succ = add_nat(b)
+    c_nat, c_zero, c_succ = b.const(n_nat), b.const(n_zero), b.const(n_succ)
+    prop = b.prop()
+    b0, b1 = b.bvar(0), b.bvar(1)
+
+    n_even, n_odd = b.name("Even"), b.name("Odd")
+    n_ez, n_es, n_os = b.name("Even.zero"), b.name("Even.succ"), b.name("Odd.succ")
+    c_even, c_odd = b.const(n_even), b.const(n_odd)
+    nat_to_prop = b.forall(b.name("n"), c_nat, prop)
+
+    b.add_mutual_inductive(
+        num_params=0,
+        inds=[
+            (
+                n_even,
+                nat_to_prop,
+                [
+                    (n_ez, b.app(c_even, c_zero)),
+                    (
+                        n_es,
+                        b.forall(
+                            b.name("n"), c_nat,
+                            b.forall(b.name("h"), b.app(c_odd, b0), b.app(c_even, b.app(c_succ, b1))),
+                        ),
+                    ),
+                ],
+            ),
+            (
+                n_odd,
+                nat_to_prop,
+                [
+                    (
+                        n_os,
+                        b.forall(
+                            b.name("n"), c_nat,
+                            b.forall(b.name("h"), b.app(c_even, b0), b.app(c_odd, b.app(c_succ, b1))),
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        is_rec=1,
+    )
+    b.verify_exists(n_ez)
+    b.verify_exists(n_es)
+    b.verify_exists(n_os)
+    b.verify_exists(b.name("Even.rec"))
+    b.verify_exists(b.name("Odd.rec"))
+
+    n1 = b.app(c_succ, c_zero)
+    n2 = b.app(c_succ, n1)
+    pf_e2 = b.apps(b.const(n_es), n1, b.apps(b.const(n_os), c_zero, b.const(n_ez)))
+    b.add_thm(b.name("even_two"), b.app(c_even, n2), pf_e2)
+    self._check_ok(b, "Mutual inductive Even/Odd")
+
+    # Negative: mutual non-positive occurrence (BadA has (BadB -> Nat) -> BadA, BadB has BadA -> BadB)
+    b_neg = ExportBuilder()
+    n_nat2, _, _ = add_nat(b_neg)
+    c_nat2 = b_neg.const(n_nat2)
+    n_ba, n_bb = b_neg.name("BadA"), b_neg.name("BadB")
+    c_ba, c_bb = b_neg.const(n_ba), b_neg.const(n_bb)
+    b_neg.add_mutual_inductive(
+        num_params=0,
+        inds=[
+            (n_ba, b_neg.type_(0), [(b_neg.name("BadA.mk"), b_neg.arrow(b_neg.arrow(c_bb, c_nat2), c_ba))]),
+            (n_bb, b_neg.type_(0), [(b_neg.name("BadB.mk"), b_neg.arrow(c_ba, c_bb))]),
+        ],
+        is_rec=1,
+    )
+    self._check_reject(b_neg.build(), "Negative mutual positivity", expected_err=9)
+
+  def test_11_subsingleton_elim(self):
+    # Positive: False and Eq allow large elimination into Type 0
+    b = ExportBuilder()
+    n_eq, n_refl = add_eq(b)
+    n_nat, n_zero, _ = add_nat(b)
+    n_false = b.name("False")
+    c_false = b.const(n_false)
+    b.add_inductive(n_false, b.prop(), num_params=0, ctors=[], is_rec=0)
+
+    l1 = b.lvl_nat(1)
+    c_nat, c_zero = b.const(n_nat), b.const(n_zero)
+    b0, b1 = b.bvar(0), b.bvar(1)
+
+    # False.rec.{1} (fun _ => Nat) : False -> Nat
+    b.add_def(
+        b.name("false_to_nat"),
+        b.arrow(c_false, c_nat),
+        b.lam(b.name("h"), c_false, b.apps(b.const(b.name("False.rec"), [l1]), b.lam(b.name("_"), c_false, c_nat), b0)),
+    )
+    # Eq.rec.{1, 1} into Type 0: (a b : Nat) -> Eq Nat a b -> Nat
+    c_eq1 = b.const(n_eq, [l1])
+    motive = b.lam(b.name("x"), c_nat, b.lam(b.name("_"), b.apps(c_eq1, c_nat, b3 := b.bvar(3), b0), c_nat))
+    b.add_def(
+        b.name("eq_to_nat"),
+        b.forall(b.name("a"), c_nat, b.forall(b.name("b"), c_nat, b.arrow(b.apps(c_eq1, c_nat, b1, b0), c_nat))),
+        b.lam(
+            b.name("a"), c_nat,
+            b.lam(
+                b.name("b"), c_nat,
+                b.lam(
+                    b.name("h"), b.apps(c_eq1, c_nat, b1, b0),
+                    b.apps(b.const(b.name("Eq.rec"), [l1, l1]), c_nat, b.bvar(2), motive, c_zero, b1, b0),
+                ),
+            ),
+        ),
+    )
+    self._check_ok(b, "Subsingleton large elim (False & Eq into Type 0)")
+
+    # Negative: Or has 2 ctors in Prop -> large elim into Type 0 MUST be rejected!
+    b_neg = ExportBuilder()
+    n_nat2, n_zero2, _ = add_nat(b_neg)
+    c_nat2, c_zero2 = b_neg.const(n_nat2), b_neg.const(n_zero2)
+    prop = b_neg.prop()
+    nb0, nb1, nb2 = b_neg.bvar(0), b_neg.bvar(1), b_neg.bvar(2)
+    n_or = b_neg.name("Or")
+    c_or = b_neg.const(n_or)
+    b_neg.add_inductive(
+        n_or,
+        b_neg.forall(b_neg.name("a"), prop, b_neg.forall(b_neg.name("b"), prop, prop)),
+        num_params=2,
+        ctors=[
+            (b_neg.name("Or.inl"), b_neg.forall(b_neg.name("a"), prop, b_neg.forall(b_neg.name("b"), prop, b_neg.forall(b_neg.name("h"), nb1, b_neg.apps(c_or, nb2, nb1))))),
+            (b_neg.name("Or.inr"), b_neg.forall(b_neg.name("a"), prop, b_neg.forall(b_neg.name("b"), prop, b_neg.forall(b_neg.name("h"), nb0, b_neg.apps(c_or, nb2, nb1))))),
+        ],
+        is_rec=0,
+    )
+    n_true = b_neg.name("True")
+    b_neg.add_inductive(n_true, prop, num_params=0, ctors=[(b_neg.name("True.intro"), b_neg.const(n_true))], is_rec=0)
+    c_true = b_neg.const(n_true)
+    or_tt = b_neg.apps(c_or, c_true, c_true)
+    # Try to eliminate Or True True into Nat (Type 0) via Or.rec.{1}
+    b_neg.add_def(
+        b_neg.name("bad_or_elim"),
+        b_neg.arrow(or_tt, c_nat2),
+        b_neg.lam(
+            b_neg.name("h"), or_tt,
+            b_neg.apps(
+                b_neg.const(b_neg.name("Or.rec"), [b_neg.lvl_nat(1)]),
+                c_true, c_true,
+                b_neg.lam(b_neg.name("_"), or_tt, c_nat2),
+                b_neg.lam(b_neg.name("_"), c_true, c_zero2),
+                b_neg.lam(b_neg.name("_"), c_true, c_zero2),
+                nb0,
+            ),
+        ),
+    )
+    self._check_reject(b_neg.build(), "Or large elim into Type 0 rejected")
+
+  def test_12_mini_prelude_corpus(self):
+    # Full Mini-Prelude lean4export text -> pack_lean4export -> check_binary == 1, canaries intact!
+    export_text = bench_compare.build_mini_prelude_export_text()
+    packed = packer.pack_lean4export(export_text)
+    res = self.runner.check_binary(packed)
+    self.assertTrue(res.canaries_ok, "[Mini-Prelude corpus] Canaries corrupted!")
+    self.assertTrue(
+        res.ok,
+        f"[Mini-Prelude corpus] Expected ACCEPT, got ret={res.ret} err={res.err_name} "
+        f"(a={res.err_a}, b={res.err_b})",
+    )
 
   # ===========================================================================
   # ADVERSARIAL NEGATIVE SOUNDNESS TESTS (MUST BE REJECTED)

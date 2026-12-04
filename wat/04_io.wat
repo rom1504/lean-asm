@@ -153,6 +153,10 @@
     (local $off2 i32)
     (local $i i32)
     (local $res i32)
+    (local $num_inds i32)
+    (local $ind_i i32)
+    (local $inds_off i32)
+    (local $ind_rec i32)
 
     ;; Validate input buffer length (at least 12B header, at most 16 MiB)
     (if (i32.or (i32.lt_u (local.get $byte_len) (i32.const 12))
@@ -601,6 +605,49 @@
           )
 
           ;; -----------------------------------------------------------------
+          ;; 21 = EXPR_LIT_NAT_BIG: [idx][num_limbs][limb_0 ... limb_{n-1}]
+          ;; -----------------------------------------------------------------
+          (if (i32.eq (local.get $op) (i32.const 21))
+            (then
+              (if (i32.gt_u (i32.const 8) (i32.sub (local.get $end) (local.get $pos)))
+                (then (call $set_error (i32.const 12) (i32.const 21) (local.get $cmd_i)) (return (i32.const 0)))
+              )
+              (local.set $idx (i32.load (local.get $pos)))
+              (local.set $len (i32.load (i32.add (local.get $pos) (i32.const 4))))
+              (local.set $pos (i32.add (local.get $pos) (i32.const 8)))
+              (if (i32.gt_u (local.get $len) (i32.const 65536))
+                (then (call $set_error (i32.const 12) (i32.const 21) (local.get $len)) (return (i32.const 0)))
+              )
+              (local.set $padded (i32.shl (local.get $len) (i32.const 2)))
+              (if (i32.gt_u (local.get $padded) (i32.sub (local.get $end) (local.get $pos)))
+                (then (call $set_error (i32.const 12) (i32.const 21) (local.get $cmd_i)) (return (i32.const 0)))
+              )
+              (if (i32.eqz (local.get $len))
+                (then
+                  (local.set $res (call $expr_mk_lit_nat (i32.const 0) (i32.const 0)))
+                )
+                (else
+                  (if (i32.le_u (local.get $len) (i32.const 2))
+                    (then
+                      (local.set $res (call $expr_mk_lit_nat_big (local.get $pos) (local.get $len)))
+                    )
+                    (else
+                      (local.set $off (call $aux_alloc (local.get $len)))
+                      (if (i32.eqz (local.get $off)) (then (return (i32.const 0))))
+                      (memory.copy (local.get $off) (local.get $pos) (local.get $padded))
+                      (local.set $res (call $expr_mk_lit_nat_big (local.get $off) (local.get $len)))
+                    )
+                  )
+                )
+              )
+              (local.set $pos (i32.add (local.get $pos) (local.get $padded)))
+              (if (i32.eqz (local.get $res)) (then (return (i32.const 0))))
+              (if (i32.eqz (call $io_expr_set (local.get $idx) (local.get $res))) (then (return (i32.const 0))))
+              (br $handled)
+            )
+          )
+
+          ;; -----------------------------------------------------------------
           ;; 30 = DECL_AXIOM: [name_idx][ty_idx][n_lp][lp_0 ...]
           ;; -----------------------------------------------------------------
           (if (i32.eq (local.get $op) (i32.const 30))
@@ -784,6 +831,125 @@
             )
           )
 
+          ;; -----------------------------------------------------------------
+          ;; 36 = DECL_MUTUAL_IND: [num_params][is_rec][n_lp][lp_0 ...][num_inds]
+          ;;      followed by num_inds records:
+          ;;      [ind_name_idx][ind_ty_idx][n_ctors][(ctor_name_idx, ctor_ty_idx) ...]
+          ;; -----------------------------------------------------------------
+          (if (i32.eq (local.get $op) (i32.const 36))
+            (then
+              (if (i32.gt_u (i32.const 12) (i32.sub (local.get $end) (local.get $pos)))
+                (then (call $set_error (i32.const 12) (i32.const 36) (local.get $cmd_i)) (return (i32.const 0)))
+              )
+              (local.set $c (i32.load (local.get $pos)))                            ;; num_params
+              (local.set $d (i32.load (i32.add (local.get $pos) (i32.const 4))))    ;; is_rec
+              (local.set $len (i32.load (i32.add (local.get $pos) (i32.const 8))))  ;; n_lp
+              (local.set $pos (i32.add (local.get $pos) (i32.const 12)))
+              (local.set $off (call $io_read_lparams (local.get $pos) (local.get $end) (local.get $len)))
+              (if (i32.eq (local.get $off) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $pos (i32.add (local.get $pos) (i32.shl (local.get $len) (i32.const 2))))
+
+              ;; Read num_inds
+              (if (i32.gt_u (i32.const 4) (i32.sub (local.get $end) (local.get $pos)))
+                (then (call $set_error (i32.const 12) (i32.const 36) (local.get $cmd_i)) (return (i32.const 0)))
+              )
+              (local.set $num_inds (i32.load (local.get $pos)))
+              (local.set $pos (i32.add (local.get $pos) (i32.const 4)))
+              (if (i32.or (i32.eqz (local.get $num_inds)) (i32.gt_u (local.get $num_inds) (i32.const 1024)))
+                (then (call $set_error (i32.const 12) (i32.const 36) (local.get $num_inds)) (return (i32.const 0)))
+              )
+
+              ;; Allocate num_inds * 4 u32s (16 bytes each) in Aux List Arena
+              (local.set $inds_off (call $aux_alloc (i32.shl (local.get $num_inds) (i32.const 2))))
+              (if (i32.eqz (local.get $inds_off)) (then (return (i32.const 0))))
+
+              (local.set $ind_i (i32.const 0))
+              (loop $mind_loop
+                (if (i32.lt_u (local.get $ind_i) (local.get $num_inds))
+                  (then
+                    (if (i32.gt_u (i32.const 12) (i32.sub (local.get $end) (local.get $pos)))
+                      (then (call $set_error (i32.const 12) (i32.const 36) (local.get $cmd_i)) (return (i32.const 0)))
+                    )
+                    (local.set $a (call $io_name_get (i32.load (local.get $pos))))
+                    (if (i32.eq (local.get $a) (i32.const -1)) (then (return (i32.const 0))))
+                    (local.set $b (call $io_expr_get (i32.load (i32.add (local.get $pos) (i32.const 4)))))
+                    (if (i32.eqz (local.get $b)) (then (return (i32.const 0))))
+                    (local.set $e (i32.load (i32.add (local.get $pos) (i32.const 8)))) ;; n_ctors
+                    (local.set $pos (i32.add (local.get $pos) (i32.const 12)))
+                    (if (i32.gt_u (local.get $e) (i32.const 32768))
+                      (then (call $set_error (i32.const 12) (i32.const 36) (local.get $e)) (return (i32.const 0)))
+                    )
+                    (local.set $padded (i32.shl (local.get $e) (i32.const 3))) ;; n_ctors * 8 bytes
+                    (if (i32.gt_u (local.get $padded) (i32.sub (local.get $end) (local.get $pos)))
+                      (then (call $set_error (i32.const 12) (i32.const 36) (local.get $cmd_i)) (return (i32.const 0)))
+                    )
+                    (if (local.get $e)
+                      (then
+                        (local.set $off2 (call $aux_alloc (i32.shl (local.get $e) (i32.const 1))))
+                        (if (i32.eqz (local.get $off2)) (then (return (i32.const 0))))
+                        (local.set $i (i32.const 0))
+                        (loop $mctor_loop
+                          (if (i32.lt_u (local.get $i) (local.get $e))
+                            (then
+                              (local.set $f (call $io_name_get (i32.load (i32.add (local.get $pos) (i32.shl (local.get $i) (i32.const 3))))))
+                              (if (i32.eq (local.get $f) (i32.const -1)) (then (return (i32.const 0))))
+                              (local.set $res (call $io_expr_get (i32.load (i32.add (i32.add (local.get $pos) (i32.shl (local.get $i) (i32.const 3))) (i32.const 4)))))
+                              (if (i32.eqz (local.get $res)) (then (return (i32.const 0))))
+                              (i32.store (i32.add (local.get $off2) (i32.shl (local.get $i) (i32.const 3))) (local.get $f))
+                              (i32.store (i32.add (i32.add (local.get $off2) (i32.shl (local.get $i) (i32.const 3))) (i32.const 4)) (local.get $res))
+                              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                              (br $mctor_loop)
+                            )
+                          )
+                        )
+                        (local.set $pos (i32.add (local.get $pos) (local.get $padded)))
+                      )
+                      (else
+                        (local.set $off2 (i32.const 0))
+                      )
+                    )
+                    (local.set $ind_rec (i32.add (local.get $inds_off) (i32.shl (local.get $ind_i) (i32.const 4))))
+                    (i32.store (local.get $ind_rec) (local.get $a))
+                    (i32.store (i32.add (local.get $ind_rec) (i32.const 4)) (local.get $b))
+                    (i32.store (i32.add (local.get $ind_rec) (i32.const 8)) (local.get $off2))
+                    (i32.store (i32.add (local.get $ind_rec) (i32.const 12)) (local.get $e))
+                    (local.set $ind_i (i32.add (local.get $ind_i) (i32.const 1)))
+                    (br $mind_loop)
+                  )
+                )
+              )
+
+              (if (i32.eqz (call $add_mutual_inductive
+                             (local.get $off) (local.get $len)
+                             (local.get $c) (local.get $inds_off)
+                             (local.get $num_inds) (local.get $d)))
+                (then (return (i32.const 0)))
+              )
+              (br $handled)
+            )
+          )
+
+          ;; -----------------------------------------------------------------
+          ;; 37 = DECL_VERIFY_EXISTS: [name_idx]
+          ;; -----------------------------------------------------------------
+          (if (i32.eq (local.get $op) (i32.const 37))
+            (then
+              (if (i32.gt_u (i32.const 4) (i32.sub (local.get $end) (local.get $pos)))
+                (then (call $set_error (i32.const 12) (i32.const 37) (local.get $cmd_i)) (return (i32.const 0)))
+              )
+              (local.set $a (call $io_name_get (i32.load (local.get $pos))))
+              (if (i32.eq (local.get $a) (i32.const -1)) (then (return (i32.const 0))))
+              (local.set $pos (i32.add (local.get $pos) (i32.const 4)))
+              (if (i32.eqz (call $env_find (local.get $a)))
+                (then
+                  (call $set_error (i32.const 2) (local.get $a) (local.get $cmd_i))
+                  (return (i32.const 0))
+                )
+              )
+              (br $handled)
+            )
+          )
+
           ;; Unknown opcode
           (call $set_error (i32.const 12) (local.get $op) (local.get $cmd_i))
           (return (i32.const 0))
@@ -828,22 +994,28 @@
   (export "expr_mk_lam"       (func $expr_mk_lam))
   (export "expr_mk_forall"    (func $expr_mk_forall))
   (export "expr_mk_let"       (func $expr_mk_let))
-  (export "expr_mk_lit_nat"   (func $expr_mk_lit_nat))
-  (export "expr_mk_lit_str"   (func $expr_mk_lit_str))
-  (export "expr_mk_proj"      (func $expr_mk_proj))
-  (export "expr_mk_mdata"     (func $expr_mk_mdata))
-  (export "expr_instantiate1" (func $expr_instantiate1))
+  (export "expr_mk_lit_nat"     (func $expr_mk_lit_nat))
+  (export "expr_mk_lit_nat_big" (func $expr_mk_lit_nat_big))
+  (export "expr_mk_lit_str"     (func $expr_mk_lit_str))
+  (export "expr_mk_proj"        (func $expr_mk_proj))
+  (export "expr_mk_mdata"       (func $expr_mk_mdata))
+  (export "expr_instantiate1"   (func $expr_instantiate1))
+  (export "nat_add"             (func $nat_add))
+  (export "nat_mul"             (func $nat_mul))
+  (export "nat_pow"             (func $nat_pow))
+  (export "nat_beq"             (func $nat_beq))
 
   ;; Track 2: Reduction & DefEq
   (export "whnf"       (func $whnf))
   (export "is_def_eq"  (func $is_def_eq))
 
   ;; Track 3: Type Checker & Environment
-  (export "infer_type"    (func $infer_type))
-  (export "env_find"      (func $env_find))
-  (export "add_axiom"     (func $add_axiom))
-  (export "add_def"       (func $add_def))
-  (export "add_thm"       (func $add_thm))
-  (export "add_opaque"    (func $add_opaque))
-  (export "add_inductive" (func $add_inductive))
-  (export "add_quot"      (func $add_quot))
+  (export "infer_type"           (func $infer_type))
+  (export "env_find"             (func $env_find))
+  (export "add_axiom"            (func $add_axiom))
+  (export "add_def"              (func $add_def))
+  (export "add_thm"              (func $add_thm))
+  (export "add_opaque"           (func $add_opaque))
+  (export "add_inductive"        (func $add_inductive))
+  (export "add_mutual_inductive" (func $add_mutual_inductive))
+  (export "add_quot"             (func $add_quot))

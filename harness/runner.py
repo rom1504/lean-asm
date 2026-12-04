@@ -75,33 +75,114 @@ class RunResult:
 class KernelRunner:
   """Manages a Wasmtime instance of the lean-asm kernel with full instrumentation."""
 
+  @staticmethod
+  def _load_wasm_bytes(
+      wasm_bytes: Optional[bytes] = None,
+      wasm_path: Optional[Path | str] = None,
+  ) -> bytes:
+    if wasm_bytes is not None:
+      return wasm_bytes
+    if wasm_path is not None:
+      return Path(wasm_path).read_bytes()
+    default_wasm = _build.BUILD_DIR / "lean_kernel.wasm"
+    if default_wasm.exists():
+      return default_wasm.read_bytes()
+    assembled, _ = _build.assemble()
+    return assembled
+
+  @staticmethod
+  def _make_config(consume_fuel: bool = True, opt_level: str = "speed") -> wasmtime.Config:
+    cfg = wasmtime.Config()
+    if consume_fuel:
+      cfg.consume_fuel = True
+    if opt_level:
+      cfg.cranelift_opt_level = opt_level
+    return cfg
+
+  @classmethod
+  def precompile_aot(
+      cls,
+      wasm_bytes: Optional[bytes] = None,
+      wasm_path: Optional[Path | str] = None,
+      consume_fuel: bool = False,
+      opt_level: str = "speed",
+      out_path: Optional[Path | str] = None,
+  ) -> bytes:
+    """Precompile Wasm module to native AOT artifact bytes via Wasmtime Module.serialize."""
+    raw_wasm = cls._load_wasm_bytes(wasm_bytes=wasm_bytes, wasm_path=wasm_path)
+    cfg = cls._make_config(consume_fuel=consume_fuel, opt_level=opt_level)
+    engine = wasmtime.Engine(cfg)
+    module = wasmtime.Module(engine, raw_wasm)
+    aot_bytes = bytes(module.serialize())
+    if out_path is not None:
+      Path(out_path).write_bytes(aot_bytes)
+    return aot_bytes
+
+  @classmethod
+  def from_aot(
+      cls,
+      aot_bytes: Optional[bytes] = None,
+      aot_path: Optional[Path | str] = None,
+      wasm_bytes: Optional[bytes] = None,
+      wasm_path: Optional[Path | str] = None,
+      consume_fuel: bool = False,
+      default_fuel: int = DEFAULT_FUEL,
+      opt_level: str = "speed",
+  ) -> "KernelRunner":
+    """Instantiate KernelRunner from precompiled Wasmtime AOT bytes or file."""
+    if aot_bytes is None:
+      if aot_path is not None and Path(aot_path).exists():
+        aot_bytes = Path(aot_path).read_bytes()
+      else:
+        aot_bytes = cls.precompile_aot(
+            wasm_bytes=wasm_bytes,
+            wasm_path=wasm_path,
+            consume_fuel=consume_fuel,
+            opt_level=opt_level,
+            out_path=aot_path,
+        )
+    return cls(
+        wasm_bytes=wasm_bytes,
+        wasm_path=wasm_path,
+        consume_fuel=consume_fuel,
+        default_fuel=default_fuel,
+        opt_level=opt_level,
+        aot_bytes=aot_bytes,
+    )
+
   def __init__(
       self,
       wasm_bytes: Optional[bytes] = None,
       wasm_path: Optional[Path | str] = None,
       consume_fuel: bool = True,
       default_fuel: int = DEFAULT_FUEL,
+      opt_level: str = "speed",
+      aot_bytes: Optional[bytes] = None,
   ):
-    if wasm_bytes is None:
-      if wasm_path is not None:
-        wasm_bytes = Path(wasm_path).read_bytes()
-      else:
-        default_wasm = _build.BUILD_DIR / "lean_kernel.wasm"
-        if default_wasm.exists():
-          wasm_bytes = default_wasm.read_bytes()
-        else:
-          wasm_bytes, _ = _build.assemble()
-
-    self.wasm_bytes = wasm_bytes
-    self.wasm_size = len(wasm_bytes)
     self.consume_fuel = consume_fuel
     self.default_fuel = default_fuel
+    self.opt_level = opt_level
+    self.is_aot = aot_bytes is not None
 
-    cfg = wasmtime.Config()
-    if consume_fuel:
-      cfg.consume_fuel = True
+    cfg = self._make_config(consume_fuel=consume_fuel, opt_level=opt_level)
     self.engine = wasmtime.Engine(cfg)
-    self.module = wasmtime.Module(self.engine, wasm_bytes)
+
+    t0 = time.perf_counter()
+    if aot_bytes is not None:
+      self.aot_bytes = aot_bytes
+      self.aot_size = len(aot_bytes)
+      self.wasm_bytes = wasm_bytes or b""
+      self.wasm_size = len(self.wasm_bytes)
+      self.module = wasmtime.Module.deserialize(self.engine, aot_bytes)
+    else:
+      raw_wasm = self._load_wasm_bytes(wasm_bytes=wasm_bytes, wasm_path=wasm_path)
+      self.wasm_bytes = raw_wasm
+      self.wasm_size = len(raw_wasm)
+      self.aot_bytes = b""
+      self.aot_size = 0
+      self.module = wasmtime.Module(self.engine, raw_wasm)
+    self.load_ms = (time.perf_counter() - t0) * 1000.0
+
     self.store = wasmtime.Store(self.engine)
     if consume_fuel:
       self.store.set_fuel(default_fuel)

@@ -27,12 +27,15 @@ OP_EXPR_LIT_NAT = 17
 OP_EXPR_LIT_STR = 18
 OP_EXPR_PROJ = 19
 OP_EXPR_MDATA = 20
+OP_EXPR_LIT_NAT_BIG = 21
 OP_DECL_AXIOM = 30
 OP_DECL_DEF = 31
 OP_DECL_THM = 32
 OP_DECL_OPAQUE = 33
 OP_DECL_QUOT = 34
 OP_DECL_IND = 35
+OP_DECL_MUTUAL_IND = 36
+OP_DECL_VERIFY_EXISTS = 37
 
 # BinderInfo
 BI_DEFAULT = 0
@@ -52,6 +55,33 @@ def _pad4(b: bytes) -> bytes:
 
 def _u32(*vals: int) -> bytes:
   return struct.pack(f"<{len(vals)}I", *(v & 0xFFFFFFFF for v in vals))
+
+
+def _int_to_limbs(val: int) -> List[int]:
+  if val < 0:
+    raise ValueError(f"Nat literal cannot be negative: {val}")
+  if val == 0:
+    return [0]
+  limbs: List[int] = []
+  v = val
+  while v > 0:
+    limbs.append(v & 0xFFFFFFFF)
+    v >>= 32
+  return limbs
+
+
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _decode_els_args(args: List[str]) -> bytes:
+  """Decode lean4export #ELS arguments (space-separated hex bytes, contiguous hex, or UTF-8)."""
+  if not args:
+    return b""
+  if all(len(tok) == 2 and all(c in _HEX_CHARS for c in tok) for tok in args):
+    return bytes(int(tok, 16) for tok in args)
+  if len(args) == 1 and len(args[0]) % 2 == 0 and all(c in _HEX_CHARS for c in args[0]):
+    return bytes.fromhex(args[0])
+  return " ".join(args).encode("utf-8")
 
 
 class ExportBuilder:
@@ -257,6 +287,10 @@ class ExportBuilder:
     return idx
 
   def lit_nat(self, val: int) -> int:
+    if val < 0:
+      raise ValueError(f"Nat literal cannot be negative: {val}")
+    if val >= (1 << 64):
+      return self.lit_nat_big(val)
     lo = val & 0xFFFFFFFF
     hi = (val >> 32) & 0xFFFFFFFF
     key = ("lit_nat", lo, hi)
@@ -265,6 +299,23 @@ class ExportBuilder:
     idx = self._next_expr
     self._next_expr += 1
     self._cmds.append(_u32(OP_EXPR_LIT_NAT, idx, lo, hi))
+    if self.dedup:
+      self._expr_cache[key] = idx
+    return idx
+
+  def lit_nat_big(self, val: int) -> int:
+    """Emit EXPR_LIT_NAT if val < 2^64, else EXPR_LIT_NAT_BIG with little-endian 32-bit limbs."""
+    if val < 0:
+      raise ValueError(f"Nat literal cannot be negative: {val}")
+    if val < (1 << 64):
+      return self.lit_nat(val)
+    limbs = tuple(_int_to_limbs(val))
+    key = ("lit_nat_big", limbs)
+    if self.dedup and key in self._expr_cache:
+      return self._expr_cache[key]
+    idx = self._next_expr
+    self._next_expr += 1
+    self._cmds.append(_u32(OP_EXPR_LIT_NAT_BIG, idx, len(limbs), *limbs))
     if self.dedup:
       self._expr_cache[key] = idx
     return idx
@@ -366,6 +417,33 @@ class ExportBuilder:
     )
     self.decl_count += 1
 
+  def add_mutual_inductive(
+      self,
+      num_params: int,
+      inds: Sequence[Tuple[int, int, Sequence[Tuple[int, int]]]],
+      is_rec: int = 1,
+      lparams: Sequence[int] = (),
+  ) -> None:
+    """Emit DECL_MUTUAL_IND for a block of mutually inductive types.
+
+    inds: sequence of (ind_name_idx, ind_ty_idx, [(ctor_name_idx, ctor_ty_idx), ...]).
+    """
+    lp = tuple(lparams)
+    payload: List[int] = [OP_DECL_MUTUAL_IND, num_params, is_rec, len(lp), *lp, len(inds)]
+    for ind_name, ind_ty, ctors in inds:
+      payload.append(ind_name)
+      payload.append(ind_ty)
+      payload.append(len(ctors))
+      for cn, ct in ctors:
+        payload.append(cn)
+        payload.append(ct)
+    self._cmds.append(_u32(*payload))
+    self.decl_count += len(inds)
+
+  def verify_exists(self, name_idx: int) -> None:
+    """Emit DECL_VERIFY_EXISTS to assert that name_idx is registered in the environment."""
+    self._cmds.append(_u32(OP_DECL_VERIFY_EXISTS, name_idx))
+
   def build(self) -> bytes:
     header = _u32(MAGIC, VERSION, len(self._cmds))
     return header + b"".join(self._cmds)
@@ -379,9 +457,107 @@ _BINFO_MAP = {
 }
 
 
+def _try_parse_real_lean4export_ind(args: List[str]):
+  """Try to parse a standard lean4export #IND line.
+
+  Format:
+    #IND <name> <ty> <isReflexive> <isRecursive> <numNested> <numParams> <numIndices>
+         <numAll> <all_0 ...> <numCtors> <ctor_0 ...> <isUnsafe> <lparams...>
+
+  Returns dict on match, or None if this looks like the compact single-inductive format.
+  """
+  if len(args) < 10:
+    return None
+  if args[2] not in ("0", "1") or args[3] not in ("0", "1"):
+    return None
+  try:
+    name_idx = int(args[0])
+    ty_idx = int(args[1])
+    is_rec = int(args[3])
+    num_params = int(args[5])
+    num_all = int(args[7])
+    if num_all < 1 or 8 + num_all >= len(args):
+      return None
+    all_names = tuple(int(x) for x in args[8 : 8 + num_all])
+    if name_idx not in all_names:
+      return None
+    pos = 8 + num_all
+    num_ctors = int(args[pos])
+    pos += 1
+    if pos + num_ctors >= len(args):
+      return None
+    ctor_names = [int(x) for x in args[pos : pos + num_ctors]]
+    pos += num_ctors
+    if args[pos] not in ("0", "1"):
+      return None
+    pos += 1
+    lparams = [int(x) for x in args[pos:]]
+    return {
+        "name": name_idx,
+        "ty": ty_idx,
+        "is_rec": is_rec,
+        "num_params": num_params,
+        "all_names": all_names,
+        "ctor_names": ctor_names,
+        "lparams": lparams,
+    }
+  except ValueError:
+    return None
+
+
+def _emit_pending_ind_group(group: dict, cmds: List[bytes]) -> None:
+  """Emit DECL_IND or DECL_MUTUAL_IND for a completed real-lean4export inductive group."""
+  all_names = group["all_names"]
+  num_params = group["num_params"]
+  is_rec = group["is_rec"]
+  lps = group["lparams"]
+  inds_seen = group["inds"]
+  ctor_types = group["ctor_types"]
+
+  if len(all_names) == 1:
+    iname = all_names[0]
+    ity, cnames = inds_seen[iname]
+    ctors_flat: List[int] = []
+    for cn in cnames:
+      ctors_flat.append(cn)
+      ctors_flat.append(ctor_types[cn])
+    cmds.append(
+        _u32(
+            OP_DECL_IND,
+            iname,
+            ity,
+            num_params,
+            is_rec,
+            len(lps),
+            *lps,
+            len(cnames),
+            *ctors_flat,
+        )
+    )
+  else:
+    payload: List[int] = [OP_DECL_MUTUAL_IND, num_params, is_rec, len(lps), *lps, len(all_names)]
+    for iname in all_names:
+      ity, cnames = inds_seen[iname]
+      payload.append(iname)
+      payload.append(ity)
+      payload.append(len(cnames))
+      for cn in cnames:
+        payload.append(cn)
+        payload.append(ctor_types[cn])
+    cmds.append(_u32(*payload))
+
+  for cn in group["deferred_verify_ctors"]:
+    cmds.append(_u32(OP_DECL_VERIFY_EXISTS, cn))
+
+
 def pack_lean4export(text: str) -> bytes:
   """Parse a lean4export text stream into the Compact Binary Export Format."""
   cmds: List[bytes] = []
+  # Pending real-lean4export inductive groups keyed by tuple(all_names)
+  pending_groups: dict = {}
+  # Map from ctor_name_idx -> group key for pending groups
+  pending_ctor_to_group: dict = {}
+
   for raw_line in text.splitlines():
     line = raw_line.strip()
     if not line or line.startswith("--"):
@@ -439,9 +615,15 @@ def pack_lean4export(text: str) -> bytes:
       cmds.append(_u32(OP_EXPR_LET, idx, int(args[0]), int(args[1]), int(args[2]), int(args[3])))
     elif tag == "#ELN":
       val = int(args[0])
-      cmds.append(_u32(OP_EXPR_LIT_NAT, idx, val & 0xFFFFFFFF, (val >> 32) & 0xFFFFFFFF))
+      if val < 0:
+        raise ValueError(f"Negative #ELN literal: {val}")
+      if val < (1 << 64):
+        cmds.append(_u32(OP_EXPR_LIT_NAT, idx, val & 0xFFFFFFFF, (val >> 32) & 0xFFFFFFFF))
+      else:
+        limbs = _int_to_limbs(val)
+        cmds.append(_u32(OP_EXPR_LIT_NAT_BIG, idx, len(limbs), *limbs))
     elif tag == "#ELS":
-      raw = bytes.fromhex(args[0]) if all(c in "0123456789abcdefABCDEF" for c in args[0]) and len(args[0]) % 2 == 0 else args[0].encode("utf-8")
+      raw = _decode_els_args(args)
       cmds.append(_u32(OP_EXPR_LIT_STR, idx, len(raw)) + _pad4(raw))
     elif tag == "#EJ":
       cmds.append(_u32(OP_EXPR_PROJ, idx, int(args[0]), int(args[1]), int(args[2])))
@@ -481,32 +663,103 @@ def pack_lean4export(text: str) -> bytes:
       cmds.append(_u32(OP_DECL_OPAQUE, name_idx, ty_idx, val_idx, len(lps), *lps))
     elif tag == "#QUOT":
       cmds.append(_u32(OP_DECL_QUOT))
+    elif tag == "#MUTIND":
+      # #MUTIND <num_params> <is_rec> <n_lp> <lp...> <num_inds>
+      #         [<ind_name> <ind_ty> <n_ctors> <c_name c_ty ...>]...
+      num_params = int(args[0])
+      is_rec = int(args[1])
+      n_lp = int(args[2])
+      lps = [int(x) for x in args[3 : 3 + n_lp]]
+      pos = 3 + n_lp
+      num_inds = int(args[pos])
+      pos += 1
+      payload: List[int] = [OP_DECL_MUTUAL_IND, num_params, is_rec, n_lp, *lps, num_inds]
+      for _ in range(num_inds):
+        ind_name = int(args[pos])
+        ind_ty = int(args[pos + 1])
+        n_ctors = int(args[pos + 2])
+        pos += 3
+        ctors_flat = [int(x) for x in args[pos : pos + 2 * n_ctors]]
+        pos += 2 * n_ctors
+        payload.extend([ind_name, ind_ty, n_ctors, *ctors_flat])
+      cmds.append(_u32(*payload))
     elif tag == "#IND":
-      # #IND <name> <ty> <num_params> <is_rec> <n_lp> <lp...> <n_ctors> <c_name c_ty ...>
-      name_idx = int(args[0])
-      ty_idx = int(args[1])
-      num_params = int(args[2])
-      is_rec = int(args[3])
-      n_lp = int(args[4])
-      lps = [int(x) for x in args[5 : 5 + n_lp]]
-      pos = 5 + n_lp
-      n_ctors = int(args[pos])
-      ctors_flat = [int(x) for x in args[pos + 1 : pos + 1 + 2 * n_ctors]]
-      cmds.append(
-          _u32(
-              OP_DECL_IND,
-              name_idx,
-              ty_idx,
-              num_params,
-              is_rec,
-              n_lp,
-              *lps,
-              n_ctors,
-              *ctors_flat,
-          )
-      )
+      real_ind = _try_parse_real_lean4export_ind(args)
+      if real_ind is not None:
+        gkey = real_ind["all_names"]
+        grp = pending_groups.get(gkey)
+        if grp is None:
+          grp = {
+              "all_names": gkey,
+              "num_params": real_ind["num_params"],
+              "is_rec": real_ind["is_rec"],
+              "lparams": real_ind["lparams"],
+              "inds": {},
+              "needed_ctors": set(),
+              "ctor_types": {},
+              "deferred_verify_ctors": [],
+          }
+          pending_groups[gkey] = grp
+        else:
+          grp["is_rec"] = grp["is_rec"] or real_ind["is_rec"]
+        grp["inds"][real_ind["name"]] = (real_ind["ty"], real_ind["ctor_names"])
+        for cn in real_ind["ctor_names"]:
+          grp["needed_ctors"].add(cn)
+          pending_ctor_to_group[cn] = gkey
+        if len(grp["inds"]) == len(gkey) and grp["needed_ctors"].issubset(grp["ctor_types"].keys()):
+          _emit_pending_ind_group(grp, cmds)
+          for cn in grp["needed_ctors"]:
+            pending_ctor_to_group.pop(cn, None)
+          del pending_groups[gkey]
+      else:
+        # Compact format: #IND <name> <ty> <num_params> <is_rec> <n_lp> <lp...> <n_ctors> <c_name c_ty ...>
+        name_idx = int(args[0])
+        ty_idx = int(args[1])
+        num_params = int(args[2])
+        is_rec = int(args[3])
+        n_lp = int(args[4])
+        lps = [int(x) for x in args[5 : 5 + n_lp]]
+        pos = 5 + n_lp
+        n_ctors = int(args[pos])
+        ctors_flat = [int(x) for x in args[pos + 1 : pos + 1 + 2 * n_ctors]]
+        cmds.append(
+            _u32(
+                OP_DECL_IND,
+                name_idx,
+                ty_idx,
+                num_params,
+                is_rec,
+                n_lp,
+                *lps,
+                n_ctors,
+                *ctors_flat,
+            )
+        )
+    elif tag == "#CTOR":
+      ctor_name = int(args[0])
+      gkey = pending_ctor_to_group.get(ctor_name)
+      if gkey is not None and gkey in pending_groups:
+        grp = pending_groups[gkey]
+        grp["ctor_types"][ctor_name] = int(args[1])
+        grp["deferred_verify_ctors"].append(ctor_name)
+        if len(grp["inds"]) == len(gkey) and grp["needed_ctors"].issubset(grp["ctor_types"].keys()):
+          _emit_pending_ind_group(grp, cmds)
+          for cn in grp["needed_ctors"]:
+            pending_ctor_to_group.pop(cn, None)
+          del pending_groups[gkey]
+      else:
+        cmds.append(_u32(OP_DECL_VERIFY_EXISTS, ctor_name))
+    elif tag == "#REC":
+      cmds.append(_u32(OP_DECL_VERIFY_EXISTS, int(args[0])))
     else:
       raise ValueError(f"Unsupported lean4export tag: {tag} in line: {line}")
+
+  if pending_groups:
+    missing = [
+        (gkey, sorted(grp["needed_ctors"] - set(grp["ctor_types"].keys())))
+        for gkey, grp in pending_groups.items()
+    ]
+    raise ValueError(f"Incomplete #IND block(s) missing #CTOR definitions: {missing}")
 
   return _u32(MAGIC, VERSION, len(cmds)) + b"".join(cmds)
 
@@ -587,6 +840,10 @@ def unpack_binary(data: bytes) -> dict:
       records.append(("EXPR_PROJ", *read_u32(4)))
     elif op == OP_EXPR_MDATA:
       records.append(("EXPR_MDATA", *read_u32(2)))
+    elif op == OP_EXPR_LIT_NAT_BIG:
+      idx, n_limbs = read_u32(2)
+      limbs = read_u32_list(n_limbs)
+      records.append(("EXPR_LIT_NAT_BIG", idx, limbs))
     elif op == OP_DECL_AXIOM:
       name_idx, ty_idx, n_lp = read_u32(3)
       lps = read_u32_list(n_lp)
@@ -611,6 +868,18 @@ def unpack_binary(data: bytes) -> dict:
       n_ctors = read_u32()
       ctors = [read_u32(2) for _ in range(n_ctors)]
       records.append(("DECL_IND", name_idx, ty_idx, num_params, is_rec, lps, ctors))
+    elif op == OP_DECL_MUTUAL_IND:
+      num_params, is_rec, n_lp = read_u32(3)
+      lps = read_u32_list(n_lp)
+      num_inds = read_u32()
+      inds = []
+      for _ in range(num_inds):
+        ind_name, ind_ty, n_ctors = read_u32(3)
+        ctors = [read_u32(2) for _ in range(n_ctors)]
+        inds.append((ind_name, ind_ty, ctors))
+      records.append(("DECL_MUTUAL_IND", num_params, is_rec, lps, inds))
+    elif op == OP_DECL_VERIFY_EXISTS:
+      records.append(("DECL_VERIFY_EXISTS", read_u32()))
     else:
       raise ValueError(f"Unknown opcode {op} at offset {pos - 4}")
 
