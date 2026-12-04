@@ -17,10 +17,30 @@ STUBS_WAT = r"""
   ;; ===========================================================================
   ;; Minimal Track 1 & Track 3 stubs for Track 2 unit tests
   ;; ===========================================================================
-  (func $stub_name_mk_str (param $parent i32) (param $str_off i32) (result i32)
+  (func $name_mk_str (param $parent i32) (param $str_off i32) (result i32)
+    (local $i i32)
+    (local $cnt i32)
     (local $id i32)
     (local $addr i32)
-    (local.set $id (global.get $g_name_cnt))
+    ;; Deduplicate against existing names so interned names match canonical NameIds
+    (local.set $cnt (global.get $g_name_cnt))
+    (local.set $i (i32.const 1))
+    (block $done
+      (loop $lp
+        (br_if $done (i32.ge_u (local.get $i) (local.get $cnt)))
+        (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $i) (i32.const 4))))
+        (if (i32.and
+              (i32.eq (i32.load (local.get $addr)) (i32.const 1))
+              (i32.and
+                (i32.eq (i32.load (i32.add (local.get $addr) (i32.const 4))) (local.get $parent))
+                (call $r2_str_eq (i32.load (i32.add (local.get $addr) (i32.const 8))) (local.get $str_off))))
+          (then (return (local.get $i)))
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $lp)
+      )
+    )
+    (local.set $id (local.get $cnt))
     (global.set $g_name_cnt (i32.add (local.get $id) (i32.const 1)))
     (local.set $addr (i32.add (i32.const 0x00200000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (i32.const 1)) ;; tag = Str
@@ -365,6 +385,113 @@ STUBS_WAT = r"""
     (i32.const 0)
   )
 
+  ;; Minimal Track 1 $nat_* stubs (64-bit i64 arithmetic for standalone Track 2 tests)
+  (func $stub_nat_u64 (param $e i32) (result i64)
+    (i64.or
+      (i64.extend_i32_u (call $r2_expr_a (local.get $e)))
+      (i64.shl (i64.extend_i32_u (call $r2_expr_b (local.get $e))) (i64.const 32)))
+  )
+  (func $stub_nat_from_u64 (param $v i64) (result i32)
+    (call $expr_mk_lit_nat
+      (i32.wrap_i64 (local.get $v))
+      (i32.wrap_i64 (i64.shr_u (local.get $v) (i64.const 32))))
+  )
+  (func $nat_is_zero (param $e i32) (result i32)
+    (i64.eqz (call $stub_nat_u64 (local.get $e)))
+  )
+  (func $nat_succ (param $e i32) (result i32)
+    (call $stub_nat_from_u64 (i64.add (call $stub_nat_u64 (local.get $e)) (i64.const 1)))
+  )
+  (func $nat_pred (param $e i32) (result i32)
+    (local $v i64)
+    (local.set $v (call $stub_nat_u64 (local.get $e)))
+    (if (i64.eqz (local.get $v)) (then (return (call $expr_mk_lit_nat (i32.const 0) (i32.const 0)))))
+    (call $stub_nat_from_u64 (i64.sub (local.get $v) (i64.const 1)))
+  )
+  (func $nat_add (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.add (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_sub (param $e1 i32) (param $e2 i32) (result i32)
+    (local $a i64) (local $b i64)
+    (local.set $a (call $stub_nat_u64 (local.get $e1)))
+    (local.set $b (call $stub_nat_u64 (local.get $e2)))
+    (if (i64.le_u (local.get $a) (local.get $b))
+      (then (return (call $expr_mk_lit_nat (i32.const 0) (i32.const 0))))
+    )
+    (call $stub_nat_from_u64 (i64.sub (local.get $a) (local.get $b)))
+  )
+  (func $nat_mul (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.mul (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_div (param $e1 i32) (param $e2 i32) (result i32)
+    (local $b i64)
+    (local.set $b (call $stub_nat_u64 (local.get $e2)))
+    (if (i64.eqz (local.get $b)) (then (return (call $expr_mk_lit_nat (i32.const 0) (i32.const 0)))))
+    (call $stub_nat_from_u64 (i64.div_u (call $stub_nat_u64 (local.get $e1)) (local.get $b)))
+  )
+  (func $nat_mod (param $e1 i32) (param $e2 i32) (result i32)
+    (local $a i64) (local $b i64)
+    (local.set $a (call $stub_nat_u64 (local.get $e1)))
+    (local.set $b (call $stub_nat_u64 (local.get $e2)))
+    (if (i64.eqz (local.get $b)) (then (return (local.get $e1))))
+    (call $stub_nat_from_u64 (i64.rem_u (local.get $a) (local.get $b)))
+  )
+  (func $nat_pow (param $e1 i32) (param $e2 i32) (result i32)
+    (local $base i64) (local $exp i64) (local $acc i64)
+    (local.set $base (call $stub_nat_u64 (local.get $e1)))
+    (local.set $exp (call $stub_nat_u64 (local.get $e2)))
+    (if (i64.gt_u (local.get $exp) (i64.const 65536)) (then (return (i32.const 0))))
+    (local.set $acc (i64.const 1))
+    (block $done
+      (loop $lp
+        (br_if $done (i64.eqz (local.get $exp)))
+        (if (i64.ne (i64.and (local.get $exp) (i64.const 1)) (i64.const 0))
+          (then (local.set $acc (i64.mul (local.get $acc) (local.get $base))))
+        )
+        (local.set $base (i64.mul (local.get $base) (local.get $base)))
+        (local.set $exp (i64.shr_u (local.get $exp) (i64.const 1)))
+        (br $lp)
+      )
+    )
+    (call $stub_nat_from_u64 (local.get $acc))
+  )
+  (func $nat_gcd (param $e1 i32) (param $e2 i32) (result i32)
+    (local $a i64) (local $b i64) (local $t i64)
+    (local.set $a (call $stub_nat_u64 (local.get $e1)))
+    (local.set $b (call $stub_nat_u64 (local.get $e2)))
+    (block $done
+      (loop $lp
+        (br_if $done (i64.eqz (local.get $b)))
+        (local.set $t (i64.rem_u (local.get $a) (local.get $b)))
+        (local.set $a (local.get $b))
+        (local.set $b (local.get $t))
+        (br $lp)
+      )
+    )
+    (call $stub_nat_from_u64 (local.get $a))
+  )
+  (func $nat_beq (param $e1 i32) (param $e2 i32) (result i32)
+    (i64.eq (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2)))
+  )
+  (func $nat_ble (param $e1 i32) (param $e2 i32) (result i32)
+    (i64.le_u (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2)))
+  )
+  (func $nat_land (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.and (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_lor (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.or (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_xor (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.xor (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_shift_left (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.shl (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+  (func $nat_shift_right (param $e1 i32) (param $e2 i32) (result i32)
+    (call $stub_nat_from_u64 (i64.shr_u (call $stub_nat_u64 (local.get $e1)) (call $stub_nat_u64 (local.get $e2))))
+  )
+
   ;; Helper to allocate a Decl slot and return its DeclId
   (func $stub_alloc_decl (result i32)
     (local $id i32)
@@ -385,7 +512,7 @@ STUBS_WAT = r"""
   (export "bump_cache_epoch" (func $bump_cache_epoch))
   (export "lctx_push" (func $lctx_push))
   (export "lctx_pop" (func $lctx_pop))
-  (export "name_mk_str" (func $stub_name_mk_str))
+  (export "name_mk_str" (func $name_mk_str))
   (export "level_mk_succ" (func $stub_level_mk_succ))
   (export "level_mk_param" (func $stub_level_mk_param))
   (export "expr_mk_bvar" (func $expr_mk_bvar))
@@ -821,6 +948,289 @@ def test_quot_eta_alpha_str():
   print("PASS: test_quot_eta_alpha_str")
 
 
+def test_nat_fast_paths():
+  k = KernelHarness()
+
+  def lit(n):
+    return k.call("expr_mk_lit_nat", n & 0xFFFFFFFF, (n >> 32) & 0xFFFFFFFF)
+
+  def lit_val(e):
+    assert k.expr_tag(e) == 8, f"expected LitNat (8), got tag {k.expr_tag(e)}"
+    return k.expr_a(e) | (k.expr_b(e) << 32)
+
+  c_zero = k.call("expr_mk_const", k.mk_name("Nat.zero"), 0, 0)
+  c_succ = k.call("expr_mk_const", k.mk_name("Nat.succ"), 0, 0)
+  c_pred = k.call("expr_mk_const", k.mk_name("Nat.pred"), 0, 0)
+  c_add = k.call("expr_mk_const", k.mk_name("Nat.add"), 0, 0)
+  c_sub = k.call("expr_mk_const", k.mk_name("Nat.sub"), 0, 0)
+  c_mul = k.call("expr_mk_const", k.mk_name("Nat.mul"), 0, 0)
+  c_div = k.call("expr_mk_const", k.mk_name("Nat.div"), 0, 0)
+  c_mod = k.call("expr_mk_const", k.mk_name("Nat.mod"), 0, 0)
+  c_pow = k.call("expr_mk_const", k.mk_name("Nat.pow"), 0, 0)
+  c_gcd = k.call("expr_mk_const", k.mk_name("Nat.gcd"), 0, 0)
+  c_beq = k.call("expr_mk_const", k.mk_name("Nat.beq"), 0, 0)
+  c_ble = k.call("expr_mk_const", k.mk_name("Nat.ble"), 0, 0)
+  c_land = k.call("expr_mk_const", k.mk_name("Nat.land"), 0, 0)
+  c_lor = k.call("expr_mk_const", k.mk_name("Nat.lor"), 0, 0)
+  c_xor = k.call("expr_mk_const", k.mk_name("Nat.xor"), 0, 0)
+  c_shl = k.call("expr_mk_const", k.mk_name("Nat.shiftLeft"), 0, 0)
+  c_shr = k.call("expr_mk_const", k.mk_name("Nat.shiftRight"), 0, 0)
+  c_true = k.call("expr_mk_const", k.mk_name("Bool.true"), 0, 0)
+  c_false = k.call("expr_mk_const", k.mk_name("Bool.false"), 0, 0)
+
+  # Unary
+  assert lit_val(k.call("whnf", k.apps(c_succ, c_zero))) == 1
+  assert lit_val(k.call("whnf", k.apps(c_succ, lit(41)))) == 42
+  assert lit_val(k.call("whnf", k.apps(c_pred, lit(0)))) == 0
+  assert lit_val(k.call("whnf", k.apps(c_pred, lit(10)))) == 9
+
+  # Binary arithmetic
+  assert lit_val(k.call("whnf", k.apps(c_add, lit(123), lit(456)))) == 579
+  assert lit_val(k.call("whnf", k.apps(c_add, k.apps(c_succ, c_zero), lit(99)))) == 100
+  assert lit_val(k.call("whnf", k.apps(c_sub, lit(100), lit(37)))) == 63
+  assert lit_val(k.call("whnf", k.apps(c_sub, lit(5), lit(20)))) == 0
+  assert lit_val(k.call("whnf", k.apps(c_mul, lit(12345), lit(6789)))) == 12345 * 6789
+  assert lit_val(k.call("whnf", k.apps(c_div, lit(100), lit(7)))) == 14
+  assert lit_val(k.call("whnf", k.apps(c_div, lit(100), lit(0)))) == 0
+  assert lit_val(k.call("whnf", k.apps(c_mod, lit(100), lit(7)))) == 2
+  assert lit_val(k.call("whnf", k.apps(c_mod, lit(100), lit(0)))) == 100
+  assert lit_val(k.call("whnf", k.apps(c_pow, lit(2), lit(20)))) == (1 << 20)
+  assert lit_val(k.call("whnf", k.apps(c_gcd, lit(48), lit(18)))) == 6
+
+  # Bitwise
+  assert lit_val(k.call("whnf", k.apps(c_land, lit(0xF0), lit(0x3C)))) == 0x30
+  assert lit_val(k.call("whnf", k.apps(c_lor, lit(0xF0), lit(0x0F)))) == 0xFF
+  assert lit_val(k.call("whnf", k.apps(c_xor, lit(0xAA), lit(0xFF)))) == 0x55
+  assert lit_val(k.call("whnf", k.apps(c_shl, lit(3), lit(4)))) == 48
+  assert lit_val(k.call("whnf", k.apps(c_shr, lit(48), lit(4)))) == 3
+
+  # Predicates -> Bool.true / Bool.false
+  assert k.call("is_def_eq", k.apps(c_beq, lit(42), lit(42)), c_true) == 1
+  assert k.call("is_def_eq", k.apps(c_beq, lit(42), lit(43)), c_false) == 1
+  assert k.call("is_def_eq", k.apps(c_ble, lit(10), lit(10)), c_true) == 1
+  assert k.call("is_def_eq", k.apps(c_ble, lit(9), lit(10)), c_true) == 1
+  assert k.call("is_def_eq", k.apps(c_ble, lit(11), lit(10)), c_false) == 1
+
+  # Nested expression: (2 + 3) * (10 - 4) == 30
+  nested = k.apps(c_mul, k.apps(c_add, lit(2), lit(3)), k.apps(c_sub, lit(10), lit(4)))
+  assert k.call("is_def_eq", nested, lit(30)) == 1
+
+  # Non-concrete argument stays stuck
+  c_x = k.call("expr_mk_const", k.mk_name("x"), 0, 0)
+  stuck = k.apps(c_add, c_x, lit(1))
+  assert k.call("whnf", stuck) == stuck
+
+  k.assert_clean()
+  print("PASS: test_nat_fast_paths")
+
+
+def test_struct_eta():
+  k = KernelHarness()
+  type0 = k.call("expr_mk_sort", k.call("level_mk_succ", 0))
+
+  # Register Prod as 1-ctor non-recursive inductive (num_params=2, num_ctors=1, flags=0)
+  n_prod = k.mk_name("Prod")
+  n_mk = k.mk_name("Prod.mk")
+  k.add_decl(kind=6, name=n_prod, ty=type0, hints=2, extra1=0, extra2=1, extra4=0)
+  k.add_decl(kind=7, name=n_mk, val=n_prod, hints=0, extra1=2, extra2=2)
+
+  c_prod = k.call("expr_mk_const", n_prod, 0, 0)
+  c_mk = k.call("expr_mk_const", n_mk, 0, 0)
+  c_A = k.call("expr_mk_const", k.mk_name("A"), 0, 0)
+  c_B = k.call("expr_mk_const", k.mk_name("B"), 0, 0)
+  prod_AB = k.apps(c_prod, c_A, c_B)
+
+  # Axiom p : Prod A B
+  n_p = k.mk_name("p")
+  k.add_decl(kind=1, name=n_p, ty=prod_AB)
+  c_p = k.call("expr_mk_const", n_p, 0, 0)
+
+  p0 = k.call("expr_mk_proj", n_prod, 0, c_p)
+  p1 = k.call("expr_mk_proj", n_prod, 1, c_p)
+  eta_p = k.apps(c_mk, c_A, c_B, p0, p1)
+
+  # Prod.mk A B (Proj 0 p) (Proj 1 p) ≡ p (both directions)
+  assert k.call("is_def_eq", eta_p, c_p) == 1
+  assert k.call("is_def_eq", c_p, eta_p) == 1
+
+  # Prod.mk A B a b ≡ p when a ≡ p.1, b ≡ p.2 (via Defs)
+  n_a = k.mk_name("a_def")
+  n_b = k.mk_name("b_def")
+  k.add_decl(kind=2, name=n_a, ty=c_A, val=p0, hints=1)
+  k.add_decl(kind=2, name=n_b, ty=c_B, val=p1, hints=1)
+  c_a = k.call("expr_mk_const", n_a, 0, 0)
+  c_b = k.call("expr_mk_const", n_b, 0, 0)
+  assert k.call("is_def_eq", k.apps(c_mk, c_A, c_B, c_a, c_b), c_p) == 1
+  assert k.call("is_def_eq", c_p, k.apps(c_mk, c_A, c_B, c_a, c_b)) == 1
+
+  # Negative: Prod.mk A B a a ≢ p (field 1 doesn't match)
+  assert k.call("is_def_eq", k.apps(c_mk, c_A, c_B, c_a, c_a), c_p) == 0
+
+  # Negative: recursive 1-ctor inductive (flags = 1) must NOT apply structure eta
+  n_rec_ind = k.mk_name("RecBox")
+  n_rec_mk = k.mk_name("RecBox.mk")
+  k.add_decl(kind=6, name=n_rec_ind, ty=type0, hints=0, extra1=0, extra2=1, extra4=1)
+  k.add_decl(kind=7, name=n_rec_mk, val=n_rec_ind, hints=0, extra1=0, extra2=1)
+  c_rec_ind = k.call("expr_mk_const", n_rec_ind, 0, 0)
+  c_rec_mk = k.call("expr_mk_const", n_rec_mk, 0, 0)
+  n_rb = k.mk_name("rb")
+  k.add_decl(kind=1, name=n_rb, ty=c_rec_ind)
+  c_rb = k.call("expr_mk_const", n_rb, 0, 0)
+  rb_eta = k.apps(c_rec_mk, k.call("expr_mk_proj", n_rec_ind, 0, c_rb))
+  assert k.call("is_def_eq", rb_eta, c_rb) == 0
+
+  # Zero-field structure eta: Unit.unit ≡ u for u : Unit
+  n_unit = k.mk_name("Unit")
+  n_unit_mk = k.mk_name("Unit.unit")
+  k.add_decl(kind=6, name=n_unit, ty=type0, hints=0, extra1=0, extra2=1, extra4=0)
+  k.add_decl(kind=7, name=n_unit_mk, val=n_unit, hints=0, extra1=0, extra2=0)
+  c_unit = k.call("expr_mk_const", n_unit, 0, 0)
+  c_unit_mk = k.call("expr_mk_const", n_unit_mk, 0, 0)
+  n_u = k.mk_name("u")
+  k.add_decl(kind=1, name=n_u, ty=c_unit)
+  c_u = k.call("expr_mk_const", n_u, 0, 0)
+  assert k.call("is_def_eq", c_unit_mk, c_u) == 1
+  assert k.call("is_def_eq", c_u, c_unit_mk) == 1
+
+  k.assert_clean()
+  print("PASS: test_struct_eta")
+
+
+def test_string_lit_reduction():
+  k = KernelHarness()
+  n_str = k.mk_name("String")
+  n_str_mk = k.mk_name("String.mk")
+  n_str_rec = k.mk_name("String.rec")
+  n_list_cons = k.mk_name("List.cons")
+  n_list_nil = k.mk_name("List.nil")
+  n_char = k.mk_name("Char")
+  n_char_ofnat = k.mk_name("Char.ofNat")
+
+  lvl0_off = k.alloc_u32s([0])
+  c_char = k.call("expr_mk_const", n_char, 0, 0)
+  c_ofnat = k.call("expr_mk_const", n_char_ofnat, 0, 0)
+  c_nil = k.apps(k.call("expr_mk_const", n_list_nil, lvl0_off, 1), c_char)
+  c_cons = k.apps(k.call("expr_mk_const", n_list_cons, lvl0_off, 1), c_char)
+  c_str_mk = k.call("expr_mk_const", n_str_mk, 0, 0)
+
+  s_hi = k.call("expr_mk_lit_str", k.intern_str("hi"))
+  s_empty = k.call("expr_mk_lit_str", k.intern_str(""))
+
+  # Expected: List.cons.{0} Char (Char.ofNat 104) (List.cons.{0} Char (Char.ofNat 105) (List.nil.{0} Char))
+  ch_h = k.apps(c_ofnat, k.call("expr_mk_lit_nat", ord("h"), 0))
+  ch_i = k.apps(c_ofnat, k.call("expr_mk_lit_nat", ord("i"), 0))
+  expected_hi_list = k.apps(c_cons, ch_h, k.apps(c_cons, ch_i, c_nil))
+
+  # Proj(String, 0, "hi") reduces to expected_hi_list
+  proj_hi = k.call("expr_mk_proj", n_str, 0, s_hi)
+  assert k.call("is_def_eq", k.call("whnf_core", proj_hi), expected_hi_list) == 1
+
+  # Proj(String, 0, "") reduces to List.nil.{0} Char
+  proj_empty = k.call("expr_mk_proj", n_str, 0, s_empty)
+  assert k.call("is_def_eq", k.call("whnf_core", proj_empty), c_nil) == 1
+
+  # LitStr "hi" ≡ String.mk expected_hi_list
+  assert k.call("is_def_eq", s_hi, k.apps(c_str_mk, expected_hi_list)) == 1
+  assert k.call("is_def_eq", k.apps(c_str_mk, expected_hi_list), s_hi) == 1
+
+  # String.rec on "hi": String.rec motive minor "hi" -> minor expected_hi_list
+  b0 = k.call("expr_mk_bvar", 0)
+  b1 = k.call("expr_mk_bvar", 1)
+  sort0 = k.call("expr_mk_sort", 0)
+  # Rule for String.mk (1 field): λ motive minor data, minor data
+  rhs_str_mk = k.call(
+      "expr_mk_lam", 0, sort0,
+      k.call("expr_mk_lam", 0, sort0,
+             k.call("expr_mk_lam", 0, sort0, k.apps(b1, b0), 0), 0), 0
+  )
+  rules_off = k.alloc_u32s([n_str_mk, 1, rhs_str_mk])
+  k.add_decl(
+      kind=8, name=n_str_rec, val=n_str,
+      hints=0, extra1=0, extra2=1, extra3=1,
+      extra4=rules_off, extra5=1, extra6=0,
+  )
+  c_str_rec = k.call("expr_mk_const", n_str_rec, 0, 0)
+  c_motive = k.call("expr_mk_const", k.mk_name("M"), 0, 0)
+  c_minor = k.call("expr_mk_const", k.mk_name("f"), 0, 0)
+  rec_app = k.apps(c_str_rec, c_motive, c_minor, s_hi)
+  assert k.call("is_def_eq", rec_app, k.apps(c_minor, expected_hi_list)) == 1
+
+  k.assert_clean()
+  print("PASS: test_string_lit_reduction")
+
+
+def test_2way_cache():
+  k = KernelHarness()
+
+  def defeq_set(e1, e2):
+    h = (((e1 * 0x9E3779B1) & 0xFFFFFFFF) ^ ((e2 * 0x85EBCA6B) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    idx = (h ^ (h >> 16)) & 0x7FFF
+    return 0x7FFE if idx == 0x7FFF else idx
+
+  def whnf_set(e):
+    idx = (((e * 0x9E3779B1) & 0xFFFFFFFF) >> 16) & 0x7FFF
+    return 0x7FFE if idx == 0x7FFF else idx
+
+  # Create a pool of distinct Consts to find colliding pairs for both caches
+  consts = [k.call("expr_mk_const", k.mk_name(f"c{i}"), 0, 0) for i in range(400)]
+
+  # 1. IsDefEq 2-way collision test: find two distinct pairs mapping to the exact same set
+  seen = {}
+  pair1 = pair2 = None
+  for i in range(len(consts)):
+    for j in range(i + 1, len(consts)):
+      s = defeq_set(consts[i], consts[j])
+      if s in seen:
+        pair1 = seen[s]
+        pair2 = (consts[i], consts[j])
+        break
+      seen[s] = (consts[i], consts[j])
+    if pair2 is not None:
+      break
+  assert pair1 is not None and pair2 is not None
+
+  # Populate Way 0 and Way 1 in the same set
+  assert k.call("is_def_eq", pair1[0], pair1[1]) == 0
+  assert k.call("is_def_eq", pair2[0], pair2[1]) == 0
+
+  # Alternating lookups must BOTH hit the 2-way cache (no conflict eviction!)
+  hits_before = k.read_u32(0x20)
+  for _ in range(5):
+    assert k.call("is_def_eq", pair1[0], pair1[1]) == 0
+    assert k.call("is_def_eq", pair2[0], pair2[1]) == 0
+  hits_after = k.read_u32(0x20)
+  assert hits_after == hits_before + 10, f"Expected 10 2-way hits, got {hits_after - hits_before}"
+
+  # 2. WHNF 2-way collision test: find two distinct reducible Defs mapping to the same WHNF set
+  c_target = k.call("expr_mk_const", k.mk_name("target"), 0, 0)
+  nm1 = k.mk_name("d_way0")
+  k.add_decl(kind=2, name=nm1, val=c_target, hints=1)
+  w1 = k.call("expr_mk_const", nm1, 0, 0)
+  target_set = whnf_set(w1)
+
+  # Advance ExprId until the next ExprId hashes to the exact same WHNF set
+  cur_id = w1
+  while whnf_set(cur_id + 1) != target_set:
+    cur_id = k.call("expr_mk_bvar", 0)
+  nm2 = k.mk_name("d_way1")
+  k.add_decl(kind=2, name=nm2, val=c_target, hints=1)
+  w2 = k.call("expr_mk_const", nm2, 0, 0)
+  assert whnf_set(w2) == target_set and w2 != w1
+
+  assert k.call("whnf", w1) == c_target
+  assert k.call("whnf", w2) == c_target
+  steps_before = k.read_u32(0x18)
+  for _ in range(5):
+    assert k.call("whnf", w1) == c_target
+    assert k.call("whnf", w2) == c_target
+  steps_after = k.read_u32(0x18)
+  assert steps_after == steps_before, f"Expected 0 extra whnf_steps on 2-way cache hit, got {steps_after - steps_before}"
+
+  assert k.call("check_canaries") == 1
+  k.assert_clean()
+  print("PASS: test_2way_cache")
+
+
 def main():
   test_mdata_beta_zeta()
   test_delta_and_levels()
@@ -828,6 +1238,10 @@ def main():
   test_recursor_nat_and_lit()
   test_k_rule_and_proof_irrel()
   test_quot_eta_alpha_str()
+  test_nat_fast_paths()
+  test_struct_eta()
+  test_string_lit_reduction()
+  test_2way_cache()
   print("ALL TRACK 2 TESTS PASSED!")
 
 
