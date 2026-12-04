@@ -1,0 +1,16 @@
+# Build outputs
+build/
+*.wasm
+*.cwasm
+
+# Python / harness caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Downloaded corpora / temporary benchmark artifacts
+corpora/
+*.export
+*.bin
+tmp/
