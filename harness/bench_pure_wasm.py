@@ -19,7 +19,7 @@ speed ratio (nanoda_ms / lean_asm_aot_ms).
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
@@ -50,7 +50,11 @@ DEFAULT_BENCHMARKS: List[Tuple[str, Path]] = [
     ("Init.Core", CORPORA_DIR / "Init.Core.ndjson"),
 ]
 
+INIT_BENCHMARK: Tuple[str, Path] = ("Init", CORPORA_DIR / "Init.ndjson")
+
 _CHECKED_RE = re.compile(r"Checked\s+(\d+)\s+declarations")
+_WASI_OK_RE = re.compile(r"\bOK\s+(\d+)(?:\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*\))?")
+_WASI_ERR_RE = re.compile(r"\bERR\s+(\d+)(?:\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*ms\s*\))?")
 
 
 @dataclass
@@ -63,6 +67,9 @@ class EngineRun:
   min_ms: Optional[float]
   all_ms: List[float]
   peak_rss_mib: Optional[float]
+  self_median_ms: Optional[float] = None
+  self_min_ms: Optional[float] = None
+  all_self_ms: List[float] = field(default_factory=list)
   checked_decls: Optional[int] = None
   stdout: str = ""
   stderr: str = ""
@@ -80,6 +87,7 @@ class BenchmarkEntry:
   lean_asm_aot: EngineRun
   lean_asm_jit: EngineRun
   nanoda: EngineRun
+  speed_ratio_aot_self: Optional[float] = None  # nanoda_median_ms / aot_self_median_ms
 
 
 def _find_executable(explicit: Optional[Path], default: Path, fallback_names: Tuple[str, ...]) -> Optional[Path]:
@@ -188,6 +196,24 @@ def _unavailable_run(note: str) -> EngineRun:
   )
 
 
+def _parse_wasi_output(stdout: str, stderr: str) -> Tuple[Optional[int], Optional[float]]:
+  """Parse WASI output (`OK <decls> (<ms> ms)` or `OK <decls>`, plus optional timing on ERR)."""
+  checked_decls: Optional[int] = None
+  self_ms: Optional[float] = None
+
+  m_ok = _WASI_OK_RE.search(stdout)
+  if m_ok:
+    checked_decls = int(m_ok.group(1))
+    if m_ok.group(2) is not None:
+      self_ms = float(m_ok.group(2))
+    return checked_decls, self_ms
+
+  m_err = _WASI_ERR_RE.search(stderr) or _WASI_ERR_RE.search(stdout)
+  if m_err and m_err.group(2) is not None:
+    self_ms = float(m_err.group(2))
+  return checked_decls, self_ms
+
+
 def run_wasmtime_cli(
     wasmtime_bin: Path,
     artifact_path: Path,
@@ -209,10 +235,12 @@ def run_wasmtime_cli(
       _run_subprocess_with_rusage(cmd, stdin_path=ndjson_path, timeout=timeout)
 
     all_ms: List[float] = []
+    all_self_ms: List[float] = []
     peak_rss = 0.0
     rc = 0
     stdout = ""
     stderr = ""
+    checked_decls: Optional[int] = None
     for _ in range(max(1, iters)):
       rc, dt_ms, rss_mib, stdout, stderr = _run_subprocess_with_rusage(
           cmd, stdin_path=ndjson_path, timeout=timeout
@@ -220,6 +248,11 @@ def run_wasmtime_cli(
       all_ms.append(dt_ms)
       if rss_mib > peak_rss:
         peak_rss = rss_mib
+      decls, self_ms = _parse_wasi_output(stdout, stderr)
+      if decls is not None:
+        checked_decls = decls
+      if self_ms is not None:
+        all_self_ms.append(self_ms)
 
     ok = rc == 0
     return EngineRun(
@@ -231,6 +264,10 @@ def run_wasmtime_cli(
         min_ms=min(all_ms),
         all_ms=all_ms,
         peak_rss_mib=peak_rss,
+        self_median_ms=statistics.median(all_self_ms) if all_self_ms else None,
+        self_min_ms=min(all_self_ms) if all_self_ms else None,
+        all_self_ms=all_self_ms,
+        checked_decls=checked_decls,
         stdout=stdout.strip(),
         stderr=stderr.strip(),
     )
@@ -457,6 +494,38 @@ def _fmt_ratio(val: Optional[float]) -> str:
   return f"{val:.2f}x"
 
 
+def _discover_full_ladder_corpora(corpora_dir: Path) -> List[Tuple[str, Path]]:
+  """Discover Init.ndjson, Std*.ndjson, and Mathlib*.ndjson files in corpora/, ordered by size."""
+  discovered: List[Path] = []
+  seen: set[Path] = set()
+
+  def _add_if_file(p: Path) -> None:
+    if p.is_file():
+      rp = p.resolve()
+      if rp not in seen:
+        seen.add(rp)
+        discovered.append(p)
+
+  _add_if_file(corpora_dir / "Init.ndjson")
+  for pattern in ("Std.ndjson", "Std.*.ndjson", "Mathlib*.ndjson"):
+    for p in sorted(corpora_dir.glob(pattern)):
+      _add_if_file(p)
+
+  discovered.sort(key=lambda p: (p.stat().st_size, p.name))
+  result: List[Tuple[str, Path]] = []
+  for p in discovered:
+    label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
+    result.append((label, p))
+  return result
+
+
+def _fmt_decls(entry: BenchmarkEntry) -> str:
+  for run in (entry.lean_asm_aot, entry.lean_asm_jit, entry.nanoda):
+    if run.checked_decls is not None:
+      return f"{run.checked_decls:,}"
+  return "N/A"
+
+
 def _print_table(
     entries: List[BenchmarkEntry],
     *,
@@ -467,10 +536,14 @@ def _print_table(
     iters: int,
     status_msg: str,
 ) -> None:
-  print("=" * 112)
+  width = 132
+  print("=" * width)
   print("lean-asm Pure-Wasm Standalone CLI Benchmark vs. Rust nanoda_bin (Zero-Python-at-Runtime)")
-  print("=" * 112)
-  print(f"Runtime : {wasmtime_version or 'wasmtime (not found)'} | iters={iters} (median wall-clock ms, peak RSS via os.wait4)")
+  print("=" * width)
+  print(
+      f"Runtime  : {wasmtime_version or 'wasmtime (not found)'} | "
+      f"iters={iters} (median wall-clock ms, WASI self-timed ms, peak RSS via os.wait4)"
+  )
 
   size_parts: List[str] = []
   if wasm_bytes is not None:
@@ -485,7 +558,7 @@ def _print_table(
     size_parts.append(f"nanoda_bin = {nanoda_bytes / (1024.0 * 1024.0):.2f} MiB ({nanoda_bytes:,} B)")
   else:
     size_parts.append("nanoda_bin = N/A")
-  print("Binaries: " + " | ".join(size_parts))
+  print("Binaries : " + " | ".join(size_parts))
 
   if nanoda_bytes is not None and wasm_bytes:
     ratio_str = f"nanoda_bin / .wasm = {nanoda_bytes / wasm_bytes:.1f}x"
@@ -496,16 +569,16 @@ def _print_table(
   if status_msg and status_msg != "ok":
     print(f"[NOTICE] {status_msg}")
 
-  print("-" * 112)
+  print("-" * width)
   header = (
-      f"{'Benchmark':<22} {'Input':>9} "
-      f"{'AOT ms':>9} {'AOT RSS':>8} "
-      f"{'JIT ms':>9} {'JIT RSS':>8} "
+      f"{'Benchmark':<20} {'Input':>9} {'Decls':>7} "
+      f"{'AOT cli':>9} {'AOT wasm':>9} {'AOT RSS':>8} "
+      f"{'JIT cli':>9} {'JIT wasm':>9} "
       f"{'nanoda ms':>10} {'nan RSS':>8} "
       f"{'Speedup':>8} {'Verdict':>14}"
   )
   print(header)
-  print("-" * 112)
+  print("-" * width)
 
   for e in entries:
     verdict_parts: List[str] = []
@@ -524,9 +597,10 @@ def _print_table(
       verdict_str = verdict_parts[0]
 
     row = (
-        f"{e.name:<22} {_fmt_size_bytes(e.input_bytes):>9} "
-        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9} {_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8} "
-        f"{_fmt_ms(e.lean_asm_jit.median_ms):>9} {_fmt_rss(e.lean_asm_jit.peak_rss_mib):>8} "
+        f"{e.name:<20} {_fmt_size_bytes(e.input_bytes):>9} {_fmt_decls(e):>7} "
+        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9} {_fmt_ms(e.lean_asm_aot.self_median_ms):>9} "
+        f"{_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8} "
+        f"{_fmt_ms(e.lean_asm_jit.median_ms):>9} {_fmt_ms(e.lean_asm_jit.self_median_ms):>9} "
         f"{_fmt_ms(e.nanoda.median_ms):>10} {_fmt_rss(e.nanoda.peak_rss_mib):>8} "
         f"{_fmt_ratio(e.speed_ratio_aot):>8} {verdict_str:>14}"
     )
@@ -543,15 +617,19 @@ def _print_table(
       if e.nanoda.stderr:
         print(f"    nanoda stderr: {e.nanoda.stderr.splitlines()[0][:120]}")
 
-  print("-" * 112)
-  print("Notes: RSS in MiB (os.wait4 ru_maxrss). Speedup = nanoda_ms / lean_asm_aot_ms (>1.00x means lean-asm AOT is faster).")
+  print("-" * width)
+  print(
+      "Notes: AOT/JIT cli = total CLI wall-clock ms; AOT/JIT wasm = WASI clock_time_get self-timed ms; "
+      "RSS in MiB (os.wait4 ru_maxrss)."
+  )
+  print("       Speedup = nanoda_ms / AOT_cli_ms (>1.00x means lean-asm AOT is faster).")
 
   matched = sum(1 for e in entries if e.diff == "MATCH")
   diverged = sum(1 for e in entries if e.diff == "DIVERGE")
   compared = matched + diverged
   if compared > 0:
     print(f"Differential summary: {matched}/{compared} MATCH, {diverged} DIVERGE.")
-  print("=" * 112)
+  print("=" * width)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -578,8 +656,18 @@ def main(argv: Optional[List[str]] = None) -> int:
   parser.add_argument(
       "--timeout",
       type=float,
-      default=120.0,
-      help="Per-run timeout in seconds (default: 120.0).",
+      default=180.0,
+      help="Per-run timeout in seconds (default: 180.0).",
+  )
+  parser.add_argument(
+      "--include-init",
+      action="store_true",
+      help="Include corpora/Init.ndjson (332 MiB, ~60k decls) in the default benchmark ladder.",
+  )
+  parser.add_argument(
+      "--full",
+      action="store_true",
+      help="Run the full benchmark ladder: default corpora + Init.ndjson + any Std*.ndjson / Mathlib*.ndjson in corpora/.",
   )
   parser.add_argument(
       "--wasm",
@@ -647,19 +735,38 @@ def main(argv: Optional[List[str]] = None) -> int:
 
   # Resolve benchmark list
   benchmarks: List[Tuple[str, Path]] = []
+  seen_paths: set[Path] = set()
+
+  def _append_bench(label: str, path: Path) -> None:
+    rp = path.resolve()
+    if rp not in seen_paths:
+      seen_paths.add(rp)
+      benchmarks.append((label, path))
+
   if args.files:
     for raw in args.files:
       p = Path(raw)
       if not p.is_file():
         print(f"ERROR: benchmark file not found: {p}", file=sys.stderr)
         return 2
-      benchmarks.append((p.name, p))
+      label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
+      _append_bench(label, p)
   else:
     for label, p in DEFAULT_BENCHMARKS:
       if p.is_file():
-        benchmarks.append((label, p))
+        _append_bench(label, p)
       else:
         print(f"[WARN] default benchmark missing, skipping: {p}", file=sys.stderr)
+
+    if args.full:
+      for label, p in _discover_full_ladder_corpora(CORPORA_DIR):
+        _append_bench(label, p)
+    elif args.include_init:
+      init_label, init_path = INIT_BENCHMARK
+      if init_path.is_file():
+        _append_bench(init_label, init_path)
+      else:
+        print(f"[WARN] --include-init requested but missing: {init_path}", file=sys.stderr)
 
   if not benchmarks:
     print("ERROR: no benchmark files found.", file=sys.stderr)
@@ -734,6 +841,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     ):
       speed_ratio_jit = nanoda_res.median_ms / jit_res.median_ms
 
+    speed_ratio_aot_self: Optional[float] = None
+    if (
+        nanoda_res.available
+        and aot_res.available
+        and nanoda_res.median_ms is not None
+        and aot_res.self_median_ms is not None
+        and aot_res.self_median_ms > 0
+    ):
+      speed_ratio_aot_self = nanoda_res.median_ms / aot_res.self_median_ms
+
     entries.append(
         BenchmarkEntry(
             name=label,
@@ -745,6 +862,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             lean_asm_aot=aot_res,
             lean_asm_jit=jit_res,
             nanoda=nanoda_res,
+            speed_ratio_aot_self=speed_ratio_aot_self,
         )
     )
 
