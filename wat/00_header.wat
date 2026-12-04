@@ -13,6 +13,7 @@
   (global $g_aux_ptr      (mut i32) (i32.const 0x01E00000))
   (global $g_decl_cnt     (mut i32) (i32.const 1))          ;; 0 = NULL; valid >= 1
   (global $g_lctx_sp      (mut i32) (i32.const 0))          ;; fvar_id = 1..g_lctx_sp
+  (global $g_lctx_gen     (mut i32) (i32.const 1))          ;; monotonic gen bumped on lctx_push
   (global $g_sp_a         (mut i32) (i32.const 0x02A00000)) ;; Work Stack A
   (global $g_sp_b         (mut i32) (i32.const 0x02C00000)) ;; Work Stack B
   (global $g_cache_epoch  (mut i32) (i32.const 1))
@@ -109,6 +110,7 @@
     (global.set $g_aux_ptr     (i32.const 0x01E00000))
     (global.set $g_decl_cnt    (i32.const 1))
     (global.set $g_lctx_sp     (i32.const 0))
+    (global.set $g_lctx_gen    (i32.const 1))
     (global.set $g_sp_a        (i32.const 0x02A00000))
     (global.set $g_sp_b        (i32.const 0x02C00000))
     (global.set $g_cache_epoch (i32.const 1))
@@ -198,6 +200,7 @@
       )
     )
     (global.set $g_lctx_sp (local.get $id))
+    (global.set $g_lctx_gen (i32.add (global.get $g_lctx_gen) (i32.const 1)))
     (local.set $addr (i32.add (i32.const 0x02800000) (i32.shl (local.get $id) (i32.const 4))))
     (i32.store (local.get $addr) (local.get $ty))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $val))

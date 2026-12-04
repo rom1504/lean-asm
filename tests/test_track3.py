@@ -1577,6 +1577,162 @@ def test_deep_binders():
   print("PASS: test_deep_binders")
 
 
+def test_nested_inductives():
+  k = KernelHarness()
+  lvl1 = k.call("level_mk_succ", 0)
+  type0 = k.call("expr_mk_sort", lvl1)
+
+  # 1. List : Type -> Type
+  n_list = k.mk_name("List")
+  n_nil = k.mk_name("List.nil")
+  n_cons = k.mk_name("List.cons")
+  c_list = k.call("expr_mk_const", n_list, 0, 0)
+  ty_list = k.call("expr_mk_forall", 0, type0, type0, 0)
+  ty_nil = k.call("expr_mk_forall", 0, type0, k.call("expr_mk_app", c_list, k.call("expr_mk_bvar", 0)), 0)
+  ty_cons = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0),
+             k.call("expr_mk_forall", 0, k.call("expr_mk_app", c_list, k.call("expr_mk_bvar", 1)),
+                    k.call("expr_mk_app", c_list, k.call("expr_mk_bvar", 2)), 0), 0), 0,
+  )
+  ctors_list = k.mk_aux_u32s([n_nil, ty_nil, n_cons, ty_cons])
+  assert k.call("add_inductive", n_list, 0, 0, 1, ty_list, ctors_list, 2, 1) == 1
+
+  # 2. Array : Type -> Type | mk (toList : List α) : Array α
+  n_arr = k.mk_name("Array")
+  n_arr_mk = k.mk_name("Array.mk")
+  c_arr = k.call("expr_mk_const", n_arr, 0, 0)
+  ty_arr = k.call("expr_mk_forall", 0, type0, type0, 0)
+  ty_arr_mk = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0, k.call("expr_mk_app", c_list, k.call("expr_mk_bvar", 0)),
+             k.call("expr_mk_app", c_arr, k.call("expr_mk_bvar", 1)), 0), 0,
+  )
+  ctors_arr = k.mk_aux_u32s([n_arr_mk, ty_arr_mk])
+  assert k.call("add_inductive", n_arr, 0, 0, 1, ty_arr, ctors_arr, 1, 0) == 1
+
+  # 3. Nested inductive: Tree : Type | leaf : Tree | node (children : Array Tree) : Tree
+  n_tree = k.mk_name("Tree")
+  n_leaf = k.mk_name("Tree.leaf")
+  n_node = k.mk_name("Tree.node")
+  c_tree = k.call("expr_mk_const", n_tree, 0, 0)
+  ty_node = k.call("expr_mk_forall", 0, k.call("expr_mk_app", c_arr, c_tree), c_tree, 0)
+  ctors_tree = k.mk_aux_u32s([n_leaf, c_tree, n_node, ty_node])
+  assert k.call("add_inductive", n_tree, 0, 0, 0, type0, ctors_tree, 2, 1) == 1
+
+  # Verify Tree.rec, Tree.rec_1 (Array Tree), Tree.rec_2 (List Tree) exist and are well-typed
+  for rname, exp_rules in [("Tree.rec", 2), ("Tree.rec_1", 1), ("Tree.rec_2", 2)]:
+    d_rec = k.call("env_find", k.mk_name(rname))
+    assert d_rec > 0, f"Missing nested recursor {rname}"
+    assert k.decl_field(d_rec, 32) == 3, f"{rname} expected 3 motives"
+    assert k.decl_field(d_rec, 36) == 5, f"{rname} expected 5 minors"
+    assert k.decl_field(d_rec, 44) == exp_rules, f"{rname} expected {exp_rules} rules"
+    rec_ty = k.decl_field(d_rec, 16)
+    assert k.call("ensure_sort", k.call("infer_type", rec_ty)) >= 0, f"{rname} type ill-typed"
+
+  # 4. Negative soundness test:
+  #    Bad (α : Type) | mk : (α -> Type0_const) -> Bad α   (valid by itself)
+  #    Evil : Type    | mk : Bad Evil -> Evil              (MUST be rejected: negative occurrence through Bad!)
+  n_unit = k.mk_name("UnitT")
+  assert k.call("add_axiom", n_unit, 0, 0, type0) == 1
+  c_unit = k.call("expr_mk_const", n_unit, 0, 0)
+
+  n_bad = k.mk_name("Bad")
+  n_bad_mk = k.mk_name("Bad.mk")
+  c_bad = k.call("expr_mk_const", n_bad, 0, 0)
+  ty_bad = k.call("expr_mk_forall", 0, type0, type0, 0)
+  ty_bad_mk = k.call(
+      "expr_mk_forall", 0, type0,
+      k.call("expr_mk_forall", 0,
+             k.call("expr_mk_forall", 0, k.call("expr_mk_bvar", 0), c_unit, 0),
+             k.call("expr_mk_app", c_bad, k.call("expr_mk_bvar", 1)), 0), 0,
+  )
+  ctors_bad = k.mk_aux_u32s([n_bad_mk, ty_bad_mk])
+  assert k.call("add_inductive", n_bad, 0, 0, 1, ty_bad, ctors_bad, 1, 0) == 1
+
+  n_evil = k.mk_name("Evil")
+  n_evil_mk = k.mk_name("Evil.mk")
+  c_evil = k.call("expr_mk_const", n_evil, 0, 0)
+  ty_evil_mk = k.call("expr_mk_forall", 0, k.call("expr_mk_app", c_bad, c_evil), c_evil, 0)
+  ctors_evil = k.mk_aux_u32s([n_evil_mk, ty_evil_mk])
+  assert k.call("add_inductive", n_evil, 0, 0, 0, type0, ctors_evil, 1, 1) == 0
+  assert k.call("get_error") == 9, f"Expected ERR_INVALID_IND (9), got {k.call('get_error')}"
+  k.call("clear_error")
+  assert k.call("env_find", n_evil) == 0, "Failed nested inductive was not rolled back!"
+  assert k.call("env_find", k.mk_name("Evil.rec")) == 0
+
+  k.assert_canaries()
+  print("PASS: test_nested_inductives")
+
+
+def test_fvar_cache_and_imax1():
+  k = KernelHarness()
+  lvl1 = k.call("level_mk_succ", 0)
+  type0 = k.call("expr_mk_sort", lvl1)
+
+  # 1. Sibling binders reusing the same FVar ID at the same lctx_sp with different types
+  n_A = k.mk_name("A")
+  n_B = k.mk_name("B")
+  assert k.call("add_axiom", n_A, 0, 0, type0) == 1
+  assert k.call("add_axiom", n_B, 0, 0, type0) == 1
+  c_A = k.call("expr_mk_const", n_A, 0, 0)
+  c_B = k.call("expr_mk_const", n_B, 0, 0)
+
+  # (λ x : A => x) then (λ x : B => x) — both allocate FVar(1) at lctx_sp=1!
+  lam_A = k.call("expr_mk_lam", 0, c_A, k.call("expr_mk_bvar", 0), 0)
+  lam_B = k.call("expr_mk_lam", 0, c_B, k.call("expr_mk_bvar", 0), 0)
+  ty_A = k.call("infer_type", lam_A)
+  ty_B = k.call("infer_type", lam_B)
+  assert k.call("is_def_eq", ty_A, k.call("expr_mk_forall", 0, c_A, c_A, 0)) == 1
+  assert k.call("is_def_eq", ty_B, k.call("expr_mk_forall", 0, c_B, c_B, 0)) == 1
+  assert k.call("is_def_eq", ty_A, ty_B) == 0
+
+  # 2. imax(1, u) == u: (∀ _ : A, Sort u) has type Sort (succ u) / body Sort u
+  n_u = k.mk_name("u")
+  l_u = k.call("level_mk_param", n_u)
+  sort_u = k.call("expr_mk_sort", l_u)
+  # (∀ x : A, P) where P : Sort u has type Sort u (since A : Sort 1 and imax(1, u) == u)
+  fa = k.call(
+      "expr_mk_lam", 0, sort_u,
+      k.call("expr_mk_forall", 0, c_A, k.call("expr_mk_bvar", 1), 0),
+      0,
+  )
+  ty_fa = k.call("infer_type", fa)
+  expected = k.call("expr_mk_forall", 0, sort_u, sort_u, 0)
+  assert k.call("is_def_eq", ty_fa, expected) == 1, "Expected imax(1, u) == u"
+
+  k.assert_canaries()
+  print("PASS: test_fvar_cache_and_imax1")
+
+
+def test_real_lean4_corpora():
+  from harness.ndjson import pack_ndjson
+  from harness.runner import KernelRunner
+
+  root = Path(__file__).resolve().parent.parent
+  wasm_bytes, _ = assemble()
+  runner = KernelRunner(wasm_bytes=wasm_bytes, consume_fuel=False)
+
+  # 1. Nat.add_succ.ndjson (19/19 with verify_recs=True)
+  data, meta = pack_ndjson(root / "corpora" / "Nat.add_succ.ndjson", verify_recs=True)
+  res = runner.check_binary(data)
+  assert res.ok and res.canaries_ok, f"Nat.add_succ failed: {res}"
+  assert meta["decl_count"] == 19
+
+  # 2. Init.Prelude.ndjson (1837/1837 with verify_recs=True)
+  data, meta = pack_ndjson(root / "corpora" / "Init.Prelude.ndjson", verify_recs=True)
+  res = runner.check_binary(data)
+  assert res.ok and res.canaries_ok, f"Init.Prelude failed: {res}"
+  assert meta["decl_count"] == 1837
+
+  # 3. Negative soundness test: ProjFromProp/export MUST be rejected with ERR_INVALID_PROJ (10)
+  data, _ = pack_ndjson(root / "corpora" / "nanoda_lib" / "test_resources" / "ProjFromProp" / "export")
+  res = runner.check_binary(data)
+  assert not res.ok and res.err_code == 10 and res.canaries_ok, f"ProjFromProp unexpected result: {res}"
+
+  print("PASS: test_real_lean4_corpora")
+
+
 if __name__ == "__main__":
   test_env_and_sort()
   test_infer_type_core()
@@ -1585,4 +1741,7 @@ if __name__ == "__main__":
   test_mutual_inductives()
   test_subsingleton_elimination()
   test_deep_binders()
+  test_nested_inductives()
+  test_fvar_cache_and_imax1()
+  test_real_lean4_corpora()
   print("ALL TRACK 3 TESTS PASSED!")
