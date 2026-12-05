@@ -5,6 +5,8 @@
 #                Declaration Checkers (Axiom, Def, Thm, Opaque, Quot, Inductive)
 # =============================================================================
 
+.equ NAME_ARENA,        0x02000000
+.equ LEVEL_ARENA,       0x05000000
 .equ EXPR_ARENA,        0x06800000
 .equ DECL_ARENA,        0x32800000
 .equ ENV_HT,            0x34800000
@@ -1031,6 +1033,54 @@ add_quot_decl:
     mov     r12d, ecx                                   # type
     mov     r13d, r8d                                   # quot_kind
 
+    # Soundness check: Eq must exist, name/lparams_len must match quot_kind,
+    # and type must be a Forall (rejects forged types like `Quot : False`).
+    mov     edi, [rip + g_name_Eq]
+    call    env_find
+    test    eax, eax
+    jz      .Lqd_inv
+    mov     eax, [rbp - 40]                             # name
+    mov     ecx, [rbp - 48]                             # lparams_len
+    cmp     r13d, 0
+    je      .Lqd_chk0
+    cmp     r13d, 1
+    je      .Lqd_chk1
+    cmp     r13d, 2
+    je      .Lqd_chk2
+    cmp     r13d, 3
+    je      .Lqd_chk3
+    jmp     .Lqd_inv
+.Lqd_chk0:
+    cmp     eax, [rip + g_name_Quot]
+    jne     .Lqd_inv
+    cmp     ecx, 1
+    jne     .Lqd_inv
+    jmp     .Lqd_chk_ty
+.Lqd_chk1:
+    cmp     eax, [rip + g_name_Quot_mk]
+    jne     .Lqd_inv
+    cmp     ecx, 1
+    jne     .Lqd_inv
+    jmp     .Lqd_chk_ty
+.Lqd_chk2:
+    cmp     eax, [rip + g_name_Quot_lift]
+    jne     .Lqd_inv
+    cmp     ecx, 2
+    jne     .Lqd_inv
+    jmp     .Lqd_chk_ty
+.Lqd_chk3:
+    cmp     eax, [rip + g_name_Quot_ind]
+    jne     .Lqd_inv
+    cmp     ecx, 1
+    jne     .Lqd_inv
+.Lqd_chk_ty:
+    mov     edi, r12d
+    call    whnf
+    mov     rcx, rax
+    shl     rcx, 5
+    cmp     dword ptr [r15 + rcx + EXPR_ARENA], EXPR_FORALL
+    jne     .Lqd_inv
+
     mov     edi, r12d
     call    infer_type
     test    eax, eax
@@ -1066,6 +1116,12 @@ add_quot_decl:
 .Lqd_done:
     mov     eax, 1
     jmp     .Ldef_ret
+.Lqd_inv:
+    mov     edi, 11                                     # ERR_INVALID_QUOT
+    xor     esi, esi
+    xor     edx, edx
+    call    set_error
+    jmp     .Ldef_fail
 
 .Lchk_fail:
     xor     eax, eax
@@ -1073,6 +1129,271 @@ add_quot_decl:
     pop     r14
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+# =============================================================================
+# SOUNDNESS HELPERS:
+#   level_check_lparams(edi=lvl, esi=lp_off, edx=lp_len) -> eax (1=ok, 0=undecl)
+#   expr_check_lparams(edi=expr, esi=lp_off, edx=lp_len) -> eax (1=ok, 0=undecl)
+#   expr_check_consts_exist(edi=expr) -> eax (1=all exist in env, 0=missing)
+# =============================================================================
+level_check_lparams:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    mov     r12d, esi
+    mov     r13d, edx
+    mov     rax, rbx
+    shl     rax, 4
+    mov     ecx, [r15 + rax + LEVEL_ARENA]              # tag
+    test    ecx, ecx                                    # LVL_ZERO
+    jz      .Llcl_ok
+    cmp     ecx, 1                                      # LVL_SUCC
+    je      .Llcl_a
+    cmp     ecx, 4                                      # LVL_PARAM
+    je      .Llcl_param
+    # LVL_MAX (2) or LVL_IMAX (3): check a and b
+    mov     edi, [r15 + rax + LEVEL_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    level_check_lparams
+    test    eax, eax
+    jz      .Llcl_fail
+    mov     rax, rbx
+    shl     rax, 4
+    mov     edi, [r15 + rax + LEVEL_ARENA + 8]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    level_check_lparams
+    jmp     .Llcl_ret
+.Llcl_a:
+    mov     edi, [r15 + rax + LEVEL_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    level_check_lparams
+    jmp     .Llcl_ret
+.Llcl_param:
+    mov     r8d, [r15 + rax + LEVEL_ARENA + 4]          # param NameId
+    xor     ecx, ecx
+.Llcl_ploop:
+    cmp     ecx, r13d
+    jae     .Llcl_fail
+    lea     r9d, [r12d + ecx * 4]
+    cmp     [r15 + r9], r8d
+    je      .Llcl_ok
+    inc     ecx
+    jmp     .Llcl_ploop
+.Llcl_ok:
+    mov     eax, 1
+    jmp     .Llcl_ret
+.Llcl_fail:
+    xor     eax, eax
+.Llcl_ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+expr_check_lparams:
+    mov     rax, rdi
+    shl     rax, 5
+    test    dword ptr [r15 + rax + EXPR_ARENA + 28], 2  # has_level_param?
+    jnz     .Lecl_slow
+    mov     eax, 1
+    ret
+.Lecl_slow:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     r12d, esi
+    mov     r13d, edx
+    mov     rax, rbx
+    shl     rax, 5
+    mov     r14d, [r15 + rax + EXPR_ARENA]              # tag
+    cmp     r14d, EXPR_SORT
+    je      .Lecl_sort
+    cmp     r14d, EXPR_CONST
+    je      .Lecl_const
+    cmp     r14d, EXPR_APP
+    je      .Lecl_ab
+    cmp     r14d, EXPR_LAM
+    je      .Lecl_bc
+    cmp     r14d, EXPR_FORALL
+    je      .Lecl_bc
+    cmp     r14d, EXPR_LET
+    je      .Lecl_let
+    cmp     r14d, EXPR_PROJ
+    je      .Lecl_c
+    cmp     r14d, EXPR_MDATA
+    je      .Lecl_b
+    jmp     .Lecl_ok
+.Lecl_sort:
+    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    level_check_lparams
+    jmp     .Lecl_ret
+.Lecl_const:
+    mov     r14d, [r15 + rax + EXPR_ARENA + 8]          # lvls_off
+    mov     ebx, [r15 + rax + EXPR_ARENA + 12]          # lvls_len
+    xor     ecx, ecx
+.Lecl_cloop:
+    cmp     ecx, ebx
+    jae     .Lecl_ok
+    lea     r8d, [r14d + ecx * 4]
+    mov     edi, [r15 + r8]
+    mov     esi, r12d
+    mov     edx, r13d
+    push    rcx
+    call    level_check_lparams
+    pop     rcx
+    test    eax, eax
+    jz      .Lecl_fail
+    inc     ecx
+    jmp     .Lecl_cloop
+.Lecl_ab:
+    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lecl_fail
+    mov     rax, rbx
+    shl     rax, 5
+.Lecl_b:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    jmp     .Lecl_ret
+.Lecl_bc:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lecl_fail
+    mov     rax, rbx
+    shl     rax, 5
+.Lecl_c:
+    mov     edi, [r15 + rax + EXPR_ARENA + 12]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    jmp     .Lecl_ret
+.Lecl_let:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lecl_fail
+    mov     rax, rbx
+    shl     rax, 5
+    mov     edi, [r15 + rax + EXPR_ARENA + 12]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lecl_fail
+    mov     rax, rbx
+    shl     rax, 5
+    mov     edi, [r15 + rax + EXPR_ARENA + 16]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    jmp     .Lecl_ret
+.Lecl_ok:
+    mov     eax, 1
+    jmp     .Lecl_ret
+.Lecl_fail:
+    xor     eax, eax
+.Lecl_ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+# expr_check_consts_exist(edi=expr) -> eax (1=all Consts exist in env, 0=missing)
+expr_check_consts_exist:
+    push    rbx
+    mov     ebx, edi
+    mov     rax, rbx
+    shl     rax, 5
+    mov     ecx, [r15 + rax + EXPR_ARENA]
+    cmp     ecx, EXPR_CONST
+    je      .Lece_const
+    cmp     ecx, EXPR_APP
+    je      .Lece_ab
+    cmp     ecx, EXPR_LAM
+    je      .Lece_bc
+    cmp     ecx, EXPR_FORALL
+    je      .Lece_bc
+    cmp     ecx, EXPR_LET
+    je      .Lece_let
+    cmp     ecx, EXPR_PROJ
+    je      .Lece_c
+    cmp     ecx, EXPR_MDATA
+    je      .Lece_b
+    mov     eax, 1
+    pop     rbx
+    ret
+.Lece_const:
+    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    call    env_find
+    test    eax, eax
+    setnz   al
+    movzx   eax, al
+    pop     rbx
+    ret
+.Lece_ab:
+    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    call    expr_check_consts_exist
+    test    eax, eax
+    jz      .Lece_fail
+    mov     rax, rbx
+    shl     rax, 5
+.Lece_b:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    call    expr_check_consts_exist
+    pop     rbx
+    ret
+.Lece_bc:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    call    expr_check_consts_exist
+    test    eax, eax
+    jz      .Lece_fail
+    mov     rax, rbx
+    shl     rax, 5
+.Lece_c:
+    mov     edi, [r15 + rax + EXPR_ARENA + 12]
+    call    expr_check_consts_exist
+    pop     rbx
+    ret
+.Lece_let:
+    mov     edi, [r15 + rax + EXPR_ARENA + 8]
+    call    expr_check_consts_exist
+    test    eax, eax
+    jz      .Lece_fail
+    mov     rax, rbx
+    shl     rax, 5
+    mov     edi, [r15 + rax + EXPR_ARENA + 12]
+    call    expr_check_consts_exist
+    test    eax, eax
+    jz      .Lece_fail
+    mov     rax, rbx
+    shl     rax, 5
+    mov     edi, [r15 + rax + EXPR_ARENA + 16]
+    call    expr_check_consts_exist
+    pop     rbx
+    ret
+.Lece_fail:
+    xor     eax, eax
     pop     rbx
     ret
 
@@ -1116,6 +1437,14 @@ add_inductive_group:
     imul    r12d, ebx, 36
     add     r12d, [rbp - 40]                            # r12d = IndRec off
 
+    # Check all level params in ind.type are declared
+    mov     edi, [r15 + r12 + 12]                       # ind.type
+    mov     esi, [r15 + r12 + 4]                        # lparams_off
+    mov     edx, [r15 + r12 + 8]                        # lparams_len
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lig_lvl_err
+
     # Check ind_type is well-typed Sort
     mov     edi, [r15 + r12 + 12]                       # ind.type
     call    infer_type
@@ -1147,15 +1476,22 @@ add_inductive_group:
     call    ensure_sort
     cmp     eax, 0
     jl      .Lig_inv_ind
-    mov     edi, eax
+    mov     r13d, eax                                   # r13d = ind_lvl
+    mov     edi, r13d
     call    level_is_zero
     mov     r14d, eax                                   # is_prop (0/1)
+    mov     edi, r13d
+    call    level_is_nonzero
+    mov     [rbp - 64], eax                             # is_nonzero (0/1)
 
-    # Build flags: bit 0=is_rec, bit 1=is_prop, bit 2=is_struct
+    # Build flags: bit 0=is_rec, bit 1=is_prop, bit 2=is_struct, bit 3=is_nonzero
     mov     ecx, [r15 + r12 + 32]                       # is_rec
     and     ecx, 1
     shl     r14d, 1
     or      ecx, r14d
+    mov     eax, [rbp - 64]
+    shl     eax, 3
+    or      ecx, eax
     cmp     dword ptr [rbp - 44], 1                     # num_types == 1?
     jne     .Lig_not_struct
     cmp     dword ptr [r15 + r12 + 28], 1               # num_ctors == 1?
@@ -1208,6 +1544,42 @@ add_inductive_group:
     imul    r12d, ebx, 32
     add     r12d, [rbp - 48]                            # r12d = CtorRec off
 
+    # Soundness: check ctor.ind_name belongs to an IndRec in this block
+    # AND ctor.name appears in that IndRec's ctors list (rejects orphan-ctor).
+    mov     r13d, [r15 + r12 + 16]                      # ctor.ind_name
+    mov     r14d, [r15 + r12]                           # ctor.name
+    xor     ecx, ecx
+.Lig_cfind_ind:
+    cmp     ecx, [rbp - 44]
+    jae     .Lig_inv_ind
+    imul    eax, ecx, 36
+    add     eax, [rbp - 40]
+    cmp     [r15 + rax], r13d                           # ind.name == ctor.ind_name?
+    je      .Lig_cfound_ind
+    inc     ecx
+    jmp     .Lig_cfind_ind
+.Lig_cfound_ind:
+    mov     r8d, [r15 + rax + 24]                       # ind.ctors_off
+    mov     r9d, [r15 + rax + 28]                       # ind.num_ctors
+    xor     ecx, ecx
+.Lig_cfind_cn:
+    cmp     ecx, r9d
+    jae     .Lig_inv_ind
+    lea     r10d, [r8d + ecx * 4]
+    cmp     [r15 + r10], r14d                           # ind.ctors[ecx] == ctor.name?
+    je      .Lig_ctor_owned
+    inc     ecx
+    jmp     .Lig_cfind_cn
+.Lig_ctor_owned:
+
+    # Check all level params in ctor.type are declared
+    mov     edi, [r15 + r12 + 12]
+    mov     esi, [r15 + r12 + 4]
+    mov     edx, [r15 + r12 + 8]
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lig_lvl_err
+
     mov     edi, [r15 + r12 + 12]                       # ctor.type
     call    infer_type
     test    eax, eax
@@ -1252,9 +1624,54 @@ add_inductive_group:
     xor     ebx, ebx
 .Lig_rloop:
     cmp     ebx, [rbp - 60]
-    jae     .Lig_ok
+    jae     .Lig_rec_rules_chk
     imul    r12d, ebx, 44
     add     r12d, [rbp - 56]                            # r12d = RecRec off
+
+    # Soundness: rec.name must be <ind_name>.<str> where <ind_name> is in types[]
+    # (rejects orphan-rec and extra-rec!).
+    mov     eax, [r15 + r12]                            # rec.name
+    shl     rax, 4
+    cmp     dword ptr [r15 + rax + NAME_ARENA], 1       # Name.str?
+    jne     .Lig_inv_ind
+    mov     r13d, [r15 + rax + NAME_ARENA + 4]          # parent NameId
+    xor     ecx, ecx
+.Lig_rfind_ind:
+    cmp     ecx, [rbp - 44]
+    jae     .Lig_inv_ind
+    imul    eax, ecx, 36
+    add     eax, [rbp - 40]
+    cmp     [r15 + rax], r13d                           # ind.name == rec.parent?
+    je      .Lig_rfound_ind
+    inc     ecx
+    jmp     .Lig_rfind_ind
+.Lig_rfound_ind:
+    mov     r14d, eax                                   # r14d = owning IndRec off
+
+    # Large-elimination soundness (rejects large-elim-param):
+    # If rec has extra motive universe param (rec.lparams_len > ind.lparams_len)
+    # and ind has >= 2 constructors, ind MUST be guaranteed non-Prop (bit 3 of flags)!
+    mov     ecx, [r15 + r12 + 8]                        # rec.lparams_len
+    cmp     ecx, [r15 + r14 + 8]                        # > ind.lparams_len?
+    jbe     .Lig_le_ok
+    cmp     dword ptr [r15 + r14 + 28], 2               # ind.num_ctors >= 2?
+    jb      .Lig_le_ok
+    mov     edi, r13d
+    call    env_find
+    test    eax, eax
+    jz      .Lig_inv_ind
+    shl     rax, 6
+    test    dword ptr [r15 + rax + DECL_ARENA + 44], 8  # bit 3 = is_nonzero?
+    jz      .Lig_inv_ind
+.Lig_le_ok:
+
+    # Check all level params in rec.type are declared
+    mov     edi, [r15 + r12 + 12]
+    mov     esi, [r15 + r12 + 4]
+    mov     edx, [r15 + r12 + 8]
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lig_lvl_err
 
     mov     edi, [r15 + r12 + 12]                       # rec.type
     call    infer_type
@@ -1301,10 +1718,105 @@ add_inductive_group:
     inc     ebx
     jmp     .Lig_rloop
 
+    # 4. Validate Recursor Rules (after all recs in block are in env):
+    #    - Every Const in rule.rhs must exist in env (rejects nested-name-capture!)
+    #    - Rule lambda arity & minor-premise head BVar check (rejects nat-rec-rules!)
+.Lig_rec_rules_chk:
+    xor     ebx, ebx
+.Lig_rchk_loop:
+    cmp     ebx, [rbp - 60]
+    jae     .Lig_ok
+    imul    r12d, ebx, 44
+    add     r12d, [rbp - 56]                            # r12d = RecRec off
+    mov     r13d, [r15 + r12 + 32]                      # rules_off
+    mov     r14d, [r15 + r12 + 36]                      # num_rules
+    xor     ecx, ecx
+.Lig_rule_i:
+    cmp     ecx, r14d
+    jae     .Lig_rchk_next
+    imul    eax, ecx, 12
+    add     eax, r13d
+    mov     edi, [r15 + rax + 8]                        # rule.rhs
+    push    rcx
+    push    rax
+    call    expr_check_consts_exist
+    pop     r8                                          # r8d = rule ptr off
+    pop     rcx
+    test    eax, eax
+    jz      .Lig_inv_ind
+    # Check minor-premise head BVar when num_motives == 1
+    cmp     dword ptr [r15 + r12 + 24], 1               # num_motives == 1?
+    jne     .Lig_rule_next
+    # Peel leading Lams from rule.rhs
+    mov     edx, [r15 + r8 + 8]                         # cur = rule.rhs
+    xor     r9d, r9d                                    # nlam = 0
+.Lig_peel_lam:
+    mov     rax, rdx
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
+    jne     .Lig_peel_lam_done
+    mov     edx, [r15 + rax + EXPR_ARENA + 12]
+    inc     r9d
+    jmp     .Lig_peel_lam
+.Lig_peel_lam_done:
+    # Expected nlam = num_params + num_motives + num_minors + rule.nfields
+    mov     r10d, [r15 + r12 + 16]                      # num_params
+    add     r10d, [r15 + r12 + 24]                      # + num_motives
+    add     r10d, [r15 + r12 + 28]                      # + num_minors
+    add     r10d, [r15 + r8 + 4]                        # + rule.nfields
+    cmp     r9d, r10d
+    jne     .Lig_inv_ind
+    # Unwrap App head of body (edx)
+.Lig_peel_app:
+    mov     rax, rdx
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_APP
+    jne     .Lig_peel_app_done
+    mov     edx, [r15 + rax + EXPR_ARENA + 4]
+    jmp     .Lig_peel_app
+.Lig_peel_app_done:
+    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_BVAR
+    jne     .Lig_rule_next
+    mov     r9d, [r15 + rax + EXPR_ARENA + 4]           # head bvar idx
+    # Look up ctor decl to get cidx
+    push    rcx
+    push    r8
+    push    r9
+    mov     edi, [r15 + r8]                             # rule.ctor_name
+    call    env_find
+    pop     r9
+    pop     r8
+    pop     rcx
+    test    eax, eax
+    jz      .Lig_rule_next
+    shl     rax, 6
+    mov     r10d, [r15 + rax + DECL_ARENA + 32]         # cidx
+    mov     r11d, [r15 + r12 + 28]                      # num_minors
+    cmp     r10d, r11d
+    jae     .Lig_rule_next
+    # Expected minor BVar idx = rule.nfields + (num_minors - 1 - cidx)
+    sub     r11d, 1
+    sub     r11d, r10d
+    add     r11d, [r15 + r8 + 4]                        # + rule.nfields
+    cmp     r9d, r11d
+    jne     .Lig_inv_ind
+.Lig_rule_next:
+    inc     ecx
+    jmp     .Lig_rule_i
+.Lig_rchk_next:
+    inc     ebx
+    jmp     .Lig_rchk_loop
+
 .Lig_ok:
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Lig_ret
+.Lig_lvl_err:
+    mov     edi, 6                                      # ERR_LEVEL_MISMATCH
+    xor     esi, esi
+    xor     edx, edx
+    call    set_error
+    jmp     .Lig_fail
 .Lig_inv_ind:
     mov     edi, 9                                      # ERR_INVALID_IND
     xor     esi, esi

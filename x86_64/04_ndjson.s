@@ -18,6 +18,9 @@
 .align 8
 g_jp:               .quad 0             # current JSON cursor
 g_je:               .quad 0             # end of current line
+g_ind_cur_idx:      .long 0
+g_ind_all_off:      .space 256
+g_ind_all_len:      .space 256
 
 .section .rodata
 k_meta:             .ascii "meta"
@@ -73,6 +76,7 @@ k_recursorVals:     .ascii "recursorVals"
 k_numParams:        .ascii "numParams"
 k_numIndices:       .ascii "numIndices"
 k_isRec:            .ascii "isRec"
+k_all:              .ascii "all"
 k_induct:           .ascii "induct"
 k_cidx:             .ascii "cidx"
 k_numFields:        .ascii "numFields"
@@ -1422,6 +1426,11 @@ parse_ind_type:
     call    j_key_eq
     test    eax, eax
     jnz     .Lpit_isrec
+    lea     rdi, [rip + k_all]
+    mov     esi, 3
+    call    j_key_eq
+    test    eax, eax
+    jnz     .Lpit_all
     call    j_skip_value
     jmp     .Lpit_next
 
@@ -1458,6 +1467,21 @@ parse_ind_type:
 .Lpit_isrec:
     call    j_parse_bool
     mov     [rbx + 32], eax
+    jmp     .Lpit_next
+.Lpit_all:
+    mov     edi, NAME_MAP
+    call    j_parse_mapped_arr
+    mov     ecx, [rip + g_ind_cur_idx]
+    cmp     ecx, 64
+    jae     .Lpit_next
+    lea     r8, [rip + g_ind_all_off]
+    mov     [r8 + rcx * 4], eax
+    test    edx, edx
+    jnz     .Lpit_all_nz
+    mov     edx, 0xFFFFFFFF                             # mark explicit empty "all": []
+.Lpit_all_nz:
+    lea     r8, [rip + g_ind_all_len]
+    mov     [r8 + rcx * 4], edx
 .Lpit_next:
     call    j_peek
     cmp     eax, ','
@@ -1867,6 +1891,12 @@ parse_decl_inductive:
     cmp     eax, ']'
     je      .Lpdi_tclose
 .Lpdi_tloop:
+    mov     [rip + g_ind_cur_idx], r12d
+    cmp     r12d, 64
+    jae     .Lpdi_tloop_go
+    lea     rax, [rip + g_ind_all_len]
+    mov     dword ptr [rax + r12 * 4], 0
+.Lpdi_tloop_go:
     imul    eax, r12d, 36
     lea     rdi, [r15 + rax + IND_TYPES_BUF]
     call    parse_ind_type
@@ -1932,6 +1962,48 @@ parse_decl_inductive:
 .Lpdi_end:
     mov     dil, '}'
     call    j_expect
+    # Soundness: verify every IndRec's "all" list matches types[0..r12d-1].name
+    # (rejects inductive-forged-all and inductive-split-all!).
+    xor     ebx, ebx
+.Lpdi_chk_all_i:
+    cmp     ebx, r12d
+    jae     .Lpdi_call_grp
+    cmp     ebx, 64
+    jae     .Lpdi_call_grp
+    lea     rax, [rip + g_ind_all_len]
+    mov     ecx, [rax + rbx * 4]
+    test    ecx, ecx
+    jz      .Lpdi_chk_all_next                          # "all" omitted
+    cmp     ecx, r12d
+    jne     .Lpdi_all_bad
+    lea     rax, [rip + g_ind_all_off]
+    mov     r8d, [rax + rbx * 4]                        # all_off
+    xor     edx, edx
+.Lpdi_chk_all_j:
+    cmp     edx, r12d
+    jae     .Lpdi_chk_all_next
+    lea     r9d, [r8d + edx * 4]
+    mov     r10d, [r15 + r9]                            # all[j]
+    imul    eax, edx, 36
+    cmp     r10d, [r15 + rax + IND_TYPES_BUF]           # types[j].name
+    jne     .Lpdi_all_bad
+    inc     edx
+    jmp     .Lpdi_chk_all_j
+.Lpdi_chk_all_next:
+    inc     ebx
+    jmp     .Lpdi_chk_all_i
+.Lpdi_all_bad:
+    mov     edi, 9                                      # ERR_INVALID_IND
+    xor     esi, esi
+    xor     edx, edx
+    call    set_error
+    xor     eax, eax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Lpdi_call_grp:
     mov     edi, IND_TYPES_BUF
     mov     esi, r12d
     mov     edx, IND_CTORS_BUF
