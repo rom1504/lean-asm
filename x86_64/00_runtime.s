@@ -1,0 +1,929 @@
+.intel_syntax noprefix
+
+# =============================================================================
+# 00_runtime.s — Linux x86_64 Syscalls, 2 GiB mmap Arena, Canaries,
+#                Bump Allocators, Local Context, Streaming _start & Timing
+# =============================================================================
+
+.equ SYS_READ,          0
+.equ SYS_WRITE,         1
+.equ SYS_MMAP,          9
+.equ SYS_CLOCK_GETTIME, 228
+.equ SYS_EXIT_GROUP,    231
+
+.equ CLOCK_MONOTONIC,   1
+.equ PROT_RW,           3
+.equ MAP_PRIV_ANON_NR,  0x4022      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+.equ ARENA_SIZE,        0x80000000  # 2 GiB virtual reservation (demand-paged)
+
+.equ STREAM_BUF_OFF,    0x42000000
+.equ STREAM_BUF_CAP,    0x01FFFFF0  # ~32 MiB max single line
+.equ READ_CHUNK_SIZE,   262144      # 256 KiB
+
+.section .bss
+.align 8
+
+.globl g_arena_base
+g_arena_base:       .quad 0
+g_start_ts:         .quad 0, 0      # tv_sec, tv_nsec
+g_end_ts:           .quad 0, 0
+
+.align 4
+.globl g_str_ptr, g_name_cnt, g_level_cnt, g_expr_cnt
+.globl g_aux_ptr, g_decl_cnt, g_lctx_sp, g_lctx_gen
+.globl g_sp_a, g_sp_b, g_cache_epoch, g_quot_init
+.globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
+.globl g_decl_checked
+
+g_str_ptr:          .long 0
+g_name_cnt:         .long 0
+g_level_cnt:        .long 0
+g_expr_cnt:         .long 0
+g_aux_ptr:          .long 0
+g_decl_cnt:         .long 0
+g_lctx_sp:          .long 0
+g_lctx_gen:         .long 0
+g_sp_a:             .long 0
+g_sp_b:             .long 0
+g_cache_epoch:      .long 0
+g_quot_init:        .long 0
+g_name_ht_mask:     .long 0
+g_level_ht_mask:    .long 0
+g_expr_ht_mask:     .long 0
+g_env_ht_mask:      .long 0
+g_decl_checked:     .long 0
+
+# Well-known cached NameIds (populated by kernel_init)
+.globl g_name_Nat, g_name_Nat_zero, g_name_Nat_succ
+.globl g_name_Nat_add, g_name_Nat_sub, g_name_Nat_mul
+.globl g_name_Nat_div, g_name_Nat_mod, g_name_Nat_pow, g_name_Nat_gcd
+.globl g_name_Nat_beq, g_name_Nat_ble
+.globl g_name_Nat_land, g_name_Nat_lor, g_name_Nat_xor
+.globl g_name_Nat_shiftLeft, g_name_Nat_shiftRight
+.globl g_name_Bool, g_name_Bool_true, g_name_Bool_false
+.globl g_name_String, g_name_String_ofList
+.globl g_name_Char, g_name_Char_ofNat
+.globl g_name_List, g_name_List_nil, g_name_List_cons
+.globl g_name_Quot, g_name_Quot_mk, g_name_Quot_lift, g_name_Quot_ind
+.globl g_name_Eq, g_name_rec
+
+g_name_Nat:             .long 0
+g_name_Nat_zero:        .long 0
+g_name_Nat_succ:        .long 0
+g_name_Nat_add:         .long 0
+g_name_Nat_sub:         .long 0
+g_name_Nat_mul:         .long 0
+g_name_Nat_div:         .long 0
+g_name_Nat_mod:         .long 0
+g_name_Nat_pow:         .long 0
+g_name_Nat_gcd:         .long 0
+g_name_Nat_beq:         .long 0
+g_name_Nat_ble:         .long 0
+g_name_Nat_land:        .long 0
+g_name_Nat_lor:         .long 0
+g_name_Nat_xor:         .long 0
+g_name_Nat_shiftLeft:   .long 0
+g_name_Nat_shiftRight:  .long 0
+g_name_Bool:            .long 0
+g_name_Bool_true:       .long 0
+g_name_Bool_false:      .long 0
+g_name_String:          .long 0
+g_name_String_ofList:   .long 0
+g_name_Char:            .long 0
+g_name_Char_ofNat:      .long 0
+g_name_List:            .long 0
+g_name_List_nil:        .long 0
+g_name_List_cons:       .long 0
+g_name_Quot:            .long 0
+g_name_Quot_mk:         .long 0
+g_name_Quot_lift:       .long 0
+g_name_Quot_ind:        .long 0
+g_name_Eq:              .long 0
+g_name_rec:             .long 0
+
+g_fmt_buf:          .space 128
+g_rev_buf:          .space 32
+
+.section .rodata
+s_Nat:          .ascii "Nat"
+s_zero:         .ascii "zero"
+s_succ:         .ascii "succ"
+s_add:          .ascii "add"
+s_sub:          .ascii "sub"
+s_mul:          .ascii "mul"
+s_div:          .ascii "div"
+s_mod:          .ascii "mod"
+s_pow:          .ascii "pow"
+s_gcd:          .ascii "gcd"
+s_beq:          .ascii "beq"
+s_ble:          .ascii "ble"
+s_land:         .ascii "land"
+s_lor:          .ascii "lor"
+s_xor:          .ascii "xor"
+s_shiftLeft:    .ascii "shiftLeft"
+s_shiftRight:   .ascii "shiftRight"
+s_Bool:         .ascii "Bool"
+s_true:         .ascii "true"
+s_false:        .ascii "false"
+s_String:       .ascii "String"
+s_ofList:       .ascii "ofList"
+s_Char:         .ascii "Char"
+s_ofNat:        .ascii "ofNat"
+s_List:         .ascii "List"
+s_nil:          .ascii "nil"
+s_cons:         .ascii "cons"
+s_Quot:         .ascii "Quot"
+s_mk:           .ascii "mk"
+s_lift:         .ascii "lift"
+s_ind:          .ascii "ind"
+s_Eq:           .ascii "Eq"
+s_rec:          .ascii "rec"
+
+.align 4
+canary_offsets:
+    .long 0x0000FFFC
+    .long 0x01FFFFFC
+    .long 0x03FFFFFC
+    .long 0x04FFFFFC
+    .long 0x05FFFFFC
+    .long 0x067FFFFC
+    .long 0x267FFFFC
+    .long 0x2E7FFFFC
+    .long 0x327FFFFC
+    .long 0x347FFFFC
+    .long 0x34FFFFFC
+    .long 0x38FFFFFC
+    .long 0x39FFFFFC
+    .long 0x3AFFFFFC
+    .long 0x3BFFFFFC
+    .long 0x41FFFFFC
+.equ NUM_CANARIES, 16
+
+.section .text
+
+# -----------------------------------------------------------------------------
+# set_error(edi=code, esi=a, edx=b)
+# Records the first error if none is currently set (or overwrites if code == 0).
+# -----------------------------------------------------------------------------
+.globl set_error
+set_error:
+    mov     eax, [r15]
+    test    eax, eax
+    jz      .Lse_write
+    test    edi, edi
+    jnz     .Lse_done
+.Lse_write:
+    mov     [r15], edi
+    mov     [r15 + 4], esi
+    mov     [r15 + 8], edx
+.Lse_done:
+    ret
+
+.globl get_error
+get_error:
+    mov     eax, [r15]
+    ret
+
+.globl clear_error
+clear_error:
+    mov     dword ptr [r15], 0
+    mov     dword ptr [r15 + 4], 0
+    mov     dword ptr [r15 + 8], 0
+    ret
+
+.globl stat_inc
+stat_inc:
+    mov     eax, edi
+    inc     dword ptr [r15 + rax]
+    ret
+
+# -----------------------------------------------------------------------------
+# write_canaries() / check_canaries() -> eax (1=ok, 0=corrupted)
+# -----------------------------------------------------------------------------
+.globl write_canaries
+write_canaries:
+    lea     rsi, [rip + canary_offsets]
+    mov     ecx, NUM_CANARIES
+.Lwc_loop:
+    mov     eax, [rsi]
+    mov     dword ptr [r15 + rax], 0xDEADBEEF
+    add     rsi, 4
+    dec     ecx
+    jnz     .Lwc_loop
+    ret
+
+.globl check_canaries
+check_canaries:
+    lea     rsi, [rip + canary_offsets]
+    mov     ecx, NUM_CANARIES
+.Lcc_loop:
+    mov     eax, [rsi]
+    cmp     dword ptr [r15 + rax], 0xDEADBEEF
+    jne     .Lcc_fail
+    add     rsi, 4
+    dec     ecx
+    jnz     .Lcc_loop
+    mov     eax, 1
+    ret
+.Lcc_fail:
+    xor     eax, eax
+    ret
+
+# -----------------------------------------------------------------------------
+# bump_cache_epoch()
+# -----------------------------------------------------------------------------
+.globl bump_cache_epoch
+bump_cache_epoch:
+    inc     dword ptr [rip + g_cache_epoch]
+    ret
+
+# -----------------------------------------------------------------------------
+# aux_alloc(edi=count_u32) -> eax (byte offset in arena, 0 on OOM)
+# -----------------------------------------------------------------------------
+.globl aux_alloc
+aux_alloc:
+    mov     eax, [rip + g_aux_ptr]
+    mov     ecx, edi
+    shl     ecx, 2
+    lea     edx, [rax + rcx]
+    cmp     edx, 0x327FFFF0
+    ja      .Laa_oom
+    mov     [rip + g_aux_ptr], edx
+    ret
+.Laa_oom:
+    mov     esi, eax
+    mov     edx, edi
+    mov     edi, 1
+    call    set_error
+    xor     eax, eax
+    ret
+
+# -----------------------------------------------------------------------------
+# str_intern(rdi=src_ptr_64, esi=len) -> eax (u32 byte offset in String Arena)
+# Layout: [u32 len][utf8 bytes...] padded to 4B alignment
+# -----------------------------------------------------------------------------
+.globl str_intern
+str_intern:
+    mov     eax, [rip + g_str_ptr]
+    mov     ecx, esi
+    add     ecx, 7
+    and     ecx, -4                     # 4 + align4(len)
+    lea     edx, [rax + rcx]
+    cmp     edx, 0x01FFFFF0
+    ja      .Lsi_oom
+    mov     [rip + g_str_ptr], edx
+    # Write length
+    mov     [r15 + rax], esi
+    # Copy esi bytes from rdi -> r15 + rax + 4
+    test    esi, esi
+    jz      .Lsi_done
+    lea     r8, [r15 + rax + 4]
+    xor     r9d, r9d
+.Lsi_copy:
+    movzx   edx, byte ptr [rdi + r9]
+    mov     [r8 + r9], dl
+    inc     r9d
+    cmp     r9d, esi
+    jb      .Lsi_copy
+.Lsi_done:
+    ret
+.Lsi_oom:
+    mov     edx, esi
+    mov     esi, eax
+    mov     edi, 1
+    call    set_error
+    xor     eax, eax
+    ret
+
+# -----------------------------------------------------------------------------
+# str_eq_arena(edi=off1, esi=off2) -> eax (1 if equal, 0 otherwise)
+# -----------------------------------------------------------------------------
+.globl str_eq_arena
+str_eq_arena:
+    cmp     edi, esi
+    je      .Lseq_true
+    mov     eax, edi
+    mov     ecx, esi
+    mov     edx, [r15 + rax]            # len1
+    cmp     edx, [r15 + rcx]            # len2
+    jne     .Lseq_false
+    test    edx, edx
+    jz      .Lseq_true
+    lea     r8, [r15 + rax + 4]
+    lea     r9, [r15 + rcx + 4]
+    xor     r10d, r10d
+.Lseq_loop:
+    movzx   eax, byte ptr [r8 + r10]
+    cmp     al, [r9 + r10]
+    jne     .Lseq_false
+    inc     r10d
+    cmp     r10d, edx
+    jb      .Lseq_loop
+.Lseq_true:
+    mov     eax, 1
+    ret
+.Lseq_false:
+    xor     eax, eax
+    ret
+
+# -----------------------------------------------------------------------------
+# lctx_push(edi=name, esi=type, edx=val, ecx=binfo) -> eax (fvar_id >= 1)
+# Local Context entry at r15 + 0x39000000 + (fvar_id << 4):
+#   +0 type, +4 val, +8 name, +12 binfo
+# -----------------------------------------------------------------------------
+.globl lctx_push
+lctx_push:
+    mov     eax, [rip + g_lctx_sp]
+    inc     eax
+    cmp     eax, 1048574
+    ja      .Llp_oom
+    mov     [rip + g_lctx_sp], eax
+    inc     dword ptr [rip + g_lctx_gen]
+    mov     r8d, eax
+    shl     r8d, 4
+    add     r8d, 0x39000000
+    mov     [r15 + r8], esi             # type
+    mov     [r15 + r8 + 4], edx         # val
+    mov     [r15 + r8 + 8], edi         # name
+    mov     [r15 + r8 + 12], ecx        # binfo
+    ret
+.Llp_oom:
+    mov     esi, eax
+    xor     edx, edx
+    mov     edi, 13
+    call    set_error
+    xor     eax, eax
+    ret
+
+.globl lctx_pop
+lctx_pop:
+    mov     eax, [rip + g_lctx_sp]
+    test    eax, eax
+    jz      .Llpop_done
+    dec     eax
+    mov     [rip + g_lctx_sp], eax
+    inc     dword ptr [rip + g_lctx_gen]
+.Llpop_done:
+    ret
+
+# -----------------------------------------------------------------------------
+# Helper: intern_name_lit(edi=parent, rsi=lit_ptr, edx=len) -> eax (NameId)
+# -----------------------------------------------------------------------------
+intern_name_lit:
+    push    rbx
+    mov     ebx, edi                    # parent
+    mov     rdi, rsi                    # src_ptr
+    mov     esi, edx                    # len
+    call    str_intern
+    mov     edi, ebx                    # parent
+    mov     esi, eax                    # str_off
+    call    name_mk_str
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# kernel_init()
+# Initializes globals, Name.anonymous (0), Level.zero (0), canaries, and
+# pre-interns well-known kernel names (Nat.*, Bool.*, String.*, Quot.*, Eq).
+# -----------------------------------------------------------------------------
+.globl kernel_init
+kernel_init:
+    push    rbx
+    # Clear error & stats (0x0000..0x003F)
+    xor     eax, eax
+    mov     [r15], rax
+    mov     [r15 + 8], rax
+    mov     [r15 + 16], rax
+    mov     [r15 + 24], rax
+    mov     [r15 + 32], rax
+    mov     [r15 + 40], rax
+    mov     [r15 + 48], rax
+    mov     [r15 + 56], rax
+
+    # Reset globals
+    mov     dword ptr [rip + g_str_ptr],       0x00010000
+    mov     dword ptr [rip + g_name_cnt],      1
+    mov     dword ptr [rip + g_level_cnt],     1
+    mov     dword ptr [rip + g_expr_cnt],      1
+    mov     dword ptr [rip + g_aux_ptr],       0x2E800000
+    mov     dword ptr [rip + g_decl_cnt],      1
+    mov     dword ptr [rip + g_lctx_sp],       0
+    mov     dword ptr [rip + g_lctx_gen],      1
+    mov     dword ptr [rip + g_sp_a],          0x3A000000
+    mov     dword ptr [rip + g_sp_b],          0x3B000000
+    mov     dword ptr [rip + g_cache_epoch],   1
+    mov     dword ptr [rip + g_quot_init],     0
+    mov     dword ptr [rip + g_name_ht_mask],  0xFFFF
+    mov     dword ptr [rip + g_level_ht_mask], 0xFFFF
+    mov     dword ptr [rip + g_expr_ht_mask],  0x3FFFF
+    mov     dword ptr [rip + g_env_ht_mask],   0xFFFF
+    mov     dword ptr [rip + g_decl_checked],  0
+
+    # Initialize Name.anonymous at NameId=0 (0x02000000)
+    mov     eax, 0x02000000
+    mov     dword ptr [r15 + rax],      0
+    mov     dword ptr [r15 + rax + 4],  0
+    mov     dword ptr [r15 + rax + 8],  0
+    mov     dword ptr [r15 + rax + 12], 0x811C9DC5
+
+    # Initialize Level.zero at LevelId=0 (0x05000000)
+    mov     eax, 0x05000000
+    mov     dword ptr [r15 + rax],      0
+    mov     dword ptr [r15 + rax + 4],  0
+    mov     dword ptr [r15 + rax + 8],  0
+    mov     dword ptr [r15 + rax + 12], 0x9E3779B9
+
+    call    write_canaries
+
+    # Pre-intern well-known names
+    xor     edi, edi
+    lea     rsi, [rip + s_Nat]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_zero]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_zero], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_succ]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_succ], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_add]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_add], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_sub]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_sub], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_mul]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_mul], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_div]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_div], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_mod]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_mod], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_pow]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_pow], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_gcd]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_gcd], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_beq]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_beq], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_ble]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_ble], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_land]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_land], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_lor]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_lor], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_xor]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_xor], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_shiftLeft]
+    mov     edx, 9
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_shiftLeft], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_shiftRight]
+    mov     edx, 10
+    call    intern_name_lit
+    mov     [rip + g_name_Nat_shiftRight], eax
+
+    # Bool, Bool.true, Bool.false
+    xor     edi, edi
+    lea     rsi, [rip + s_Bool]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Bool], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_true]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Bool_true], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_false]
+    mov     edx, 5
+    call    intern_name_lit
+    mov     [rip + g_name_Bool_false], eax
+
+    # String, String.ofList
+    xor     edi, edi
+    lea     rsi, [rip + s_String]
+    mov     edx, 6
+    call    intern_name_lit
+    mov     [rip + g_name_String], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_ofList]
+    mov     edx, 6
+    call    intern_name_lit
+    mov     [rip + g_name_String_ofList], eax
+
+    # Char, Char.ofNat
+    xor     edi, edi
+    lea     rsi, [rip + s_Char]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Char], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_ofNat]
+    mov     edx, 5
+    call    intern_name_lit
+    mov     [rip + g_name_Char_ofNat], eax
+
+    # List, List.nil, List.cons
+    xor     edi, edi
+    lea     rsi, [rip + s_List]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_List], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_nil]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_List_nil], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_cons]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_List_cons], eax
+
+    # Quot, Quot.mk, Quot.lift, Quot.ind
+    xor     edi, edi
+    lea     rsi, [rip + s_Quot]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Quot], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_mk]
+    mov     edx, 2
+    call    intern_name_lit
+    mov     [rip + g_name_Quot_mk], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_lift]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Quot_lift], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_ind]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Quot_ind], eax
+
+    # Eq, rec
+    xor     edi, edi
+    lea     rsi, [rip + s_Eq]
+    mov     edx, 2
+    call    intern_name_lit
+    mov     [rip + g_name_Eq], eax
+
+    xor     edi, edi
+    lea     rsi, [rip + s_rec]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_rec], eax
+
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# fmt_u64(rdi=val, rsi=dst_ptr) -> eax (bytes written)
+# -----------------------------------------------------------------------------
+.globl fmt_u64
+fmt_u64:
+    test    rdi, rdi
+    jnz     .Lf_nonzero
+    mov     byte ptr [rsi], '0'
+    mov     eax, 1
+    ret
+.Lf_nonzero:
+    lea     r8, [rip + g_rev_buf]
+    xor     ecx, ecx
+    mov     rax, rdi
+    mov     r9, 10
+.Lf_div:
+    xor     edx, edx
+    div     r9
+    add     dl, '0'
+    mov     [r8 + rcx], dl
+    inc     ecx
+    test    rax, rax
+    jnz     .Lf_div
+    # Reverse into rsi
+    mov     eax, ecx
+    xor     edx, edx
+.Lf_rev:
+    dec     ecx
+    mov     r10b, [r8 + rcx]
+    mov     [rsi + rdx], r10b
+    inc     edx
+    test    ecx, ecx
+    jnz     .Lf_rev
+    ret
+
+# -----------------------------------------------------------------------------
+# sys_write_all(edi=fd, rsi=ptr, rdx=len)
+# -----------------------------------------------------------------------------
+.globl sys_write_all
+sys_write_all:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    mov     r12, rsi
+    mov     r13, rdx
+.Lwa_loop:
+    test    r13, r13
+    jz      .Lwa_done
+    mov     eax, SYS_WRITE
+    mov     edi, ebx
+    mov     rsi, r12
+    mov     rdx, r13
+    syscall
+    cmp     rax, 0
+    jle     .Lwa_done
+    add     r12, rax
+    sub     r13, rax
+    jmp     .Lwa_loop
+.Lwa_done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# rt_fail(edi=code) — prints "ERR <code>\n" to stderr (fd=2) and exits 1
+# -----------------------------------------------------------------------------
+.globl rt_fail
+rt_fail:
+    mov     r12d, edi
+    lea     rsi, [rip + g_fmt_buf]
+    mov     byte ptr [rsi],     'E'
+    mov     byte ptr [rsi + 1], 'R'
+    mov     byte ptr [rsi + 2], 'R'
+    mov     byte ptr [rsi + 3], ' '
+    mov     edi, r12d
+    add     rsi, 4
+    call    fmt_u64
+    lea     rsi, [rip + g_fmt_buf]
+    mov     byte ptr [rsi + rax + 4], 10
+    lea     edx, [eax + 5]
+    mov     edi, 2
+    call    sys_write_all
+    mov     eax, SYS_EXIT_GROUP
+    mov     edi, 1
+    syscall
+
+# -----------------------------------------------------------------------------
+# _start — Linux x86_64 ELF entry point
+# -----------------------------------------------------------------------------
+.globl _start
+_start:
+    and     rsp, -16                    # Ensure 16-byte stack alignment
+
+    # 1. Record start timestamp
+    mov     eax, SYS_CLOCK_GETTIME
+    mov     edi, CLOCK_MONOTONIC
+    lea     rsi, [rip + g_start_ts]
+    syscall
+
+    # 2. Allocate 2 GiB virtual arena via mmap
+    mov     eax, SYS_MMAP
+    xor     edi, edi                    # addr = NULL
+    mov     rsi, ARENA_SIZE             # length = 2 GiB
+    mov     edx, PROT_RW                # PROT_READ | PROT_WRITE
+    mov     r10d, MAP_PRIV_ANON_NR      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+    mov     r8, -1                      # fd = -1
+    xor     r9d, r9d                    # offset = 0
+    syscall
+    cmp     rax, -4096
+    jae     .Lstart_mmap_fail
+    mov     r15, rax
+    mov     [rip + g_arena_base], rax
+
+    # 3. Initialize kernel and NDJSON streaming state
+    call    kernel_init
+    call    ndj_stream_init
+
+    # 4. Stream stdin in 256 KiB chunks into r15 + STREAM_BUF_OFF
+    # Callee-saved locals:
+    #   rbx = valid_len (u64)
+    #   r12 = line_start (ptr)
+    #   r13 = cur (ptr)
+    #   r14 = end (ptr)
+    xor     ebx, ebx
+.Lread_loop:
+    mov     rax, STREAM_BUF_CAP
+    sub     rax, rbx
+    test    rax, rax
+    jz      .Lline_oom
+    mov     rdx, READ_CHUNK_SIZE
+    cmp     rax, rdx
+    cmovb   rdx, rax                    # chunk = min(avail, 256 KiB)
+
+    mov     eax, SYS_READ
+    xor     edi, edi                    # fd = 0 (stdin)
+    lea     rsi, [r15 + STREAM_BUF_OFF]
+    add     rsi, rbx
+    syscall
+    cmp     rax, 0
+    jl      .Lread_err
+    je      .Lread_eof
+
+    # Scan newly read bytes [buf + valid_len .. buf + valid_len + nread) for '\n'
+    lea     r12, [r15 + STREAM_BUF_OFF] # line_start
+    lea     r13, [r12 + rbx]            # cur
+    lea     r14, [r13 + rax]            # end
+
+.Lscan_loop:
+    cmp     r13, r14
+    jae     .Lscan_done
+    cmp     byte ptr [r13], 10          # '\n'
+    jne     .Lscan_next
+
+    mov     rdi, r12                    # line_ptr
+    mov     rsi, r13
+    sub     rsi, r12                    # line_len
+    call    ndj_process_line
+    test    eax, eax
+    jz      .Lprocess_fail
+
+    inc     r13
+    mov     r12, r13
+    jmp     .Lscan_loop
+
+.Lscan_next:
+    inc     r13
+    jmp     .Lscan_loop
+
+.Lscan_done:
+    # Shift remaining partial line [r12..r14) to STREAM_BUF_OFF
+    mov     rbx, r14
+    sub     rbx, r12                    # tail_len
+    test    rbx, rbx
+    jz      .Lread_loop
+    lea     rdi, [r15 + STREAM_BUF_OFF]
+    cmp     r12, rdi
+    je      .Lread_loop
+    # Copy rbx bytes from r12 -> rdi (non-overlapping or forward overlapping: rdi < r12)
+    mov     rsi, r12
+    mov     rcx, rbx
+    rep     movsb
+    jmp     .Lread_loop
+
+.Lread_eof:
+    # Process final partial line if non-empty
+    test    rbx, rbx
+    jz      .Lall_done
+    lea     rdi, [r15 + STREAM_BUF_OFF]
+    mov     rsi, rbx
+    call    ndj_process_line
+    test    eax, eax
+    jz      .Lprocess_fail
+
+.Lall_done:
+    # Check canaries
+    call    check_canaries
+    test    eax, eax
+    jz      .Lcanary_fail
+
+    # Record end timestamp and compute elapsed_ms
+    mov     eax, SYS_CLOCK_GETTIME
+    mov     edi, CLOCK_MONOTONIC
+    lea     rsi, [rip + g_end_ts]
+    syscall
+
+    mov     rax, [rip + g_end_ts]
+    sub     rax, [rip + g_start_ts]     # delta_sec
+    imul    rax, 1000000000
+    add     rax, [rip + g_end_ts + 8]
+    sub     rax, [rip + g_start_ts + 8] # delta_ns
+    test    rax, rax
+    jns     .Lts_pos
+    xor     eax, eax
+.Lts_pos:
+    xor     edx, edx
+    mov     rcx, 1000000
+    div     rcx
+    mov     r12, rax                    # elapsed_ms
+
+    # Format "OK <decls> (<ms> ms)\n"
+    lea     rbx, [rip + g_fmt_buf]
+    mov     byte ptr [rbx],     'O'
+    mov     byte ptr [rbx + 1], 'K'
+    mov     byte ptr [rbx + 2], ' '
+    add     rbx, 3
+
+    mov     edi, [rip + g_decl_checked]
+    mov     rsi, rbx
+    call    fmt_u64
+    add     rbx, rax
+
+    mov     byte ptr [rbx],     ' '
+    mov     byte ptr [rbx + 1], '('
+    add     rbx, 2
+
+    mov     rdi, r12
+    mov     rsi, rbx
+    call    fmt_u64
+    add     rbx, rax
+
+    mov     byte ptr [rbx],     ' '
+    mov     byte ptr [rbx + 1], 'm'
+    mov     byte ptr [rbx + 2], 's'
+    mov     byte ptr [rbx + 3], ')'
+    mov     byte ptr [rbx + 4], 10
+    add     rbx, 5
+
+    lea     rsi, [rip + g_fmt_buf]
+    mov     rdx, rbx
+    sub     rdx, rsi
+    mov     edi, 1                      # stdout
+    call    sys_write_all
+
+    mov     eax, SYS_EXIT_GROUP
+    xor     edi, edi
+    syscall
+
+.Lstart_mmap_fail:
+    mov     edi, 1
+    jmp     rt_fail
+.Lline_oom:
+    mov     edi, 1
+    jmp     rt_fail
+.Lread_err:
+    mov     edi, 98
+    jmp     rt_fail
+.Lcanary_fail:
+    mov     edi, 99
+    jmp     rt_fail
+.Lprocess_fail:
+    call    check_canaries
+    test    eax, eax
+    jz      .Lcanary_fail
+    call    get_error
+    mov     edi, eax
+    jmp     rt_fail
