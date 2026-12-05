@@ -19,6 +19,8 @@ DEFAULT_FILES = [
     "03_checker.wat",
     "04_io.wat",
     "05_ndjson.wat",
+    "07_nbe.wat",
+    "08_vm.wat",
 ]
 
 WASI_FILES = DEFAULT_FILES + [
