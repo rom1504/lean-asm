@@ -16,7 +16,8 @@ WAT_CORE := \
 	wat/04_io.wat \
 	wat/05_ndjson.wat \
 	wat/07_nbe.wat \
-	wat/08_vm.wat
+	wat/08_vm.wat \
+	wat/09_par.wat
 
 .PHONY: all wasi aot native clean test-wasi
 
