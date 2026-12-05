@@ -250,17 +250,24 @@ class TestNDJSONWat(unittest.TestCase):
       self.assertTrue(r["canaries_ok"])
 
   def test_expr_reclamation_hook_bounds_live_exprs(self):
-    # Verify per-decl transient Expr reclamation hook runs cleanly on Init.Prelude.ndjson
-    # and keeps live Expr count bounded while preserving full kernel soundness & canaries.
+    # Verify high-water transient Expr reclamation policy runs cleanly on Init.Prelude.ndjson
+    # without unnecessary cache-epoch flushes, and directly test $expr_mark / $expr_reclaim.
     raw_ndjson = INIT_PRELUDE.read_bytes()
     res = _run_ndjson(self.runner, raw_ndjson)
-    self.assertTrue(res["ok"], f"Init.Prelude.ndjson failed with expr_reclaim: {res}")
+    self.assertTrue(res["ok"], f"Init.Prelude.ndjson failed: {res}")
     self.assertEqual(res["decls"], 1837)
     live_exprs, _, _ = self.runner.call("expr_mark")
-    # Init.Prelude has ~55k NDJSON exprs; with reclamation, live_exprs stays well below 200k
+    # Init.Prelude stays well below the 12M high-water mark so caches stay warm
     self.assertGreater(live_exprs, 50000)
-    self.assertLess(live_exprs, 200000, f"Expected bounded live Exprs after reclamation, got {live_exprs}")
+    self.assertLess(live_exprs, 300000, f"Unexpected live Expr count on Init.Prelude: {live_exprs}")
     self.assertTrue(res["canaries_ok"])
+
+    # Directly verify $expr_reclaim rewinds $g_expr_cnt cleanly to a saved mark
+    reclaim_target = live_exprs - 1024
+    self.runner.call("expr_reclaim", reclaim_target)
+    after_reclaim, _, _ = self.runner.call("expr_mark")
+    self.assertEqual(after_reclaim, reclaim_target)
+    self.assertTrue(self.runner.check_canaries())
 
   def test_init_prelude_full_and_aot_benchmark(self):
     self.assertTrue(INIT_PRELUDE.exists(), f"Missing {INIT_PRELUDE}")
