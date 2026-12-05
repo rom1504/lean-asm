@@ -1,6 +1,11 @@
 # Zero-Python build & run Makefile for lean-asm (pure WAT -> Wasm -> AOT)
 WASM_TOOLS ?= ./corpora/wasm-tools
 WASMTIME   ?= ./corpora/wasmtime
+WASM2C_WASI ?= ./corpora/wabt_wasi/bin/wasm2c
+WASM2C_INC  := ./corpora/wabt/include
+WASM2C_RT   := ./corpora/wabt/share/wabt/wasm2c
+CC          ?= gcc
+NATIVE_CFLAGS ?= -O3 -march=native -flto -fno-strict-aliasing
 BUILD_DIR  := build
 
 WAT_CORE := \
@@ -13,7 +18,7 @@ WAT_CORE := \
 	wat/07_nbe.wat \
 	wat/08_vm.wat
 
-.PHONY: all wasi aot clean test-wasi
+.PHONY: all wasi aot native clean test-wasi
 
 all: aot
 
@@ -41,6 +46,23 @@ $(BUILD_DIR)/lean_kernel_wasi.cwasm: $(BUILD_DIR)/lean_kernel_wasi.wasm
 wasi: $(BUILD_DIR)/lean_kernel_wasi.wasm
 
 aot: $(BUILD_DIR)/lean_kernel_wasi.cwasm
+
+# Give portable WASI wasm2c a 2 MiB shadow stack (default 64 KiB overflows on deeply nested WAT if/else chains)
+$(BUILD_DIR)/wasm2c_bigstack.wasm: $(WASM2C_WASI) | $(BUILD_DIR)
+	$(WASM_TOOLS) print $< | sed -e 's/(memory (;0;) 12)/(memory (;0;) 44)/' -e 's/i32\.const 778672/i32.const 2875824/g' -e 's/i32\.const 786432/i32.const 2883584/g' | $(WASM_TOOLS) parse - -o $@
+
+$(BUILD_DIR)/lean_kernel_wasi.c $(BUILD_DIR)/lean_kernel_wasi.h: $(BUILD_DIR)/lean_kernel_wasi.wasm $(BUILD_DIR)/wasm2c_bigstack.wasm
+	$(WASMTIME) run --dir=. $(BUILD_DIR)/wasm2c_bigstack.wasm $< -o $(BUILD_DIR)/lean_kernel_wasi.c
+
+$(BUILD_DIR)/lean-asm-wasm2c: $(BUILD_DIR)/lean_kernel_wasi.c $(BUILD_DIR)/lean_kernel_wasi.h native/wasi_shim.c
+	$(CC) $(NATIVE_CFLAGS) -I$(WASM2C_INC) -I$(WASM2C_RT) -I$(BUILD_DIR) \
+	  $(BUILD_DIR)/lean_kernel_wasi.c \
+	  native/wasi_shim.c \
+	  $(WASM2C_RT)/wasm-rt-impl.c \
+	  $(WASM2C_RT)/wasm-rt-mem-impl.c \
+	  -o $@ -lm
+
+native: $(BUILD_DIR)/lean-asm-wasm2c
 
 test-wasi: aot
 	$(WASMTIME) run --allow-precompiled $(BUILD_DIR)/lean_kernel_wasi.cwasm < corpora/Init.Prelude.ndjson
