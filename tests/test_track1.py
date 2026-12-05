@@ -788,6 +788,94 @@ def test_dynamic_ht_rehash(env: Track1Env):
   )
 
 
+def test_expr_reclaim_selective_cache_invalidation(env: Track1Env):
+  """Verify $expr_reclaim(mark) keeps cache entries with id < mark intact and clears entries with id >= mark."""
+  env.call("kernel_init")
+  # Persistent exprs (id < mark)
+  e_p1 = env.call("expr_mk_lit_nat", 100, 0)
+  e_p2 = env.call("expr_mk_lit_nat", 200, 0)
+  mark = env.call("expr_mark")
+  assert e_p1 < mark and e_p2 < mark
+
+  # Transient exprs (id >= mark)
+  e_t1 = env.call("expr_mk_lit_nat", 300, 0)
+  e_t2 = env.call("expr_mk_lit_nat", 400, 0)
+  assert e_t1 >= mark and e_t2 >= mark
+
+  epoch = 1  # fresh kernel_init sets $g_cache_epoch = 1
+
+  # 1. WHNF Cache (0x35000000): [+0: e, +4: res, +8: epoch, +12: ctx_key]
+  whnf_base = 0x35000000
+  # slot 0: persistent -> MUST SURVIVE
+  for off, val in [(0, e_p1), (4, e_p2), (8, epoch), (12, 0)]:
+    env.write_u32(whnf_base + 0 * 16 + off, val)
+  # slot 1: key >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_t1), (4, e_p2), (8, epoch), (12, 0)]:
+    env.write_u32(whnf_base + 1 * 16 + off, val)
+  # slot 2: res >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_p1), (4, e_t2), (8, epoch), (12, 0)]:
+    env.write_u32(whnf_base + 2 * 16 + off, val)
+
+  # 2. InferType Cache (0x36000000): [+0: expr, +4: lctx_key, +8: ty, +12: epoch]
+  infer_base = 0x36000000
+  # slot 0: persistent -> MUST SURVIVE
+  for off, val in [(0, e_p1), (4, 0), (8, e_p2), (12, epoch)]:
+    env.write_u32(infer_base + 0 * 16 + off, val)
+  # slot 1: expr >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_t1), (4, 0), (8, e_p2), (12, epoch)]:
+    env.write_u32(infer_base + 1 * 16 + off, val)
+  # slot 2: persistent expr/ty with large lctx_key >= mark -> MUST SURVIVE
+  for off, val in [(0, e_p1), (4, mark + 999), (8, e_p2), (12, epoch)]:
+    env.write_u32(infer_base + 2 * 16 + off, val)
+  # slot 3: ty >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_p1), (4, 0), (8, e_t2), (12, epoch)]:
+    env.write_u32(infer_base + 3 * 16 + off, val)
+
+  # 3. IsDefEq Cache (0x37000000): [+0: e1, +4: e2, +8: ctx_key, +12: (epoch << 2) | (res + 1)]
+  defeq_base = 0x37000000
+  packed_true = (epoch << 2) | 2
+  packed_false = (epoch << 2) | 1
+  # slot 0: persistent -> MUST SURVIVE
+  for off, val in [(0, e_p1), (4, e_p2), (8, 0), (12, packed_true)]:
+    env.write_u32(defeq_base + 0 * 16 + off, val)
+  # slot 1: e1 >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_t1), (4, e_p2), (8, 0), (12, packed_true)]:
+    env.write_u32(defeq_base + 1 * 16 + off, val)
+  # slot 2: e2 >= mark -> MUST BE CLEARED
+  for off, val in [(0, e_p1), (4, e_t2), (8, 0), (12, packed_false)]:
+    env.write_u32(defeq_base + 2 * 16 + off, val)
+  # slot 3: persistent e1/e2 with large ctx_key >= mark -> MUST SURVIVE
+  for off, val in [(0, e_p1), (4, e_p2), (8, mark + 555), (12, packed_false)]:
+    env.write_u32(defeq_base + 3 * 16 + off, val)
+
+  # Reclaim transient exprs
+  env.call("expr_reclaim", mark)
+  assert env.call("expr_mark") == mark
+
+  # Check WHNF Cache
+  assert env.read_u32(whnf_base + 0 * 16 + 8) == epoch, "WHNF persistent entry was cleared!"
+  assert env.read_u32(whnf_base + 1 * 16 + 8) == 0, "WHNF transient-key entry was NOT cleared!"
+  assert env.read_u32(whnf_base + 2 * 16 + 8) == 0, "WHNF transient-res entry was NOT cleared!"
+
+  # Check InferType Cache
+  assert env.read_u32(infer_base + 0 * 16 + 12) == epoch, "InferType persistent entry was cleared!"
+  assert env.read_u32(infer_base + 1 * 16 + 12) == 0, "InferType transient-expr entry was NOT cleared!"
+  assert env.read_u32(infer_base + 2 * 16 + 12) == epoch, "InferType persistent entry with large lctx_key was cleared!"
+  assert env.read_u32(infer_base + 3 * 16 + 12) == 0, "InferType transient-ty entry was NOT cleared!"
+
+  # Check IsDefEq Cache
+  assert env.read_u32(defeq_base + 0 * 16 + 12) == packed_true, "IsDefEq persistent entry was cleared!"
+  assert env.read_u32(defeq_base + 1 * 16 + 12) == 0, "IsDefEq transient-e1 entry was NOT cleared!"
+  assert env.read_u32(defeq_base + 2 * 16 + 12) == 0, "IsDefEq transient-e2 entry was NOT cleared!"
+  assert env.read_u32(defeq_base + 3 * 16 + 12) == packed_false, "IsDefEq persistent entry with large ctx_key was cleared!"
+
+  # Verify persistent exprs still hash-cons to the exact same IDs
+  assert env.call("expr_mk_lit_nat", 100, 0) == e_p1
+  assert env.call("expr_mk_lit_nat", 200, 0) == e_p2
+  assert env.call("check_canaries") == 1
+  print("  [PASS] test_expr_reclaim_selective_cache_invalidation")
+
+
 def main():
   env = Track1Env()
   print("Running Track 1 tests...")
@@ -800,6 +888,7 @@ def main():
   test_bignum_hash_consing(env)
   test_nat_arithmetic(env)
   test_dynamic_ht_rehash(env)
+  test_expr_reclaim_selective_cache_invalidation(env)
 
   assert env.call("get_error") == 0, f"Unexpected error code: {env.call('get_error')}"
   assert env.call("check_canaries") == 1, "Canary corruption detected!"
