@@ -115,6 +115,9 @@ class VMKernel:
   def mk_bvar(self, idx: int) -> int:
     return self.call("expr_mk_bvar", idx)
 
+  def mk_fvar(self, fvar_id: int) -> int:
+    return self.call("expr_mk_fvar", fvar_id)
+
   def mk_lam(self, name: int, dom: int, body: int, binfo: int = 0) -> int:
     return self.call("expr_mk_lam", name, dom, body, binfo)
 
@@ -217,6 +220,61 @@ class VMKernel:
     p_ctors = self.aux_u32s([n_prod_mk, prod_mk_ty])
     assert self.call("add_inductive", n_prod, lp_off, 2, 2, prod_ty, p_ctors, 1, 0) == 1
 
+    # 4. Option.{u} (α : Type u) : Type u
+    n_opt = self.mk_name("Option")
+    n_opt_none = self.mk_name("Option.none")
+    n_opt_some = self.mk_name("Option.some")
+    c_opt_u = self.mk_const(n_opt, [lu])
+    opt_ty = self.mk_forall(self.mk_name("α"), su, su)
+    opt_none_ty = self.mk_forall(self.mk_name("α"), su, self.mk_app(c_opt_u, b0))
+    opt_some_ty = self.mk_forall(
+        self.mk_name("α"), su,
+        self.mk_forall(self.mk_name("val"), b0, self.mk_app(c_opt_u, b1)),
+    )
+    lp_u_off = self.aux_u32s([n_u])
+    opt_ctors = self.aux_u32s([n_opt_none, opt_none_ty, n_opt_some, opt_some_ty])
+    assert self.call("add_inductive", n_opt, lp_u_off, 1, 1, opt_ty, opt_ctors, 2, 0) == 1
+
+    # 5. Sum.{u, v} (α : Type u) (β : Type v) : Type (max u v)
+    n_sum = self.mk_name("Sum")
+    n_sum_inl = self.mk_name("Sum.inl")
+    n_sum_inr = self.mk_name("Sum.inr")
+    c_sum_uv = self.mk_const(n_sum, [lu, lv])
+    sum_ty = self.mk_forall(self.mk_name("α"), su, self.mk_forall(self.mk_name("β"), sv, smax))
+    sum_inl_ty = self.mk_forall(
+        self.mk_name("α"), su,
+        self.mk_forall(
+            self.mk_name("β"), sv,
+            self.mk_forall(self.mk_name("val"), b1, self.mk_apps(c_sum_uv, b2, b1)),
+        ),
+    )
+    sum_inr_ty = self.mk_forall(
+        self.mk_name("α"), su,
+        self.mk_forall(
+            self.mk_name("β"), sv,
+            self.mk_forall(self.mk_name("val"), b0, self.mk_apps(c_sum_uv, b2, b1)),
+        ),
+    )
+    sum_ctors = self.aux_u32s([n_sum_inl, sum_inl_ty, n_sum_inr, sum_inr_ty])
+    assert self.call("add_inductive", n_sum, lp_off, 2, 2, sum_ty, sum_ctors, 2, 0) == 1
+
+    # 6. List.{u} (α : Type u) : Type u (recursive inductive, for fallback testing)
+    n_list = self.mk_name("List")
+    n_list_nil = self.mk_name("List.nil")
+    n_list_cons = self.mk_name("List.cons")
+    c_list_u = self.mk_const(n_list, [lu])
+    list_ty = self.mk_forall(self.mk_name("α"), su, su)
+    list_nil_ty = self.mk_forall(self.mk_name("α"), su, self.mk_app(c_list_u, b0))
+    list_cons_ty = self.mk_forall(
+        self.mk_name("α"), su,
+        self.mk_forall(
+            self.mk_name("head"), b0,
+            self.mk_forall(self.mk_name("tail"), self.mk_app(c_list_u, b1), self.mk_app(c_list_u, b2)),
+        ),
+    )
+    list_ctors = self.aux_u32s([n_list_nil, list_nil_ty, n_list_cons, list_cons_ty])
+    assert self.call("add_inductive", n_list, lp_u_off, 1, 1, list_ty, list_ctors, 2, 1) == 1
+
     # Return handy Expr constants
     return {
         "l0": l0,
@@ -230,6 +288,13 @@ class VMKernel:
         "Nat.mul": self.mk_const(self.mk_name("Nat.mul")),
         "Nat.div": self.mk_const(self.mk_name("Nat.div")),
         "Nat.mod": self.mk_const(self.mk_name("Nat.mod")),
+        "Nat.pow": self.mk_const(self.mk_name("Nat.pow")),
+        "Nat.gcd": self.mk_const(self.mk_name("Nat.gcd")),
+        "Nat.land": self.mk_const(self.mk_name("Nat.land")),
+        "Nat.lor": self.mk_const(self.mk_name("Nat.lor")),
+        "Nat.xor": self.mk_const(self.mk_name("Nat.xor")),
+        "Nat.shiftLeft": self.mk_const(self.mk_name("Nat.shiftLeft")),
+        "Nat.shiftRight": self.mk_const(self.mk_name("Nat.shiftRight")),
         "Nat.beq": self.mk_const(self.mk_name("Nat.beq")),
         "Nat.ble": self.mk_const(self.mk_name("Nat.ble")),
         "Nat.rec1": self.mk_const(self.mk_name("Nat.rec"), [l1]),
@@ -240,6 +305,19 @@ class VMKernel:
         "Prod_name": n_prod,
         "Prod00": self.mk_const(n_prod, [l0, l0]),
         "Prod.mk00": self.mk_const(n_prod_mk, [l0, l0]),
+        "Prod.rec100": self.mk_const(self.mk_name("Prod.rec"), [l1, l0, l0]),
+        "Option0": self.mk_const(n_opt, [l0]),
+        "Option.none0": self.mk_const(n_opt_none, [l0]),
+        "Option.some0": self.mk_const(n_opt_some, [l0]),
+        "Option.rec10": self.mk_const(self.mk_name("Option.rec"), [l1, l0]),
+        "Sum00": self.mk_const(n_sum, [l0, l0]),
+        "Sum.inl00": self.mk_const(n_sum_inl, [l0, l0]),
+        "Sum.inr00": self.mk_const(n_sum_inr, [l0, l0]),
+        "Sum.rec100": self.mk_const(self.mk_name("Sum.rec"), [l1, l0, l0]),
+        "List0": self.mk_const(n_list, [l0]),
+        "List.nil0": self.mk_const(n_list_nil, [l0]),
+        "List.cons0": self.mk_const(n_list_cons, [l0]),
+        "List.rec10": self.mk_const(self.mk_name("List.rec"), [l1, l0]),
     }
 
 
@@ -426,10 +504,270 @@ def run_equivalence_tests(wasm_bytes: bytes):
   # Bignum fib(60) = 1548008755920 in VM (call-by-value avoids exponential thunk blowup!)
   fib60 = k.mk_proj(P["Prod_name"], 0, k.mk_apps(P["Nat.rec1"], fib_motive, fib_init, fib_step, k.mk_nat(60)))
   assert k.read_expr_nat(k.call("vm_eval_expr", fib60)) == 1548008755920
+  print("  [PASS] Nat.rec (0, fast 2-arg, curried Def, capture, fib15 == whnf, fib60 bignum)")
+
+  # 8. Extended Nat ops: pow, gcd, land, lor, xor, shiftLeft, shiftRight (u32 & bignum)
+  check_equiv(k, "nat_pow_small", k.mk_apps(P["Nat.pow"], k.mk_nat(3), k.mk_nat(10)), 3**10)
+  check_equiv(k, "nat_pow_zero", k.mk_apps(P["Nat.pow"], k.mk_nat(123), k.mk_nat(0)), 1)
+  check_equiv(k, "nat_pow_big", k.mk_apps(P["Nat.pow"], k.mk_nat(2), k.mk_nat(100)), 1 << 100)
+  check_equiv(k, "nat_gcd_u32", k.mk_apps(P["Nat.gcd"], k.mk_nat(48), k.mk_nat(18)), 6)
+  check_equiv(k, "nat_gcd_zero", k.mk_apps(P["Nat.gcd"], k.mk_nat(0), k.mk_nat(42)), 42)
+  check_equiv(k, "nat_gcd_big", k.mk_apps(P["Nat.gcd"], k.mk_nat(6 * (1 << 80)), k.mk_nat(15 * (1 << 80))), 3 * (1 << 80))
+  check_equiv(k, "nat_land_u32", k.mk_apps(P["Nat.land"], k.mk_nat(0xF0F0), k.mk_nat(0x0FF0)), 0x00F0)
+  check_equiv(k, "nat_land_big", k.mk_apps(P["Nat.land"], k.mk_nat((1 << 70) | 0xAB), k.mk_nat((1 << 70) | 0x0F)), (1 << 70) | 0x0B)
+  check_equiv(k, "nat_lor_u32", k.mk_apps(P["Nat.lor"], k.mk_nat(0xF000), k.mk_nat(0x00F0)), 0xF0F0)
+  check_equiv(k, "nat_lor_big", k.mk_apps(P["Nat.lor"], k.mk_nat(1 << 70), k.mk_nat(0x55)), (1 << 70) | 0x55)
+  check_equiv(k, "nat_xor_u32", k.mk_apps(P["Nat.xor"], k.mk_nat(0xFF00), k.mk_nat(0x0FF0)), 0xF0F0)
+  check_equiv(k, "nat_xor_big", k.mk_apps(P["Nat.xor"], k.mk_nat((1 << 70) | 0xFF), k.mk_nat((1 << 70) | 0x0F)), 0xF0)
+  check_equiv(k, "nat_shl_u32", k.mk_apps(P["Nat.shiftLeft"], k.mk_nat(7), k.mk_nat(5)), 7 << 5)
+  check_equiv(k, "nat_shl_ovf", k.mk_apps(P["Nat.shiftLeft"], k.mk_nat(1), k.mk_nat(40)), 1 << 40)
+  check_equiv(k, "nat_shl_big", k.mk_apps(P["Nat.shiftLeft"], k.mk_nat(3), k.mk_nat(100)), 3 << 100)
+  check_equiv(k, "nat_shr_u32", k.mk_apps(P["Nat.shiftRight"], k.mk_nat(0x1234), k.mk_nat(4)), 0x123)
+  check_equiv(k, "nat_shr_32", k.mk_apps(P["Nat.shiftRight"], k.mk_nat(0x1234), k.mk_nat(32)), 0)
+  check_equiv(k, "nat_shr_big", k.mk_apps(P["Nat.shiftRight"], k.mk_nat(3 << 100), k.mk_nat(99)), 6)
+  print("  [PASS] Extended Nat ops: pow, gcd, land, lor, xor, shiftLeft, shiftRight (18 cases)")
+
+  # 9. Non-recursive Rec: Prod.rec, Option.rec, Sum.rec (OP_CTOR_SWITCH / OP_CTOR_BIND / OP_SWAP)
+  # 9a. Prod.rec with lambda minor + captured outer var
+  prod_motive = k.mk_lam(k.mk_name("_"), prod_nn, Nat)
+  prod_rec_e = k.mk_let(
+      k.mk_name("k"), Nat, k.mk_nat(5),
+      k.mk_apps(
+          P["Prod.rec100"], Nat, Nat, prod_motive,
+          k.mk_lam(k.mk_name("a"), Nat, k.mk_lam(k.mk_name("b"), Nat,
+              k.mk_apps(P["Nat.add"], k.mk_apps(P["Nat.mul"], b1, b2), b0))),
+          k.mk_apps(P["Prod.mk00"], Nat, Nat, k.mk_nat(7), k.mk_nat(3)),
+      ),
+  )
+  check_equiv(k, "prod_rec_cap", prod_rec_e, 7 * 5 + 3)
+
+  # 9b. Prod.rec with closed Def minor
+  n_pair_fn = k.mk_name("pair_fn")
+  pair_fn_val = k.mk_lam(k.mk_name("a"), Nat, k.mk_lam(k.mk_name("b"), Nat, k.mk_apps(P["Nat.add"], b1, k.mk_apps(P["Nat.mul"], b0, k.mk_nat(10)))))
+  assert k.call("add_def", n_pair_fn, 0, 0, k.mk_arrow(Nat, k.mk_arrow(Nat, Nat)), pair_fn_val, 1) == 1
+  prod_rec_def = k.mk_apps(
+      P["Prod.rec100"], Nat, Nat, prod_motive,
+      k.mk_const(n_pair_fn),
+      k.mk_apps(P["Prod.mk00"], Nat, Nat, k.mk_nat(4), k.mk_nat(9)),
+  )
+  check_equiv(k, "prod_rec_def", prod_rec_def, 94)
+
+  # 9c. Option.rec (none & some, plus open 1-field minor via OP_SWAP)
+  opt_nat = k.mk_app(P["Option0"], Nat)
+  opt_motive = k.mk_lam(k.mk_name("_"), opt_nat, Nat)
+  opt_none = k.mk_app(P["Option.none0"], Nat)
+  opt_some_42 = k.mk_apps(P["Option.some0"], Nat, k.mk_nat(42))
+  opt_some_minor = k.mk_lam(k.mk_name("x"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(8)))
+  check_equiv(k, "option_rec_none", k.mk_apps(P["Option.rec10"], Nat, opt_motive, k.mk_nat(99), opt_some_minor, opt_none), 99)
+  check_equiv(k, "option_rec_some", k.mk_apps(P["Option.rec10"], Nat, opt_motive, k.mk_nat(99), opt_some_minor, opt_some_42), 50)
+  opt_open_minor = k.mk_let(
+      k.mk_name("f"), k.mk_arrow(Nat, Nat),
+      k.mk_lam(k.mk_name("x"), Nat, k.mk_apps(P["Nat.mul"], b0, k.mk_nat(3))),
+      k.mk_apps(P["Option.rec10"], Nat, opt_motive, k.mk_nat(0), b0, opt_some_42),
+  )
+  check_equiv(k, "option_rec_open_minor", opt_open_minor, 126)
+
+  # 9d. Sum.rec (inl & inr)
+  sum_nn = k.mk_apps(P["Sum00"], Nat, Nat)
+  sum_motive = k.mk_lam(k.mk_name("_"), sum_nn, Nat)
+  sum_inl = k.mk_apps(P["Sum.inl00"], Nat, Nat, k.mk_nat(15))
+  sum_inr = k.mk_apps(P["Sum.inr00"], Nat, Nat, k.mk_nat(15))
+  inl_minor = k.mk_lam(k.mk_name("x"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(100)))
+  inr_minor = k.mk_lam(k.mk_name("y"), Nat, k.mk_apps(P["Nat.mul"], b0, k.mk_nat(10)))
+  check_equiv(k, "sum_rec_inl", k.mk_apps(P["Sum.rec100"], Nat, Nat, sum_motive, inl_minor, inr_minor, sum_inl), 115)
+  check_equiv(k, "sum_rec_inr", k.mk_apps(P["Sum.rec100"], Nat, Nat, sum_motive, inl_minor, inr_minor, sum_inr), 150)
 
   assert k.call("check_canaries") == 1
-  print("  [PASS] Nat.rec (0, fast 2-arg, curried Def, capture, fib15 == whnf, fib60 bignum)")
+  print("  [PASS] Prod.rec, Option.rec, Sum.rec (OP_CTOR_SWITCH / OP_CTOR_BIND / OP_SWAP)")
   print("  [PASS] All 16 memory canaries intact ($check_canaries() == 1)\n")
+
+
+def run_try_eval_nat_rec_tests(wasm_bytes: bytes):
+  print("=== Running Live Hook Tests ($vm_try_eval_nat_rec, Fallback Safety & Epoch Auto-Reset) ===")
+  k = VMKernel(wasm_bytes, consume_fuel=False, aot=False)
+  P = k.setup_prelude()
+  Nat = P["Nat"]
+  b0, b1 = k.mk_bvar(0), k.mk_bvar(1)
+  nat_motive = k.mk_lam(k.mk_name("_"), Nat, Nat)
+
+  def check_try_eval(label: str, expr: int, expected_nat: int):
+    k.clear_whnf_cache()
+    w = k.call("whnf", expr)
+    v = k.call("vm_try_eval_nat_rec", expr)
+    assert v != 0, f"[{label}] vm_try_eval_nat_rec unexpectedly returned 0 (fallback)"
+    assert v == w, f"[{label}] MISMATCH: vm_try_eval_nat_rec={v} != whnf={w}"
+    got = k.read_expr_nat(v)
+    assert got == expected_nat, f"[{label}] VALUE MISMATCH: got {got}, expected {expected_nat}"
+    assert k.call("get_error") == 0, f"[{label}] get_error() != 0"
+    assert k.call("check_canaries") == 1, f"[{label}] CANARY CORRUPTED!"
+
+  # 1. Closed Nat.rec: sum_1000
+  sum_step = k.mk_lam(
+      k.mk_name("n"), Nat,
+      k.mk_lam(k.mk_name("ih"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_app(P["Nat.succ"], b1))),
+  )
+  e_sum1000 = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(0), sum_step, k.mk_nat(1000))
+  check_try_eval("try_eval_sum_1000", e_sum1000, 500500)
+
+  # 2. Closed Nat.rec: fib_20 (using Prod.rec inside Nat.rec!)
+  prod_nn = k.mk_apps(P["Prod00"], Nat, Nat)
+  fib_motive = k.mk_lam(k.mk_name("_"), Nat, prod_nn)
+  fib_init = k.mk_apps(P["Prod.mk00"], Nat, Nat, k.mk_nat(0), k.mk_nat(1))
+  prod_rec_motive = k.mk_lam(k.mk_name("_"), prod_nn, prod_nn)
+  fib_step_rec = k.mk_lam(
+      k.mk_name("_"), Nat,
+      k.mk_lam(
+          k.mk_name("p"), prod_nn,
+          k.mk_apps(
+              P["Prod.rec100"], Nat, Nat, prod_rec_motive,
+              k.mk_lam(k.mk_name("a"), Nat, k.mk_lam(k.mk_name("b"), Nat,
+                  k.mk_apps(P["Prod.mk00"], Nat, Nat, b0, k.mk_apps(P["Nat.add"], b1, b0)))),
+              b0,
+          ),
+      ),
+  )
+  e_fib20 = k.mk_proj(P["Prod_name"], 0, k.mk_apps(P["Nat.rec1"], fib_motive, fib_init, fib_step_rec, k.mk_nat(20)))
+  check_try_eval("try_eval_fib_20_prod_rec", e_fib20, 6765)
+
+  # 3. Closed Nat.rec using pow, gcd, land, lor, xor, shiftLeft, shiftRight
+  # Loop 25 times: acc = gcd(acc + (2^5), 1024) ^ ((n << 2) | (n >> 1)) & 0xFF
+  ops_step = k.mk_lam(
+      k.mk_name("n"), Nat,
+      k.mk_lam(
+          k.mk_name("acc"), Nat,
+          k.mk_apps(
+              P["Nat.land"],
+              k.mk_apps(
+                  P["Nat.xor"],
+                  k.mk_apps(
+                      P["Nat.gcd"],
+                      k.mk_apps(P["Nat.add"], b0, k.mk_apps(P["Nat.pow"], k.mk_nat(2), k.mk_nat(5))),
+                      k.mk_nat(1024),
+                  ),
+                  k.mk_apps(
+                      P["Nat.lor"],
+                      k.mk_apps(P["Nat.shiftLeft"], b1, k.mk_nat(2)),
+                      k.mk_apps(P["Nat.shiftRight"], b1, k.mk_nat(1)),
+                  ),
+              ),
+              k.mk_nat(0xFF),
+          ),
+      ),
+  )
+  import math
+  acc = 17
+  for n in range(25):
+    acc = (math.gcd(acc + (2**5), 1024) ^ ((n << 2) | (n >> 1))) & 0xFF
+  e_nat_ops = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(17), ops_step, k.mk_nat(25))
+  check_try_eval("try_eval_nat_rec_pow_gcd_bitwise", e_nat_ops, acc)
+
+  # 4. Closed Nat.rec using Option.rec & Sum.rec inside step
+  opt_nat = k.mk_app(P["Option0"], Nat)
+  opt_motive = k.mk_lam(k.mk_name("_"), opt_nat, Nat)
+  opt_step = k.mk_lam(
+      k.mk_name("n"), Nat,
+      k.mk_lam(
+          k.mk_name("acc"), Nat,
+          k.mk_apps(
+              P["Option.rec10"], Nat, opt_motive,
+              k.mk_nat(0),
+              k.mk_lam(k.mk_name("v"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(1))),
+              k.mk_apps(P["Option.some0"], Nat, b0),
+          ),
+      ),
+  )
+  e_opt_rec = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(10), opt_step, k.mk_nat(30))
+  check_try_eval("try_eval_nat_rec_option_rec", e_opt_rec, 40)
+  print("  [PASS] $vm_try_eval_nat_rec == $whnf on closed Nat.rec (sum_1000, fib_20, pow/gcd/bitwise, Option.rec)")
+
+  # 5. Safe fallback (must return 0, get_error() == 0, check_canaries() == 1)
+  def check_fallback(label: str, expr: int):
+    v = k.call("vm_try_eval_nat_rec", expr)
+    assert v == 0, f"[{label}] Expected fallback 0, got {v}"
+    assert k.call("get_error") == 0, f"[{label}] get_error() != 0 after fallback"
+    assert k.call("check_canaries") == 1, f"[{label}] CANARY CORRUPTED after fallback!"
+
+  # 5a. Open term with BVar (loose_bvar_range > 0)
+  open_bvar = k.mk_apps(P["Nat.rec1"], nat_motive, b0, sum_step, k.mk_nat(20))
+  check_fallback("fallback_open_bvar", open_bvar)
+
+  # 5b. Open term with FVar (flags & 1 != 0)
+  open_fvar = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_fvar(1), sum_step, k.mk_nat(20))
+  check_fallback("fallback_open_fvar", open_fvar)
+
+  # 5c. Unsupported under-applied Nat.add
+  check_fallback("fallback_underapplied_nat_add", k.mk_app(P["Nat.add"], k.mk_nat(5)))
+
+  # 5d. Unsupported recursive List.rec
+  list_nat = k.mk_app(P["List0"], Nat)
+  list_motive = k.mk_lam(k.mk_name("_"), list_nat, Nat)
+  list_cons_minor = k.mk_lam(
+      k.mk_name("h"), Nat,
+      k.mk_lam(k.mk_name("t"), list_nat, k.mk_lam(k.mk_name("ih"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(1)))),
+  )
+  e_list_rec = k.mk_apps(P["List.rec10"], Nat, list_motive, k.mk_nat(0), list_cons_minor, k.mk_app(P["List.nil0"], Nat))
+  check_fallback("fallback_recursive_list_rec", e_list_rec)
+
+  # 5e. Symbolic Axiom as Nat.rec step (runtime t2 != VAL_CLOS fallback)
+  n_mystery = k.mk_name("mystery_step")
+  assert k.call("add_axiom", n_mystery, 0, 0, k.mk_arrow(Nat, k.mk_arrow(Nat, Nat))) == 1
+  e_sym_step = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(0), k.mk_const(n_mystery), k.mk_nat(20))
+  check_fallback("fallback_axiom_step", e_sym_step)
+
+  # 5f. Out-of-range Nat.pow / Nat.shiftLeft (guards return 0 -> fallback)
+  check_fallback("fallback_pow_guard", k.mk_apps(P["Nat.pow"], k.mk_nat(2), k.mk_nat(100000)))
+  check_fallback("fallback_shl_guard", k.mk_apps(P["Nat.shiftLeft"], k.mk_nat(1), k.mk_nat(5000)))
+
+  # 5g. Step budget exceeded (N = 2,000,000 > 5,000,000 VM instructions -> clean fallback)
+  e_budget = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(0), sum_step, k.mk_nat(2_000_000))
+  check_fallback("fallback_step_budget", e_budget)
+  print("  [PASS] $vm_try_eval_nat_rec safe fallback (BVar, FVar, under-applied, List.rec, Axiom, guards, budget)")
+
+  # 6. Epoch auto-reset & warm Compiled Def Cache
+  n_inc = k.mk_name("inc_def")
+  inc_val = k.mk_lam(k.mk_name("x"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(1)))
+  assert k.call("add_def", n_inc, 0, 0, k.mk_arrow(Nat, Nat), inc_val, 1) == 1
+  c_inc = k.mk_const(n_inc)
+  inc_decl_id = k.call("env_find", n_inc)
+  assert inc_decl_id > 0
+
+  # First call populates Compiled Def Cache for inc_def (no manual vm_reset!)
+  inc_step = k.mk_lam(k.mk_name("_"), Nat, k.mk_lam(k.mk_name("ih"), Nat, k.mk_app(c_inc, b0)))
+  e_inc50 = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(0), inc_step, k.mk_nat(50))
+  check_try_eval("epoch_before_bump", e_inc50, 50)
+  cache_slot_addr = 0x3BF00000 + (inc_decl_id << 2)
+  cached_off_1 = struct.unpack("<I", k.mem.read(k.store, cache_slot_addr, cache_slot_addr + 4))[0]
+  assert cached_off_1 >= 0x3B800000, "Expected inc_def to be cached in Compiled Def Cache"
+
+  # Repeated calls on same epoch keep Compiled Def Cache warm & reclaim top-level bytecode
+  for _ in range(200):
+    assert k.read_expr_nat(k.call("vm_try_eval_nat_rec", e_inc50)) == 50
+  cached_off_2 = struct.unpack("<I", k.mem.read(k.store, cache_slot_addr, cache_slot_addr + 4))[0]
+  assert cached_off_2 == cached_off_1, "Compiled Def Cache should stay warm across same-epoch calls"
+
+  # Adding an inductive (Unit2) unconditionally bumps $g_cache_epoch -> next $vm_try_eval_nat_rec auto-resets VM!
+  n_unit2 = k.mk_name("Unit2")
+  n_unit2_mk = k.mk_name("Unit2.mk")
+  c_unit2 = k.mk_const(n_unit2)
+  type0 = k.call("expr_mk_sort", P["l1"])
+  u2_ctors = k.aux_u32s([n_unit2_mk, c_unit2])
+  assert k.call("add_inductive", n_unit2, 0, 0, 0, type0, u2_ctors, 1, 0) == 1
+
+  n_inc2 = k.mk_name("inc2_def")
+  inc2_val = k.mk_lam(k.mk_name("x"), Nat, k.mk_apps(P["Nat.add"], b0, k.mk_nat(2)))
+  assert k.call("add_def", n_inc2, 0, 0, k.mk_arrow(Nat, Nat), inc2_val, 1) == 1
+  c_inc2 = k.mk_const(n_inc2)
+  inc2_step = k.mk_lam(k.mk_name("_"), Nat, k.mk_lam(k.mk_name("ih"), Nat, k.mk_app(c_inc2, b0)))
+  e_inc2_50 = k.mk_apps(P["Nat.rec1"], nat_motive, k.mk_nat(0), inc2_step, k.mk_nat(50))
+  # Run e_inc2_50 without calling vm_reset: auto-reset wipes old inc_def slot and compiles inc2_def!
+  check_try_eval("epoch_after_bump_new_def", e_inc2_50, 100)
+  cached_off_after = struct.unpack("<I", k.mem.read(k.store, cache_slot_addr, cache_slot_addr + 4))[0]
+  assert cached_off_after == 0, "Expected epoch auto-reset to clear stale Compiled Def Cache slot!"
+  # Re-running e_inc50 cleanly recompiles inc_def in the new epoch
+  check_try_eval("epoch_after_bump_old_def", e_inc50, 50)
+  assert k.call("get_error") == 0
+  assert k.call("check_canaries") == 1
+  print("  [PASS] Epoch auto-reset ($g_vm_epoch != $g_cache_epoch) & warm-cache bytecode reclamation\n")
 
 
 def build_benchmarks(k: VMKernel):
@@ -579,6 +917,7 @@ def main():
   wasm_bytes, _ = build.assemble(WAT_FILES)
   print(f"Assembled {WAT_FILES} -> {len(wasm_bytes):,} bytes (VALID)\n")
   run_equivalence_tests(wasm_bytes)
+  run_try_eval_nat_rec_tests(wasm_bytes)
   run_benchmark_mode(wasm_bytes, "Wasmtime Fuel-ON", consume_fuel=True, aot=False, iters=5)
   run_benchmark_mode(wasm_bytes, "Wasmtime Fuel-OFF AOT", consume_fuel=False, aot=True, iters=11)
 
