@@ -8,6 +8,38 @@
   ;;     Way 0/1: [e1, e2, ctx_key, (epoch << 2) | (res + 1)]
   ;; ===========================================================================
 
+  ;; Optional fast-path hooks (overridden via active elem segments by 07_nbe.wat / 08_vm.wat)
+  ;; Slot 0: $nbe_try_def_eq(e1, e2) -> i32 (1=eq, 0=neq, -1=fallback)
+  ;; Slot 1: $vm_try_eval_nat_rec(e) -> i32 (reduced ExprId or 0=fallback)
+  (type $ty_r2_hook_nbe (func (param i32 i32) (result i32)))
+  (type $ty_r2_hook_vm  (func (param i32) (result i32)))
+  (table $t_r2_hooks 2 funcref)
+  (func $r2_hook_nbe_noop (param i32 i32) (result i32) (i32.const -1))
+  (func $r2_hook_vm_noop  (param i32) (result i32) (i32.const 0))
+  (elem (table $t_r2_hooks) (i32.const 0) func $r2_hook_nbe_noop $r2_hook_vm_noop)
+
+  ;; Returns 1 if $e is a syntactic beta/zeta redex (LetE, App(Lam,_), or App(App(Lam,_),_))
+  (func $r2_is_redex_root (param $e i32) (result i32)
+    (local $tag i32)
+    (local $fn i32)
+    (local $ftag i32)
+    (local.set $tag (call $r2_expr_tag (local.get $e)))
+    (if (i32.eq (local.get $tag) (i32.const 7)) (then (return (i32.const 1)))) ;; LetE
+    (if (i32.ne (local.get $tag) (i32.const 4)) (then (return (i32.const 0)))) ;; not App
+    (local.set $fn (call $r2_expr_a (local.get $e)))
+    (local.set $ftag (call $r2_expr_tag (local.get $fn)))
+    (if (i32.or (i32.eq (local.get $ftag) (i32.const 5)) (i32.eq (local.get $ftag) (i32.const 7)))
+      (then (return (i32.const 1)))
+    )
+    (if (i32.eq (local.get $ftag) (i32.const 4))
+      (then
+        (local.set $ftag (call $r2_expr_tag (call $r2_expr_a (local.get $fn))))
+        (return (i32.or (i32.eq (local.get $ftag) (i32.const 5)) (i32.eq (local.get $ftag) (i32.const 7))))
+      )
+    )
+    (i32.const 0)
+  )
+
   ;; Cached well-known NameIds & aux offsets (self-validating across kernel_init)
   (global $g_r2_n_bool_true  (mut i32) (i32.const 0))
   (global $g_r2_n_bool_false (mut i32) (i32.const 0))
@@ -2159,6 +2191,55 @@
                   )
                 )
                 (else
+                  ;; Optional VM fast-path for closed Nat.rec on LitNat > 16 (slot 1 of $t_r2_hooks)
+                  (if (i32.and
+                        (i32.and
+                          (i32.and (i32.eqz (local.get $num_params)) (i32.eq (local.get $num_motives) (i32.const 1)))
+                          (i32.and (i32.eq (local.get $num_minors) (i32.const 2))
+                                   (i32.and (i32.eqz (local.get $num_indices)) (i32.eq (local.get $num_rules) (i32.const 2)))))
+                        (i32.or
+                          (i32.or (i32.ne (call $r2_expr_c (local.get $major_whnf)) (i32.const 0))
+                                  (i32.ne (call $r2_expr_b (local.get $major_whnf)) (i32.const 0)))
+                          (i32.gt_u (call $r2_expr_a (local.get $major_whnf)) (i32.const 16))))
+                    (then
+                      ;; Verify motive/zero/succ args are closed (flags & 1 == 0, lbr == 0)
+                      (local.set $na1 (i32.load (i32.sub (local.get $sp_rec) (i32.const 4))))  ;; motive
+                      (local.set $na2 (i32.load (i32.sub (local.get $sp_rec) (i32.const 8))))  ;; zero
+                      (local.set $nres (i32.load (i32.sub (local.get $sp_rec) (i32.const 12)))) ;; succ
+                      (if (i32.and
+                            (i32.eqz
+                              (i32.and
+                                (i32.or (call $r2_expr_flags (local.get $na1))
+                                        (i32.or (call $r2_expr_flags (local.get $na2)) (call $r2_expr_flags (local.get $nres))))
+                                (i32.const 1)))
+                            (i32.eqz
+                              (i32.or (call $r2_expr_lbr (local.get $na1))
+                                      (i32.or (call $r2_expr_lbr (local.get $na2)) (call $r2_expr_lbr (local.get $nres))))))
+                        (then
+                          (local.set $tmp
+                            (call $expr_mk_app
+                              (call $expr_mk_app
+                                (call $expr_mk_app
+                                  (call $expr_mk_app (local.get $cur) (local.get $na1))
+                                  (local.get $na2))
+                                (local.get $nres))
+                              (local.get $major_whnf)))
+                          (local.set $tmp
+                            (call_indirect $t_r2_hooks (type $ty_r2_hook_vm) (local.get $tmp) (i32.const 1)))
+                          (if (local.get $tmp)
+                            (then
+                              (global.set $g_sp_a (i32.sub (local.get $sp_rec) (i32.const 16)))
+                              (local.set $cur (local.get $tmp))
+                              (local.set $reduced (i32.const 1))
+                              (call $stat_inc (i32.const 0x18))
+                              (local.set $mode (i32.const 1))
+                              (br $dispatch)
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
                   (local.set $r_idx (i32.const 0))
                   (block $nrs_done
                     (loop $nrs
@@ -3296,6 +3377,7 @@
     (local $fvar i32)
     (local $fv_e i32)
     (local $res i32)
+    (local $tried_nbe i32)
 
     ;; 1. Reduce both with whnf_core
     (local.set $a (call $whnf_core (local.get $e1)))
@@ -3396,6 +3478,42 @@
                 (if (call $r2_is_def_eq_args (local.get $a) (local.get $b))
                   (then (return (i32.const 1)))
                 )
+              )
+            )
+          )
+        )
+
+        ;; Selective budgeted NbE fast-path: fire immediately if comparing against a LitNat
+        ;; (e.g. Nat computation), or after 2 delta steps fail to converge on closed terms.
+        (if (i32.or
+              (i32.eq (local.get $tried_nbe) (i32.const 2))
+              (i32.and
+                (i32.eqz (local.get $tried_nbe))
+                (i32.or
+                  (i32.eq (call $r2_expr_tag (local.get $a)) (i32.const 8))
+                  (i32.eq (call $r2_expr_tag (local.get $b)) (i32.const 8)))))
+          (then
+            (local.set $tried_nbe (i32.const 3))
+            (if (i32.eqz (i32.and (i32.or (call $r2_expr_flags (local.get $a)) (call $r2_expr_flags (local.get $b))) (i32.const 1)))
+              (then
+                (local.set $res
+                  (call_indirect $t_r2_hooks (type $ty_r2_hook_nbe) (local.get $a) (local.get $b) (i32.const 0)))
+                (if (i32.ge_s (local.get $res) (i32.const 0))
+                  (then (return (local.get $res)))
+                )
+              )
+            )
+          )
+          (else
+            (local.set $tried_nbe (i32.add (local.get $tried_nbe) (i32.const 1)))
+          )
+        )
+
+        ;; Both are reducible Defs (unfold step)
+        (if (i32.and (i32.ne (local.get $da) (i32.const 0)) (i32.ne (local.get $db) (i32.const 0)))
+          (then
+            (if (i32.eq (local.get $da) (local.get $db))
+              (then
                 ;; Fallback: unfold both one step
                 (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a))))
                 (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b))))
@@ -3698,7 +3816,23 @@
       )
     )
 
-    (local.set $res (call $r2_is_def_eq_core (local.get $e1) (local.get $e2)))
+    ;; Selective budgeted NbE fast-path for closed syntactic beta/zeta redexes (before $whnf_core)
+    (local.set $res (i32.const -1))
+    (if (i32.eqz (local.get $ctx_key))
+      (then
+        (if (i32.or (call $r2_is_redex_root (local.get $e1)) (call $r2_is_redex_root (local.get $e2)))
+          (then
+            (local.set $res
+              (call_indirect $t_r2_hooks (type $ty_r2_hook_nbe) (local.get $e1) (local.get $e2) (i32.const 0)))
+          )
+        )
+      )
+    )
+    (if (i32.lt_s (local.get $res) (i32.const 0))
+      (then
+        (local.set $res (call $r2_is_def_eq_core (local.get $e1) (local.get $e2)))
+      )
+    )
 
     ;; Store result if closed (ctx_key == 0) or lctx_gen unchanged
     (if (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (global.get $g_lctx_gen) (local.get $ctx_key)))

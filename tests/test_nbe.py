@@ -22,6 +22,7 @@ NBE_FILES = [
     "03_checker.wat",
     "04_io.wat",
     "07_nbe.wat",
+    "08_vm.wat",
 ]
 
 
@@ -220,6 +221,9 @@ class EnvHelper:
   def nbe_is_def_eq(self, e1: int, e2: int) -> int:
     return self._call("nbe_is_def_eq", e1, e2)
 
+  def nbe_try_def_eq(self, e1: int, e2: int) -> int:
+    return self._call("nbe_try_def_eq", e1, e2)
+
 
 def make_church(h: EnvHelper, n: int, c_A: int) -> int:
   """Build Church numeral: fun (f : A -> A) (x : A) => f^n x."""
@@ -398,7 +402,47 @@ def run_correctness_tests(wasm_bytes: bytes):
   check_pair("vpi_eq", pi1, pi2, 1)
   check_quote("quote_vpi", pi1)
 
-  print("ALL 25+ CORRECTNESS & ZERO-TRANSIENT-EXPR TESTS PASSED! Canaries intact.")
+  # 12. Wave 8: Sound, budgeted 3-way fast-path ($nbe_try_def_eq)
+  # 12a. Definite equality (1) with 0 transient Expr allocs
+  before = h.expr_cnt()
+  assert h.nbe_try_def_eq(h.apps(c_my_add, h.lit_nat(12), h.lit_nat(30)), h.lit_nat(42)) == 1
+  assert h.nbe_try_def_eq(let_nested, h.app(c_f, h.app(c_f, c_a))) == 1
+  assert h.nbe_try_def_eq(h.proj(n_prod, 0, pair_ab), c_a) == 1
+  assert h.expr_cnt() - before == 0, "nbe_try_def_eq allocated transient Exprs!"
+
+  # 12b. Definite ground inequality (0): distinct VNat or distinct VSort
+  assert h.nbe_try_def_eq(h.apps(c_my_add, h.lit_nat(12), h.lit_nat(30)), h.lit_nat(41)) == 0
+  assert h.nbe_try_def_eq(h.prop(), h.type0()) == 0
+
+  # 12c. Uncertain mismatches MUST return -1 (soundness: proof irrel / struct eta / K-rule)
+  assert h.nbe_try_def_eq(c_a, c_b) == -1
+  assert h.nbe_try_def_eq(h.const(n_true), h.const(n_false)) == -1
+  # Proj on non-ctor must return -1
+  assert h.nbe_try_def_eq(h.proj(n_prod, 0, c_a), c_a) == -1
+  # VClos with distinct domain types must NOT return 1
+  lam_nat = h.lam(h.name("x"), c_nat, h.bvar(0))
+  assert h.nbe_try_def_eq(id_A, lam_nat) == -1
+  assert h.is_def_eq(id_A, lam_nat) == 0
+  # Open term (FVar) must return -1
+  fv = h._call("lctx_push", h.name("fv"), c_A, 0, 0)
+  fv_e = h._call("expr_mk_fvar", fv)
+  assert h.nbe_try_def_eq(h.app(id_A, fv_e), fv_e) == -1
+  assert h.is_def_eq(h.app(id_A, fv_e), fv_e) == 1
+  h._call("lctx_pop")
+  # Budget exceeded (> 4096 steps) must cleanly return -1 with NO kernel error!
+  assert h.nbe_try_def_eq(h.apps(c_my_add, h.lit_nat(1), h.lit_nat(5000)), h.lit_nat(5001)) == -1
+  assert h._call("get_error") == 0, f"nbe_try_def_eq set error on budget abort: {h._call('get_error')}"
+
+  # 12d. Proof irrelevance soundness: distinct constructors of a Prop inductive
+  n_pind = h.name("MyProp")
+  n_p1, n_p2 = h.name("MyProp.c1"), h.name("MyProp.c2")
+  c_pind = h.const(n_pind)
+  h.add_inductive(n_pind, h.prop(), num_params=0, ctors=[(n_p1, c_pind), (n_p2, c_pind)], is_rec=0)
+  assert h.nbe_try_def_eq(h.const(n_p1), h.const(n_p2)) == -1
+  assert h.is_def_eq(h.const(n_p1), h.const(n_p2)) == 1
+  assert h.check_canaries() == 1, "canary corrupted after 3-way NbE tests!"
+
+  print("ALL 35+ CORRECTNESS, 3-WAY SOUNDNESS & ZERO-TRANSIENT-EXPR TESTS PASSED! Canaries intact.")
 
 
 def _build_bench_church(h: EnvHelper, n: int) -> tuple[int, int]:

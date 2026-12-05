@@ -21,20 +21,59 @@
   ;; Env node (12 bytes): [+0 prev_env, +4 val_ptr, +8 depth]
   ;; ===========================================================================
 
-  (global $g_nbe_ptr (mut i32) (i32.const 0x3A800000))
+  ;; Register $nbe_try_def_eq (slot 0) and $vm_try_eval_nat_rec (slot 1) into 02_reduce.wat's hook table
+  (elem (table $t_r2_hooks) (i32.const 0) func $nbe_try_def_eq $vm_try_eval_nat_rec)
+
+  (global $g_nbe_ptr      (mut i32) (i32.const 0x3A800000))
+  (global $g_nbe_budgeted (mut i32) (i32.const 0))
+  (global $g_nbe_steps    (mut i32) (i32.const 0))
+  (global $g_nbe_depth    (mut i32) (i32.const 0))
+  (global $g_nbe_abort    (mut i32) (i32.const 0))
 
   ;; ---------------------------------------------------------------------------
   ;; Arena & Node Allocators
   ;; ---------------------------------------------------------------------------
+  (func $nbe_tick (result i32)
+    (local $s i32)
+    (if (global.get $g_nbe_abort) (then (return (i32.const 0))))
+    (if (global.get $g_nbe_budgeted)
+      (then
+        (local.set $s (global.get $g_nbe_steps))
+        (if (i32.eqz (local.get $s))
+          (then
+            (global.set $g_nbe_abort (i32.const 1))
+            (return (i32.const 0))
+          )
+        )
+        (global.set $g_nbe_steps (i32.sub (local.get $s) (i32.const 1)))
+      )
+    )
+    (i32.const 1)
+  )
+
   (func $nbe_alloc (param $bytes i32) (result i32)
     (local $ptr i32)
     (local $next i32)
+    (if (global.get $g_nbe_abort) (then (return (i32.const 0))))
     (local.set $ptr (global.get $g_nbe_ptr))
     (local.set $next (i32.add (local.get $ptr) (local.get $bytes)))
-    (if (i32.gt_u (local.get $next) (i32.const 0x3AFFFFF0))
+    (if (global.get $g_nbe_budgeted)
       (then
-        (call $set_error (i32.const 1) (local.get $ptr) (local.get $bytes))
-        (return (i32.const 0))
+        ;; 1 MiB arena budget for budgeted fast-path (no $set_error)
+        (if (i32.gt_u (local.get $next) (i32.const 0x3A900000))
+          (then
+            (global.set $g_nbe_abort (i32.const 1))
+            (return (i32.const 0))
+          )
+        )
+      )
+      (else
+        (if (i32.gt_u (local.get $next) (i32.const 0x3AFFFFF0))
+          (then
+            (call $set_error (i32.const 1) (local.get $ptr) (local.get $bytes))
+            (return (i32.const 0))
+          )
+        )
       )
     )
     (global.set $g_nbe_ptr (local.get $next))
@@ -354,6 +393,14 @@
     ;; $cur is now the VNeutralConst head again
     (local.set $lvls_off  (i32.load (i32.add (local.get $cur) (i32.const 8))))
     (local.set $lvls_len  (i32.load (i32.add (local.get $cur) (i32.const 12))))
+    ;; Verify universe level arity matches Rec decl
+    (if (i32.ne (local.get $lvls_len) (call $r2_decl_lparams_len (local.get $did)))
+      (then
+        (if (global.get $g_nbe_budgeted) (then (global.set $g_nbe_abort (i32.const 1))))
+        (global.set $g_nbe_ptr (local.get $saved_ptr))
+        (return (i32.const 0))
+      )
+    )
     (local.set $rules_off (call $r2_decl_extra4 (local.get $did)))
     (local.set $num_rules (call $r2_decl_extra5 (local.get $did)))
 
@@ -372,16 +419,28 @@
                   (call $r2_name_is_nat_succ (i32.load (i32.add (local.get $rules_off) (i32.const 12)))))
               (then
                 (local.set $n (call $nbe_vnat_to_u64 (local.get $vx)))
+                (if (i32.and (global.get $g_nbe_budgeted)
+                             (i64.gt_u (local.get $n) (i64.extend_i32_u (global.get $g_nbe_steps))))
+                  (then
+                    (global.set $g_nbe_abort (i32.const 1))
+                    (global.set $g_nbe_ptr (local.get $saved_ptr))
+                    (return (i32.const 0))
+                  )
+                )
                 (local.set $acc (i32.load (i32.add (local.get $args_buf) (i32.const 4))))     ;; zero minor
                 (local.set $succ_fn (i32.load (i32.add (local.get $args_buf) (i32.const 8)))) ;; succ minor
                 (local.set $k (i64.const 0))
                 (block $nrec_done
                   (loop $nrec
                     (br_if $nrec_done (i64.ge_u (local.get $k) (local.get $n)))
+                    (if (i32.eqz (call $nbe_tick)) (then (return (i32.const 0))))
                     (local.set $acc
                       (call $nbe_apply
                         (call $nbe_apply (local.get $succ_fn) (call $nbe_vnat_from_u64 (local.get $k)))
                         (local.get $acc)))
+                    (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $acc)))
+                      (then (return (i32.const 0)))
+                    )
                     (local.set $k (i64.add (local.get $k) (i64.const 1)))
                     (br $nrec)
                   )
@@ -391,6 +450,7 @@
             )
           )
         )
+        (if (global.get $g_nbe_budgeted) (then (global.set $g_nbe_abort (i32.const 1))))
         (global.set $g_nbe_ptr (local.get $saved_ptr))
         (return (i32.const 0))
       )
@@ -408,6 +468,15 @@
           (then
             (local.set $r_nfields (i32.load (i32.add (local.get $r_addr) (i32.const 4))))
             (local.set $r_rhs     (i32.load (i32.add (local.get $r_addr) (i32.const 8))))
+            (local.set $ctor_params (call $r2_decl_extra1 (local.get $ctor_did)))
+            ;; Bounds check: VCtor must have at least ctor_params + r_nfields args
+            (if (i32.lt_u (i32.load (i32.add (local.get $vx) (i32.const 12)))
+                          (i32.add (local.get $ctor_params) (local.get $r_nfields)))
+              (then
+                (global.set $g_nbe_ptr (local.get $saved_ptr))
+                (return (i32.const 0))
+              )
+            )
             ;; Peel outer Lam binders directly into NbE env (avoids level-subst on Lam domains -> 0 Expr allocs!)
             (local.set $acc (i32.const 0)) ;; reuse $acc as env while peeling Lams
             (local.set $i (i32.const 0))
@@ -424,7 +493,6 @@
                 (br $pmm_peel)
               )
             )
-            (local.set $ctor_params (call $r2_decl_extra1 (local.get $ctor_did)))
             (local.set $ctor_args   (i32.load (i32.add (local.get $vx) (i32.const 8))))
             (if (i32.eq (local.get $i) (local.get $num_pmm))
               (then
@@ -631,6 +699,26 @@
   ;; Internal Recursive Evaluator (tail-loops on LetE, MData, Def unfolding)
   ;; ---------------------------------------------------------------------------
   (func $nbe_eval_rec (param $e i32) (param $env i32) (result i32)
+    (local $res i32)
+    (if (global.get $g_nbe_budgeted)
+      (then
+        (if (i32.or (global.get $g_nbe_abort)
+                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 1024)))
+          (then
+            (global.set $g_nbe_abort (i32.const 1))
+            (return (i32.const 0))
+          )
+        )
+        (global.set $g_nbe_depth (i32.add (global.get $g_nbe_depth) (i32.const 1)))
+        (local.set $res (call $nbe_eval_inner (local.get $e) (local.get $env)))
+        (global.set $g_nbe_depth (i32.sub (global.get $g_nbe_depth) (i32.const 1)))
+        (return (local.get $res))
+      )
+    )
+    (call $nbe_eval_inner (local.get $e) (local.get $env))
+  )
+
+  (func $nbe_eval_inner (param $e i32) (param $env i32) (result i32)
     (local $eaddr i32)
     (local $tag i32)
     (local $a i32)
@@ -644,6 +732,7 @@
     (local $op i32)
 
     (loop $eval_lp
+      (if (i32.eqz (call $nbe_tick)) (then (return (i32.const 0))))
       (local.set $eaddr (i32.add (i32.const 0x06800000) (i32.shl (local.get $e) (i32.const 5))))
       (local.set $tag (i32.load (local.get $eaddr)))
 
@@ -656,6 +745,12 @@
           )
           (local.set $val (call $nbe_env_lookup (local.get $env) (local.get $a)))
           (if (local.get $val) (then (return (local.get $val))))
+          (if (global.get $g_nbe_budgeted)
+            (then
+              (global.set $g_nbe_abort (i32.const 1))
+              (return (i32.const 0))
+            )
+          )
           (return (call $nbe_mk_val (i32.const 3) (local.get $a) (i32.const 2) (i32.const 0)))
         )
       )
@@ -664,11 +759,13 @@
       (if (i32.eq (local.get $tag) (i32.const 4))
         (then
           (local.set $vf (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $env)))
+          (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $vf))) (then (return (i32.const 0))))
           (local.set $vx (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 8))) (local.get $env)))
-          (if (i32.and (i32.ne (local.get $vf) (i32.const 0))
-                       (i32.eq (i32.load (local.get $vf)) (i32.const 1))) ;; VClos
+          (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $vx))) (then (return (i32.const 0))))
+          (if (i32.eq (i32.load (local.get $vf)) (i32.const 1)) ;; VClos
             (then
               (local.set $env (call $nbe_env_push (i32.load (i32.add (local.get $vf) (i32.const 8))) (local.get $vx)))
+              (if (i32.eqz (local.get $env)) (then (return (i32.const 0))))
               (local.set $e (call $r2_expr_c (i32.load (i32.add (local.get $vf) (i32.const 4)))))
               (br $eval_lp)
             )
@@ -686,7 +783,9 @@
       (if (i32.eq (local.get $tag) (i32.const 7))
         (then
           (local.set $val (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $env)))
+          (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $val))) (then (return (i32.const 0))))
           (local.set $env (call $nbe_env_push (local.get $env) (local.get $val)))
+          (if (i32.eqz (local.get $env)) (then (return (i32.const 0))))
           (local.set $e (i32.load (i32.add (local.get $eaddr) (i32.const 16))))
           (br $eval_lp)
         )
@@ -718,11 +817,35 @@
           (if (local.get $did)
             (then
               (local.set $kind (call $r2_decl_kind (local.get $did)))
+              ;; kind == 9 (Quot): abort in budgeted mode so syntactic handles Quot.lift
+              (if (i32.and (global.get $g_nbe_budgeted) (i32.eq (local.get $kind) (i32.const 9)))
+                (then
+                  (global.set $g_nbe_abort (i32.const 1))
+                  (return (i32.const 0))
+                )
+              )
               ;; kind == 2 (Def) with hints != 0 (reducible): delta unfold (tail-loop!)
               (if (i32.and (i32.eq (local.get $kind) (i32.const 2))
                            (i32.ne (call $r2_decl_hints (local.get $did)) (i32.const 0)))
                 (then
+                  (if (i32.ne (local.get $c) (call $r2_decl_lparams_len (local.get $did)))
+                    (then
+                      (if (global.get $g_nbe_budgeted)
+                        (then
+                          (global.set $g_nbe_abort (i32.const 1))
+                          (return (i32.const 0))
+                        )
+                      )
+                      (return (call $nbe_mk_val (i32.const 4) (local.get $a) (local.get $b) (local.get $c)))
+                    )
+                  )
                   (local.set $val (call $r2_decl_value (local.get $did)))
+                  (if (i32.eqz (local.get $val))
+                    (then
+                      (if (global.get $g_nbe_budgeted) (then (global.set $g_nbe_abort (i32.const 1))))
+                      (return (i32.const 0))
+                    )
+                  )
                   (if (local.get $c)
                     (then
                       (local.set $val
@@ -776,25 +899,36 @@
         (then (return (call $nbe_mk_val (i32.const 2) (local.get $e) (local.get $env) (i32.const 0))))
       )
 
-      ;; 10 = Proj -> fast field extraction on VCtor
+      ;; 10 = Proj -> fast field extraction on matching VCtor
       (if (i32.eq (local.get $tag) (i32.const 10))
         (then
           (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))  ;; sname
           (local.set $b (i32.load (i32.add (local.get $eaddr) (i32.const 8))))  ;; idx
           (local.set $val (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $env)))
+          (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $val))) (then (return (i32.const 0))))
           (if (i32.eq (i32.load (local.get $val)) (i32.const 7)) ;; VCtor
             (then
               (local.set $did (i32.load (i32.add (local.get $val) (i32.const 4))))
-              (local.set $c (i32.add (call $r2_decl_extra1 (local.get $did)) (local.get $b)))
-              (if (i32.lt_u (local.get $c) (i32.load (i32.add (local.get $val) (i32.const 12))))
+              (if (i32.eq (call $r2_decl_value (local.get $did)) (local.get $a))
                 (then
-                  (return
-                    (i32.load
-                      (i32.add
-                        (i32.load (i32.add (local.get $val) (i32.const 8)))
-                        (i32.shl (i32.add (local.get $c) (i32.const 2)) (i32.const 2)))))
+                  (local.set $c (i32.add (call $r2_decl_extra1 (local.get $did)) (local.get $b)))
+                  (if (i32.lt_u (local.get $c) (i32.load (i32.add (local.get $val) (i32.const 12))))
+                    (then
+                      (return
+                        (i32.load
+                          (i32.add
+                            (i32.load (i32.add (local.get $val) (i32.const 8)))
+                            (i32.shl (i32.add (local.get $c) (i32.const 2)) (i32.const 2)))))
+                    )
+                  )
                 )
               )
+            )
+          )
+          (if (global.get $g_nbe_budgeted)
+            (then
+              (global.set $g_nbe_abort (i32.const 1))
+              (return (i32.const 0))
             )
           )
           (return (call $nbe_mk_val (i32.const 8) (local.get $a) (local.get $b) (local.get $val)))
@@ -804,6 +938,12 @@
       ;; 1 = FVar
       (if (i32.eq (local.get $tag) (i32.const 1))
         (then
+          (if (global.get $g_nbe_budgeted)
+            (then
+              (global.set $g_nbe_abort (i32.const 1))
+              (return (i32.const 0))
+            )
+          )
           (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))
           (local.set $val (call $lctx_get_val (local.get $a)))
           (if (local.get $val)
@@ -841,7 +981,11 @@
   ;; ---------------------------------------------------------------------------
   (func $nbe_eval (export "nbe_eval") (param $e i32) (param $env i32) (result i32)
     (if (i32.eqz (local.get $env))
-      (then (global.set $g_nbe_ptr (i32.const 0x3A800000)))
+      (then
+        (global.set $g_nbe_ptr (i32.const 0x3A800000))
+        (global.set $g_nbe_budgeted (i32.const 0))
+        (global.set $g_nbe_abort (i32.const 0))
+      )
     )
     (call $nbe_eval_rec (local.get $e) (local.get $env))
   )
@@ -1010,6 +1154,27 @@
   )
 
   (func $nbe_val_eq (param $v1 i32) (param $v2 i32) (param $depth i32) (result i32)
+    (local $res i32)
+    (if (global.get $g_nbe_budgeted)
+      (then
+        (if (i32.or (global.get $g_nbe_abort)
+                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 1024)))
+          (then
+            (global.set $g_nbe_abort (i32.const 1))
+            (return (i32.const 0))
+          )
+        )
+        (if (i32.eqz (call $nbe_tick)) (then (return (i32.const 0))))
+        (global.set $g_nbe_depth (i32.add (global.get $g_nbe_depth) (i32.const 1)))
+        (local.set $res (call $nbe_val_eq_inner (local.get $v1) (local.get $v2) (local.get $depth)))
+        (global.set $g_nbe_depth (i32.sub (global.get $g_nbe_depth) (i32.const 1)))
+        (return (local.get $res))
+      )
+    )
+    (call $nbe_val_eq_inner (local.get $v1) (local.get $v2) (local.get $depth))
+  )
+
+  (func $nbe_val_eq_inner (param $v1 i32) (param $v2 i32) (param $depth i32) (result i32)
     (local $t1 i32)
     (local $t2 i32)
     (local $a1 i32)
@@ -1032,17 +1197,32 @@
     ;; Eta for VClos (1): handles VClos vs VClos AND VClos vs neutral/ctor
     (if (i32.or (i32.eq (local.get $t1) (i32.const 1)) (i32.eq (local.get $t2) (i32.const 1)))
       (then
-        ;; Fast syntactic identity when both are VClos with identical (lam_e, env)
+        ;; Fast syntactic identity & domain check when both are VClos
         (if (i32.and (i32.eq (local.get $t1) (i32.const 1)) (i32.eq (local.get $t2) (i32.const 1)))
           (then
-            (if (i32.and
-                  (i32.eq (i32.load (i32.add (local.get $v1) (i32.const 4))) (i32.load (i32.add (local.get $v2) (i32.const 4))))
-                  (i32.eq (i32.load (i32.add (local.get $v1) (i32.const 8))) (i32.load (i32.add (local.get $v2) (i32.const 8)))))
+            (local.set $a1 (i32.load (i32.add (local.get $v1) (i32.const 4))))
+            (local.set $b1 (i32.load (i32.add (local.get $v1) (i32.const 8))))
+            (local.set $a2 (i32.load (i32.add (local.get $v2) (i32.const 4))))
+            (local.set $b2 (i32.load (i32.add (local.get $v2) (i32.const 8))))
+            (if (i32.and (i32.eq (local.get $a1) (local.get $a2)) (i32.eq (local.get $b1) (local.get $b2)))
               (then (return (i32.const 1)))
+            )
+            ;; In budgeted kernel fast-path, verify binder domains match (Lean 4 soundness)
+            (if (global.get $g_nbe_budgeted)
+              (then
+                (if (i32.eqz
+                      (call $nbe_val_eq
+                        (call $nbe_eval_rec (call $r2_expr_b (local.get $a1)) (local.get $b1))
+                        (call $nbe_eval_rec (call $r2_expr_b (local.get $a2)) (local.get $b2))
+                        (local.get $depth)))
+                  (then (return (i32.const 0)))
+                )
+              )
             )
           )
         )
         (local.set $var (call $nbe_mk_val (i32.const 3) (local.get $depth) (i32.const 0) (i32.const 0)))
+        (if (i32.eqz (local.get $var)) (then (return (i32.const 0))))
         (return
           (call $nbe_val_eq
             (call $nbe_apply (local.get $v1) (local.get $var))
@@ -1196,9 +1376,103 @@
     (local $v2 i32)
     (if (i32.eq (local.get $e1) (local.get $e2)) (then (return (i32.const 1))))
     (global.set $g_nbe_ptr (i32.const 0x3A800000))
+    (global.set $g_nbe_budgeted (i32.const 0))
+    (global.set $g_nbe_abort (i32.const 0))
     (local.set $v1 (call $nbe_eval_rec (local.get $e1) (i32.const 0)))
     (local.set $v2 (call $nbe_eval_rec (local.get $e2) (i32.const 0)))
     (call $nbe_val_eq (local.get $v1) (local.get $v2) (i32.const 0))
+  )
+
+  ;; ---------------------------------------------------------------------------
+  ;; Sound, Budgeted 3-Way Fast-Path for Live Kernel $is_def_eq:
+  ;;   Returns  1: definitely definitionally equal
+  ;;   Returns  0: definitely NOT equal (distinct ground VNat / VSort / VLitStr)
+  ;;   Returns -1: uncertain or budget/arena exceeded -> fall back to syntactic
+  ;; ---------------------------------------------------------------------------
+  (func $nbe_try_def_eq (export "nbe_try_def_eq") (param $e1 i32) (param $e2 i32) (result i32)
+    (local $v1 i32)
+    (local $v2 i32)
+    (local $t1 i32)
+    (local $t2 i32)
+    (local $eq i32)
+
+    (if (i32.eq (local.get $e1) (local.get $e2)) (then (return (i32.const 1))))
+    (if (i32.or (i32.eqz (local.get $e1)) (i32.eqz (local.get $e2))) (then (return (i32.const -1))))
+
+    ;; Require closed, well-formed Exprs: hash != 0, (flags & 1) == 0 (no FVars), lbr == 0 (no loose BVars)
+    (if (i32.or
+          (i32.or
+            (i32.eqz (i32.load (i32.add (i32.const 0x06800014) (i32.shl (local.get $e1) (i32.const 5)))))
+            (i32.eqz (i32.load (i32.add (i32.const 0x06800014) (i32.shl (local.get $e2) (i32.const 5))))))
+          (i32.or
+            (i32.and (i32.or (call $r2_expr_flags (local.get $e1)) (call $r2_expr_flags (local.get $e2))) (i32.const 1))
+            (i32.or (call $r2_expr_lbr (local.get $e1)) (call $r2_expr_lbr (local.get $e2)))))
+      (then (return (i32.const -1)))
+    )
+
+    ;; Budgeted NbE session: 4,096 steps, 1 MiB arena, max recursion depth 256
+    (global.set $g_nbe_ptr (i32.const 0x3A800000))
+    (global.set $g_nbe_budgeted (i32.const 1))
+    (global.set $g_nbe_steps (i32.const 4096))
+    (global.set $g_nbe_depth (i32.const 0))
+    (global.set $g_nbe_abort (i32.const 0))
+
+    (local.set $v1 (call $nbe_eval_rec (local.get $e1) (i32.const 0)))
+    (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v1)))
+      (then
+        (global.set $g_nbe_budgeted (i32.const 0))
+        (global.set $g_nbe_ptr (i32.const 0x3A800000))
+        (return (i32.const -1))
+      )
+    )
+
+    (local.set $v2 (call $nbe_eval_rec (local.get $e2) (i32.const 0)))
+    (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v2)))
+      (then
+        (global.set $g_nbe_budgeted (i32.const 0))
+        (global.set $g_nbe_ptr (i32.const 0x3A800000))
+        (return (i32.const -1))
+      )
+    )
+
+    (local.set $eq (call $nbe_val_eq (local.get $v1) (local.get $v2) (i32.const 0)))
+    (if (global.get $g_nbe_abort)
+      (then
+        (global.set $g_nbe_budgeted (i32.const 0))
+        (global.set $g_nbe_ptr (i32.const 0x3A800000))
+        (return (i32.const -1))
+      )
+    )
+
+    (if (local.get $eq)
+      (then
+        (global.set $g_nbe_budgeted (i32.const 0))
+        (global.set $g_nbe_ptr (i32.const 0x3A800000))
+        (return (i32.const 1))
+      )
+    )
+
+    ;; CRITICAL SOUNDNESS RULE: Only return 0 when BOTH sides reduced to distinct
+    ;; ground non-Prop values (VNat=6, VSort=0, VLitStr=9). For any other mismatch
+    ;; (could be equal via proof irrelevance, structure/unit eta, K-rule, Quot),
+    ;; return -1 so syntactic $is_def_eq handles it!
+    (local.set $t1 (i32.load (local.get $v1)))
+    (local.set $t2 (i32.load (local.get $v2)))
+    (global.set $g_nbe_budgeted (i32.const 0))
+    (global.set $g_nbe_ptr (i32.const 0x3A800000))
+    (if (i32.eq (local.get $t1) (local.get $t2))
+      (then
+        (if (i32.or
+              (i32.eq (local.get $t1) (i32.const 6)) ;; VNat
+              (i32.or
+                (i32.eq (local.get $t1) (i32.const 0)) ;; VSort
+                (i32.eq (local.get $t1) (i32.const 9)))) ;; VLitStr
+          (then (return (i32.const 0)))
+        )
+      )
+    )
+
+    (i32.const -1)
   )
 
   ;; Diagnostic export: current Expr arena count (for exact transient-Expr measurement)
