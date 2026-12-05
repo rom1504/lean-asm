@@ -862,6 +862,48 @@
   ;; Fully iterative spine-based App type inference ($chk_infer_app)
   ;; Uses Work Stack B for BOTH left App spines (with lazy batch $expr_instantiate_rev)
   ;; AND nested right-hand App arguments (zero Wasm call-stack recursion for deep Apps).
+  ;; ---------------------------------------------------------------------------
+  ;; Direct-Mapped InferType Cache at 0x36000000 (131,072 entries x 16B = 2 MiB)
+  ;; Entry: [e, lctx_key, res, epoch] (two-epoch: persistent even, transient odd)
+  ;; ---------------------------------------------------------------------------
+  (func $chk_infer_cache_get (param $e i32) (param $lctx_key i32) (result i32)
+    (local $h i32)
+    (local $caddr i32)
+    (local.set $h
+      (i32.xor
+        (i32.mul (local.get $e) (i32.const 0x9E3779B1))
+        (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B))))
+    (local.set $caddr
+      (i32.add (i32.const 0x36000000)
+        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x1FFFF)) (i32.const 4))))
+    (if (i32.eq (i32.load (local.get $caddr)) (local.get $e))
+      (then
+        (if (i32.and
+              (i32.eq (i32.load offset=4 (local.get $caddr)) (local.get $lctx_key))
+              (call $cache_epoch_valid (i32.load offset=12 (local.get $caddr))))
+          (then (return (i32.load offset=8 (local.get $caddr))))
+        )
+      )
+    )
+    (i32.const 0)
+  )
+
+  (func $chk_infer_cache_put (param $e i32) (param $lctx_key i32) (param $res i32)
+    (local $h i32)
+    (local $caddr i32)
+    (local.set $h
+      (i32.xor
+        (i32.mul (local.get $e) (i32.const 0x9E3779B1))
+        (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B))))
+    (local.set $caddr
+      (i32.add (i32.const 0x36000000)
+        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x1FFFF)) (i32.const 4))))
+    (i32.store (local.get $caddr) (local.get $e))
+    (i32.store offset=4 (local.get $caddr) (local.get $lctx_key))
+    (i32.store offset=8 (local.get $caddr) (local.get $res))
+    (i32.store offset=12 (local.get $caddr) (call $cache_epoch_for (local.get $e) (local.get $res)))
+  )
+
   ;; Frame layout on Work Stack B (28 bytes): [root, sp_args, k, i, j, f_ty, dom]
   ;; ---------------------------------------------------------------------------
   (func $chk_infer_app (param $root i32) (result i32)
@@ -904,26 +946,11 @@
                   (call $chk_ctx_get)
                   (i32.const 0)
                   (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
-              (local.set $cidx
-                (i32.and
-                  (i32.xor
-                    (i32.mul (local.get $cur) (i32.const 0x9E3779B1))
-                    (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                  (i32.const 0x1FFFF)))
-              (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
-              (if (i32.and
-                    (i32.and
-                      (i32.eq (i32.load (local.get $caddr)) (local.get $cur))
-                      (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_key)))
-                    (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
+              (local.set $f_ty (call $chk_infer_cache_get (local.get $cur) (local.get $lctx_key)))
+              (if (local.get $f_ty)
                 (then
-                  (local.set $f_ty (i32.load (i32.add (local.get $caddr) (i32.const 8))))
-                  (if (local.get $f_ty)
-                    (then
-                      (call $stat_inc (i32.const 0x28))
-                      (br $spine_done)
-                    )
-                  )
+                  (call $stat_inc (i32.const 0x28))
+                  (br $spine_done)
                 )
               )
             )
@@ -988,31 +1015,22 @@
             (if (i32.gt_u (local.get $k) (local.get $j))
               (then
                 (local.set $f_ty
-                  (call $expr_instantiate_rev
+                  (call $r2_inst_rev_closed
                     (local.get $f_ty)
                     (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
-                    (i32.sub (local.get $k) (local.get $j))))
+                    (i32.sub (local.get $k) (local.get $j))
+                    (i32.const 0)))
               )
             )
             ;; Pop this spine's args
             (global.set $g_sp_b (local.get $sp_args))
-            ;; Store ($root -> $f_ty) in InferType Cache
+            ;; Store ($root -> $f_ty) in 2-way InferType Cache
             (local.set $lctx_key
               (select
                 (call $chk_ctx_get)
                 (i32.const 0)
                 (i32.and (call $chk_expr_flags (local.get $root)) (i32.const 1))))
-            (local.set $cidx
-              (i32.and
-                (i32.xor
-                  (i32.mul (local.get $root) (i32.const 0x9E3779B1))
-                  (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                (i32.const 0x1FFFF)))
-            (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
-            (i32.store (local.get $caddr) (local.get $root))
-            (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_key))
-            (i32.store (i32.add (local.get $caddr) (i32.const 8)) (local.get $f_ty))
-            (i32.store (i32.add (local.get $caddr) (i32.const 12)) (global.get $g_cache_epoch))
+            (call $chk_infer_cache_put (local.get $root) (local.get $lctx_key) (local.get $f_ty))
 
             ;; If back at outer_sp, we are done!
             (if (i32.eq (global.get $g_sp_b) (local.get $outer_sp))
@@ -1054,10 +1072,11 @@
             (if (i32.gt_u (local.get $i) (local.get $j))
               (then
                 (local.set $f_ty
-                  (call $expr_instantiate_rev
+                  (call $r2_inst_rev_closed
                     (local.get $f_ty)
                     (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
-                    (i32.sub (local.get $i) (local.get $j))))
+                    (i32.sub (local.get $i) (local.get $j))
+                    (i32.const 0)))
                 (local.set $j (local.get $i))
               )
             )
@@ -1079,10 +1098,11 @@
               (i32.gt_u (call $chk_expr_loose_bvar (local.get $dom)) (i32.const 0)))
           (then
             (local.set $dom
-              (call $expr_instantiate_rev
+              (call $r2_inst_rev_closed
                 (local.get $dom)
                 (i32.add (local.get $sp_args) (i32.shl (local.get $j) (i32.const 2)))
-                (i32.sub (local.get $i) (local.get $j))))
+                (i32.sub (local.get $i) (local.get $j))
+                (i32.const 0)))
           )
         )
 
@@ -1096,25 +1116,9 @@
                 (call $chk_ctx_get)
                 (i32.const 0)
                 (i32.and (call $chk_expr_flags (local.get $arg)) (i32.const 1))))
-            (local.set $cidx
-              (i32.and
-                (i32.xor
-                  (i32.mul (local.get $arg) (i32.const 0x9E3779B1))
-                  (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B)))
-                (i32.const 0x1FFFF)))
-            (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
-            (local.set $arg_ty (i32.const 0))
-            (if (i32.and
-                  (i32.and
-                    (i32.eq (i32.load (local.get $caddr)) (local.get $arg))
-                    (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_key)))
-                  (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
-              (then
-                (local.set $arg_ty (i32.load (i32.add (local.get $caddr) (i32.const 8))))
-                (if (local.get $arg_ty)
-                  (then (call $stat_inc (i32.const 0x28)))
-                )
-              )
+            (local.set $arg_ty (call $chk_infer_cache_get (local.get $arg) (local.get $lctx_key)))
+            (if (local.get $arg_ty)
+              (then (call $stat_inc (i32.const 0x28)))
             )
             (if (i32.eqz (local.get $arg_ty))
               (then
@@ -1175,34 +1179,56 @@
   ;; ---------------------------------------------------------------------------
   (func $chk_infer_lam (param $root i32) (result i32)
     (local $sp_base i32)
+    (local $sp_lams i32)
     (local $lctx_base i32)
     (local $cur i32)
     (local $n i32)
     (local $dom i32)
     (local $t1 i32)
     (local $fvar i32)
-    (local $fv_expr i32)
     (local $res i32)
     (local $i i32)
-    (local $fv_id i32)
-    (local $lctx_addr i32)
+    (local $lam_e i32)
     (local $saved_ctx i32)
 
     (local.set $sp_base (global.get $g_sp_b))
     (local.set $lctx_base (global.get $g_lctx_sp))
     (local.set $saved_ctx (call $chk_lctx_save))
+
+    ;; Count contiguous Lam spine length
     (local.set $cur (local.get $root))
     (local.set $n (i32.const 0))
+    (block $cnt_done
+      (loop $cnt_lp
+        (br_if $cnt_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 5)))
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))
+        (local.set $cur (call $chk_expr_c (local.get $cur)))
+        (br $cnt_lp)
+      )
+    )
+
+    ;; Reserve n * 8 bytes on Work Stack B: [sp_base: n fvar exprs][sp_lams: n original Lam ExprIds]
+    (local.set $sp_lams (i32.add (local.get $sp_base) (i32.shl (local.get $n) (i32.const 2))))
+    (if (i32.gt_u (i32.add (local.get $sp_lams) (i32.shl (local.get $n) (i32.const 2))) (i32.const 0x3BFFFFF0))
+      (then
+        (call $set_error (i32.const 13) (local.get $root) (local.get $n))
+        (return (i32.const 0))
+      )
+    )
+    (global.set $g_sp_b (i32.add (local.get $sp_lams) (i32.shl (local.get $n) (i32.const 2))))
 
     (block $fail
       ;; Unwind all contiguous Lam binders onto Work Stack B & lctx
+      (local.set $cur (local.get $root))
+      (local.set $i (i32.const 0))
       (block $down_done
         (loop $down
-          (br_if $down_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 5)))
+          (br_if $down_done (i32.ge_u (local.get $i) (local.get $n)))
+          (i32.store (i32.add (local.get $sp_lams) (i32.shl (local.get $i) (i32.const 2))) (local.get $cur))
           (local.set $dom (call $chk_expr_b (local.get $cur)))
-          (if (i32.and (i32.ne (local.get $n) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $dom)) (i32.const 0)))
+          (if (i32.and (i32.ne (local.get $i) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $dom)) (i32.const 0)))
             (then
-              (local.set $dom (call $expr_instantiate_rev (local.get $dom) (local.get $sp_base) (local.get $n)))
+              (local.set $dom (call $r2_inst_rev_closed (local.get $dom) (local.get $sp_base) (local.get $i) (i32.const 0)))
               (if (i32.eqz (local.get $dom)) (then (br $fail)))
             )
           )
@@ -1217,10 +1243,11 @@
               (i32.const 0)
               (call $chk_expr_d (local.get $cur))))
           (if (i32.eqz (local.get $fvar)) (then (br $fail)))
-          (local.set $fv_expr (call $expr_mk_fvar (local.get $fvar)))
-          (if (i32.eqz (call $chk_spb_push (local.get $fv_expr))) (then (br $fail)))
-          (local.set $n (i32.add (local.get $n) (i32.const 1)))
+          (i32.store
+            (i32.add (local.get $sp_base) (i32.shl (local.get $i) (i32.const 2)))
+            (call $expr_mk_fvar (local.get $fvar)))
           (local.set $cur (call $chk_expr_c (local.get $cur)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br $down)
         )
       )
@@ -1228,34 +1255,34 @@
       ;; Instantiate and infer inner body
       (if (i32.and (i32.ne (local.get $n) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $cur)) (i32.const 0)))
         (then
-          (local.set $cur (call $expr_instantiate_rev (local.get $cur) (local.get $sp_base) (local.get $n)))
+          (local.set $cur (call $r2_inst_rev_closed (local.get $cur) (local.get $sp_base) (local.get $n) (i32.const 0)))
           (if (i32.eqz (local.get $cur)) (then (br $fail)))
         )
       )
       (local.set $res (call $infer_type (local.get $cur)))
+      (global.set $g_lctx_sp (local.get $lctx_base))
+      (call $chk_lctx_restore (local.get $saved_ctx))
       (if (i32.eqz (local.get $res)) (then (br $fail)))
 
-      ;; Abstract fvars in reverse order into ForallE and pop lctx
+      ;; Single O(DAG) range abstraction of all n contiguous fvars from body_ty,
+      ;; then wrap with the original already-abstracted binder domains from $sp_lams!
+      (local.set $res (call $r2_abstract_range (local.get $res) (local.get $lctx_base) (local.get $n)))
       (local.set $i (local.get $n))
       (block $up_done
         (loop $up
           (br_if $up_done (i32.eqz (local.get $i)))
           (local.set $i (i32.sub (local.get $i) (i32.const 1)))
-          (local.set $fv_expr (i32.load (i32.add (local.get $sp_base) (i32.shl (local.get $i) (i32.const 2)))))
-          (local.set $fv_id (call $chk_expr_a (local.get $fv_expr)))
-          (local.set $lctx_addr (i32.add (i32.const 0x39000000) (i32.shl (local.get $fv_id) (i32.const 4))))
+          (local.set $lam_e (i32.load (i32.add (local.get $sp_lams) (i32.shl (local.get $i) (i32.const 2)))))
           (local.set $res
             (call $expr_mk_forall
-              (i32.load (i32.add (local.get $lctx_addr) (i32.const 8)))
-              (i32.load (local.get $lctx_addr))
-              (call $expr_abstract1 (local.get $res) (local.get $fv_id))
-              (i32.load (i32.add (local.get $lctx_addr) (i32.const 12)))))
-          (call $lctx_pop)
+              (call $chk_expr_a (local.get $lam_e))
+              (call $chk_expr_b (local.get $lam_e))
+              (local.get $res)
+              (call $chk_expr_d (local.get $lam_e))))
           (br $up)
         )
       )
 
-      (call $chk_lctx_restore (local.get $saved_ctx))
       (global.set $g_sp_b (local.get $sp_base))
       (return (local.get $res))
     )
@@ -1319,7 +1346,7 @@
           (local.set $dom (call $chk_expr_b (local.get $cur)))
           (if (i32.and (i32.ne (local.get $i) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $dom)) (i32.const 0)))
             (then
-              (local.set $dom (call $expr_instantiate_rev (local.get $dom) (local.get $sp_base) (local.get $i)))
+              (local.set $dom (call $r2_inst_rev_closed (local.get $dom) (local.get $sp_base) (local.get $i) (i32.const 0)))
               (if (i32.eqz (local.get $dom)) (then (br $fail)))
             )
           )
@@ -1349,7 +1376,7 @@
       ;; Instantiate and infer inner codomain
       (if (i32.and (i32.ne (local.get $n) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $cur)) (i32.const 0)))
         (then
-          (local.set $cur (call $expr_instantiate_rev (local.get $cur) (local.get $sp_base) (local.get $n)))
+          (local.set $cur (call $r2_inst_rev_closed (local.get $cur) (local.get $sp_base) (local.get $n) (i32.const 0)))
           (if (i32.eqz (local.get $cur)) (then (br $fail)))
         )
       )
@@ -1446,13 +1473,13 @@
             (then
               (if (call $chk_expr_loose_bvar (local.get $ty))
                 (then
-                  (local.set $ty (call $expr_instantiate_rev (local.get $ty) (local.get $sp_base) (local.get $i)))
+                  (local.set $ty (call $r2_inst_rev_closed (local.get $ty) (local.get $sp_base) (local.get $i) (i32.const 0)))
                   (if (i32.eqz (local.get $ty)) (then (br $fail)))
                 )
               )
               (if (call $chk_expr_loose_bvar (local.get $val))
                 (then
-                  (local.set $val (call $expr_instantiate_rev (local.get $val) (local.get $sp_base) (local.get $i)))
+                  (local.set $val (call $r2_inst_rev_closed (local.get $val) (local.get $sp_base) (local.get $i) (i32.const 0)))
                   (if (i32.eqz (local.get $val)) (then (br $fail)))
                 )
               )
@@ -1487,7 +1514,7 @@
       ;; Instantiate and infer inner body
       (if (i32.and (i32.ne (local.get $n) (i32.const 0)) (i32.ne (call $chk_expr_loose_bvar (local.get $cur)) (i32.const 0)))
         (then
-          (local.set $cur (call $expr_instantiate_rev (local.get $cur) (local.get $sp_base) (local.get $n)))
+          (local.set $cur (call $r2_inst_rev_closed (local.get $cur) (local.get $sp_base) (local.get $n) (i32.const 0)))
           (if (i32.eqz (local.get $cur)) (then (br $fail)))
         )
       )
@@ -1552,36 +1579,40 @@
     (call $stat_inc (i32.const 0x24))
 
     ;; Check InferType Cache (key2 = 0 for closed exprs, $chk_ctx_get for FVar exprs)
+    ;; Fast-path FVar (1) and BVar (0) BEFORE probing 2 MiB InferType Cache (avoids L3 miss + cache pollution)
+    (local.set $tag (call $chk_expr_tag (local.get $e)))
+    (if (i32.le_u (local.get $tag) (i32.const 1))
+      (then
+        (local.set $a (call $chk_expr_a (local.get $e)))
+        (if (i32.eqz (local.get $tag))
+          (then
+            (call $set_error (i32.const 7) (local.get $e) (local.get $a))
+            (return (i32.const 0))
+          )
+        )
+        (if (i32.or (i32.eqz (local.get $a)) (i32.gt_u (local.get $a) (global.get $g_lctx_sp)))
+          (then
+            (call $set_error (i32.const 7) (local.get $e) (local.get $a))
+            (return (i32.const 0))
+          )
+        )
+        (return (call $lctx_get_type (local.get $a)))
+      )
+    )
+
     (local.set $lctx_sp
       (select
         (call $chk_ctx_get)
         (i32.const 0)
         (i32.and (call $chk_expr_flags (local.get $e)) (i32.const 1))))
-    (local.set $epoch (global.get $g_cache_epoch))
-    (local.set $cidx
-      (i32.and
-        (i32.xor
-          (i32.mul (local.get $e) (i32.const 0x9E3779B1))
-          (i32.mul (local.get $lctx_sp) (i32.const 0x85EBCA6B)))
-        (i32.const 0x1FFFF)))
-    (local.set $caddr (i32.add (i32.const 0x36000000) (i32.shl (local.get $cidx) (i32.const 4))))
-    (if (i32.and
-          (i32.and
-            (i32.eq (i32.load (local.get $caddr)) (local.get $e))
-            (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (local.get $lctx_sp)))
-          (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch)))
+    (local.set $res (call $chk_infer_cache_get (local.get $e) (local.get $lctx_sp)))
+    (if (local.get $res)
       (then
-        (local.set $res (i32.load (i32.add (local.get $caddr) (i32.const 8))))
-        (if (local.get $res)
-          (then
-            (call $stat_inc (i32.const 0x28))
-            (return (local.get $res))
-          )
-        )
+        (call $stat_inc (i32.const 0x28))
+        (return (local.get $res))
       )
     )
 
-    (local.set $tag (call $chk_expr_tag (local.get $e)))
     (local.set $a (call $chk_expr_a (local.get $e)))
     (local.set $b (call $chk_expr_b (local.get $e)))
     (local.set $c (call $chk_expr_c (local.get $e)))
@@ -1741,15 +1772,12 @@
       (return (i32.const 0))
     )
 
-    ;; Store result in InferType Cache (key2 = 0 for closed, $chk_ctx_get for FVar exprs if ctx unchanged)
+    ;; Store result in 2-way InferType Cache (key2 = 0 for closed, $chk_ctx_get for FVar exprs if ctx unchanged)
     (if (i32.and
           (i32.ne (local.get $res) (i32.const 0))
           (i32.or (i32.eqz (local.get $lctx_sp)) (i32.eq (call $chk_ctx_get) (local.get $lctx_sp))))
       (then
-        (i32.store (local.get $caddr) (local.get $e))
-        (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_sp))
-        (i32.store (i32.add (local.get $caddr) (i32.const 8)) (local.get $res))
-        (i32.store (i32.add (local.get $caddr) (i32.const 12)) (global.get $g_cache_epoch))
+        (call $chk_infer_cache_put (local.get $e) (local.get $lctx_sp) (local.get $res))
       )
     )
     (local.get $res)

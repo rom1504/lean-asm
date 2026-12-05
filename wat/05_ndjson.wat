@@ -2156,6 +2156,7 @@
     (local $c i32)
     (local $ok i32)
     (local $mark i32)
+    (local $amark i32)
 
     (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
     (local.set $name (i32.const -1))
@@ -2234,13 +2235,20 @@
       (then (return (call $ndj_err (i32.const 267))))
     )
 
+    (local.set $mark (call $expr_mark))
+    (local.set $amark (call $aux_mark))
+    (global.set $g_decl_mark (local.get $mark))
     (if (i32.eqz (local.get $kind)) ;; axiom
       (then
         (local.set $ok (call $add_axiom (local.get $name) (local.get $lp_off) (local.get $lp_len) (local.get $ty)))
       )
       (else
-        (if (i32.eqz (local.get $val)) (then (return (call $ndj_err (i32.const 268)))))
-        (local.set $mark (call $expr_mark))
+        (if (i32.eqz (local.get $val))
+          (then
+            (global.set $g_decl_mark (i32.const 0x7FFFFFFF))
+            (return (call $ndj_err (i32.const 268)))
+          )
+        )
         (if (i32.eq (local.get $kind) (i32.const 1)) ;; def
           (then
             (local.set $ok (call $add_def (local.get $name) (local.get $lp_off) (local.get $lp_len)
@@ -2259,18 +2267,27 @@
             )
           )
         )
-        (if (local.get $ok)
+      )
+    )
+    (global.set $g_decl_mark (i32.const 0x7FFFFFFF))
+    (if (local.get $ok)
+      (then
+        (if (i32.gt_u (global.get $g_expr_cnt) (local.get $mark))
           (then
             (if (i32.or
-                  (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 16384))
+                  (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 4096))
                   (i32.or
-                    (i32.and
-                      (i32.gt_u (global.get $g_expr_cnt) (i32.const 9500000))
-                      (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 256)))
-                    (i32.and
-                      (i32.gt_u (global.get $g_expr_cnt) (i32.const 11000000))
-                      (i32.gt_u (global.get $g_expr_cnt) (local.get $mark)))))
-              (then (call $expr_reclaim_fast (local.get $mark)))
+                    (i32.ge_u (global.get $g_leaked_exprs) (i32.const 3500000))
+                    (i32.ge_u (global.get $g_expr_cnt) (i32.const 12500000))))
+              (then
+                (call $expr_reclaim_fast (local.get $mark))
+                (call $aux_reclaim (local.get $amark))
+              )
+              (else
+                (global.set $g_leaked_exprs
+                  (i32.add (global.get $g_leaked_exprs)
+                    (i32.sub (global.get $g_expr_cnt) (local.get $mark))))
+              )
             )
           )
         )

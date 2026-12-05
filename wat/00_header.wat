@@ -18,6 +18,9 @@
   (global $g_sp_a         (mut i32) (i32.const 0x3A000000)) ;; Work Stack A
   (global $g_sp_b         (mut i32) (i32.const 0x3B000000)) ;; Work Stack B
   (global $g_cache_epoch  (mut i32) (i32.const 1))
+  (global $g_trans_epoch  (mut i32) (i32.const 1))
+  (global $g_decl_mark    (mut i32) (i32.const 0x7FFFFFFF))
+  (global $g_leaked_exprs (mut i32) (i32.const 0))
   (global $g_lsubst_epoch (mut i32) (i32.const 1))
   (global $g_quot_init    (mut i32) (i32.const 0))          ;; 1 once add_quot called
   (global $g_initialized  (mut i32) (i32.const 0))          ;; 0 on fresh zeroed memory
@@ -124,6 +127,9 @@
     (global.set $g_sp_a        (i32.const 0x3A000000))
     (global.set $g_sp_b        (i32.const 0x3B000000))
     (global.set $g_cache_epoch (i32.const 1))
+    (global.set $g_trans_epoch (i32.const 1))
+    (global.set $g_decl_mark   (i32.const 0x7FFFFFFF))
+    (global.set $g_leaked_exprs (i32.const 0))
     (global.set $g_lsubst_epoch (i32.const 1))
     (global.set $g_quot_init   (i32.const 0))
 
@@ -177,6 +183,26 @@
   ;; ---------------------------------------------------------------------------
   (func $bump_cache_epoch
     (global.set $g_cache_epoch (i32.add (global.get $g_cache_epoch) (i32.const 1)))
+    (global.set $g_trans_epoch (i32.add (global.get $g_trans_epoch) (i32.const 1)))
+  )
+
+  ;; Two-epoch cache helpers:
+  ;; Persistent entries (both ExprIds < $g_decl_mark) use (g_cache_epoch << 1) [even].
+  ;; Transient entries (either ExprId >= $g_decl_mark) use (g_trans_epoch << 1) | 1 [odd].
+  (func $cache_epoch_for (param $a i32) (param $b i32) (result i32)
+    (local $mark i32)
+    (local.set $mark (global.get $g_decl_mark))
+    (if (i32.and (i32.lt_u (local.get $a) (local.get $mark))
+                 (i32.lt_u (local.get $b) (local.get $mark)))
+      (then (return (i32.shl (global.get $g_cache_epoch) (i32.const 1))))
+    )
+    (i32.or (i32.shl (global.get $g_trans_epoch) (i32.const 1)) (i32.const 1))
+  )
+
+  (func $cache_epoch_valid (param $ep i32) (result i32)
+    (i32.or
+      (i32.eq (local.get $ep) (i32.shl (global.get $g_cache_epoch) (i32.const 1)))
+      (i32.eq (local.get $ep) (i32.or (i32.shl (global.get $g_trans_epoch) (i32.const 1)) (i32.const 1))))
   )
 
   ;; Allocates count_u32 * 4 bytes in Aux List Arena, returns byte offset (0 on OOM)
