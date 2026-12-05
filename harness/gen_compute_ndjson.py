@@ -17,6 +17,7 @@ Covers:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 from pathlib import Path
@@ -24,6 +25,7 @@ from typing import Any, Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = ROOT / "corpora" / "ComputeBench.ndjson"
+DEFAULT_HARD_OUT = ROOT / "corpora" / "ComputeBenchHard.ndjson"
 
 
 class NdjsonBuilder:
@@ -233,7 +235,7 @@ class NdjsonBuilder:
     path.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
 
 
-def build_compute_bench(out_path: Path) -> None:
+def build_compute_bench(out_path: Path, *, hard: bool = False) -> None:
   b = NdjsonBuilder()
 
   L0 = b.lzero()
@@ -1501,9 +1503,249 @@ def build_compute_bench(out_path: Path) -> None:
       b.lam("h", eq_nat(s200, n20100), rfl_nat(b.nat_lit(42))),
   )
 
+  if hard:
+    # =========================================================================
+    # 6. Heavy computational-reflection stress workloads (ComputeBenchHard)
+    # =========================================================================
+
+    # 6a. Heavy Nat.rec Fibonacci (fib 23, fib 25, fib 26)
+    # fibPair uses Nat.rec on Prod Nat Nat where ih is projected twice (ih.1, ih.2),
+    # exercising exponential unmemoized tree reduction vs. sharing / JIT.
+    for n in (23, 25, 26):
+      rhs = b.nat_lit(py_fib(n))
+      b.add_thm(f"ComputeBenchHard.fib_{n}", eq_nat(b.app(fib, b.nat_lit(n)), rhs), rfl_nat(rhs))
+
+    # 6b. Heavy Nat.rec iterative sum (sum 5000, sum 10000, sum 50000)
+    for n in (5000, 10000, 50000):
+      expected = n * (n + 1) // 2
+      lhs = b.app(sumUpTo, b.nat_lit(n))
+      rhs = b.nat_lit(expected)
+      b.add_thm(f"ComputeBenchHard.sum_{n}", eq_nat(lhs, rhs), rfl_nat(rhs))
+
+    # 6c. Higher-order accumulator Nat.rec sum (sumAcc 5000 0)
+    # sumAcc (n : Nat) : Nat -> Nat :=
+    #   Nat.rec (fun _ => Nat -> Nat) (fun acc => acc)
+    #     (fun k ih acc => ih (Nat.add acc (Nat.succ k))) n
+    sum_acc_body = b.lam(
+        "n",
+        Nat,
+        b.apps(
+            b.const("Nat.rec", [L1]),
+            b.lam("_", Nat, b.arrow(Nat, Nat)),
+            b.lam("acc", Nat, b.bvar(0)),
+            b.lam(
+                "k",
+                Nat,
+                b.lam(
+                    "ih",
+                    b.arrow(Nat, Nat),
+                    b.lam(
+                        "acc",
+                        Nat,
+                        b.app(b.bvar(1), b.apps(Nat_add, b.bvar(0), b.app(Nat_succ, b.bvar(2)))),
+                    ),
+                ),
+            ),
+            b.bvar(0),
+        ),
+    )
+    b.add_def("ComputeBenchHard.sumAcc", b.arrow(Nat, b.arrow(Nat, Nat)), sum_acc_body, height=1)
+    sumAcc = b.const("ComputeBenchHard.sumAcc")
+    for n in (5000,):
+      expected = n * (n + 1) // 2
+      lhs = b.apps(sumAcc, b.nat_lit(n), b.nat_lit(0))
+      rhs = b.nat_lit(expected)
+      b.add_thm(f"ComputeBenchHard.sumAcc_{n}", eq_nat(lhs, rhs), rfl_nat(rhs))
+
+    # 6d. Nat.rec power (powRec 3 40, powRec 2 63 — exact u64 so all 5 engines incl. x86 accept 5/5)
+    # & heavy modular power (powModRec 3 5000, 20000, 50000 mod 10^9+7)
+    # powRec (base exp : Nat) : Nat := Nat.rec (fun _ => Nat) 1 (fun _ ih => Nat.mul base ih) exp
+    pow_rec_body = b.lam(
+        "base",
+        Nat,
+        b.lam(
+            "exp",
+            Nat,
+            b.apps(
+                b.const("Nat.rec", [L1]),
+                b.lam("_", Nat, Nat),
+                b.nat_lit(1),
+                b.lam("_", Nat, b.lam("ih", Nat, b.apps(Nat_mul, b.bvar(3), b.bvar(0)))),
+                b.bvar(0),
+            ),
+        ),
+    )
+    b.add_def("ComputeBenchHard.powRec", nat_binop_ty, pow_rec_body, height=1)
+    powRec = b.const("ComputeBenchHard.powRec")
+    for base, exp in ((3, 40), (2, 63)):
+      expected = base ** exp
+      lhs = b.apps(powRec, b.nat_lit(base), b.nat_lit(exp))
+      rhs = b.nat_lit(expected)
+      b.add_thm(f"ComputeBenchHard.powRec_{base}_{exp}", eq_nat(lhs, rhs), rfl_nat(rhs))
+
+    # powModRec (base exp m : Nat) : Nat :=
+    #   Nat.rec (fun _ => Nat) 1 (fun _ ih => Nat.mod (Nat.mul base ih) m) exp
+    pow_mod_rec_body = b.lam(
+        "base",
+        Nat,
+        b.lam(
+            "exp",
+            Nat,
+            b.lam(
+                "m",
+                Nat,
+                b.apps(
+                    b.const("Nat.rec", [L1]),
+                    b.lam("_", Nat, Nat),
+                    b.nat_lit(1),
+                    b.lam(
+                        "_",
+                        Nat,
+                        b.lam(
+                            "ih",
+                            Nat,
+                            b.apps(Nat_mod, b.apps(Nat_mul, b.bvar(4), b.bvar(0)), b.bvar(2)),
+                        ),
+                    ),
+                    b.bvar(1),
+                ),
+            ),
+        ),
+    )
+    b.add_def(
+        "ComputeBenchHard.powModRec",
+        b.arrow(Nat, b.arrow(Nat, b.arrow(Nat, Nat))),
+        pow_mod_rec_body,
+        height=1,
+    )
+    powModRec = b.const("ComputeBenchHard.powModRec")
+    mod_prime = 1000000007
+    for exp in (5000, 15000, 25000):
+      expected = pow(3, exp, mod_prime)
+      lhs = b.apps(powModRec, b.nat_lit(3), b.nat_lit(exp), b.nat_lit(mod_prime))
+      rhs = b.nat_lit(expected)
+      b.add_thm(f"ComputeBenchHard.powModRec_3_{exp}", eq_nat(lhs, rhs), rfl_nat(rhs))
+
+    # 6e. Deep closed beta chains (beta 500)
+    # betaChain_500: ((fun x => x + 1) ((fun x => x + 1) ... ((fun x => x + 1) 0)...)) = 500
+    inc_lam = b.lam("x", Nat, b.apps(Nat_add, b.bvar(0), b.nat_lit(1)))
+    beta_chain = b.nat_lit(0)
+    for _ in range(500):
+      beta_chain = b.app(inc_lam, beta_chain)
+    b.add_thm(
+        "ComputeBenchHard.betaChain_500",
+        eq_nat(beta_chain, b.nat_lit(500)),
+        rfl_nat(b.nat_lit(500)),
+    )
+
+    # betaSubst_500: ((fun x0 => (fun x1 => ... (fun x499 => x499) (x498 + 1) ... ) (x0 + 1)) 0) = 500
+    # Forces 500 sequential closed beta substitutions through nested binders.
+    beta_subst = b.bvar(0)
+    for step in range(499, 0, -1):
+      inner_fn = b.lam(f"x{step}", Nat, beta_subst)
+      beta_subst = b.app(inner_fn, b.apps(Nat_add, b.bvar(0), b.nat_lit(1)))
+    beta_subst = b.app(b.lam("x0", Nat, beta_subst), b.nat_lit(0))
+    b.add_thm(
+        "ComputeBenchHard.betaSubst_500",
+        eq_nat(beta_subst, b.nat_lit(499)),
+        rfl_nat(b.nat_lit(499)),
+    )
+
+    # repeatApply (f : Nat -> Nat) (n : Nat) (x : Nat) : Nat
+    # Higher-order beta reduction inside Nat.rec (n = 500, n = 5000)
+    repeat_apply_body = b.lam(
+        "f",
+        b.arrow(Nat, Nat),
+        b.lam(
+            "n",
+            Nat,
+            b.apps(
+                b.const("Nat.rec", [L1]),
+                b.lam("_", Nat, b.arrow(Nat, Nat)),
+                b.lam("x", Nat, b.bvar(0)),
+                b.lam(
+                    "_",
+                    Nat,
+                    b.lam("ih", b.arrow(Nat, Nat), b.lam("x", Nat, b.app(b.bvar(4), b.app(b.bvar(1), b.bvar(0))))),
+                ),
+                b.bvar(0),
+            ),
+        ),
+    )
+    b.add_def(
+        "ComputeBenchHard.repeatApply",
+        b.arrow(b.arrow(Nat, Nat), b.arrow(Nat, b.arrow(Nat, Nat))),
+        repeat_apply_body,
+        height=1,
+    )
+    repeatApply = b.const("ComputeBenchHard.repeatApply")
+    step_lcg = b.lam(
+        "x",
+        Nat,
+        b.apps(Nat_mod, b.apps(Nat_add, b.apps(Nat_mul, b.bvar(0), b.nat_lit(3)), b.nat_lit(1)), b.nat_lit(mod_prime)),
+    )
+    for n in (500, 5000):
+      val = 7
+      for _ in range(n):
+        val = (val * 3 + 1) % mod_prime
+      lhs = b.apps(repeatApply, step_lcg, b.nat_lit(n), b.nat_lit(7))
+      rhs = b.nat_lit(val)
+      b.add_thm(f"ComputeBenchHard.betaIter_{n}", eq_nat(lhs, rhs), rfl_nat(rhs))
+
+    # 6f. Heavy List map/fold/reverse (n = 1000)
+    n_list = 1000
+    expected_list = sum(k * k + 1 for k in range(n_list))
+    lhs_list = b.apps(
+        listFoldl,
+        Nat_add,
+        b.app(listRev, b.apps(listMap, fn_sq_p1, b.app(rangeList, b.nat_lit(n_list)))),
+        b.nat_lit(0),
+    )
+    b.add_thm(
+        f"ComputeBenchHard.list_map_fold_reverse_{n_list}",
+        eq_nat(lhs_list, b.nat_lit(expected_list)),
+        rfl_nat(b.nat_lit(expected_list)),
+    )
+
   b.write(out_path)
 
 
+def build_compute_bench_hard(out_path: Path = DEFAULT_HARD_OUT) -> None:
+  build_compute_bench(out_path, hard=True)
+
+
 if __name__ == "__main__":
-  build_compute_bench(DEFAULT_OUT)
-  print(f"Wrote {DEFAULT_OUT} ({DEFAULT_OUT.stat().st_size:,} bytes)")
+  parser = argparse.ArgumentParser(
+      description="Generate ComputeBench.ndjson and/or ComputeBenchHard.ndjson."
+  )
+  parser.add_argument(
+      "--hard",
+      action="store_true",
+      help="Generate corpora/ComputeBenchHard.ndjson instead of ComputeBench.ndjson.",
+  )
+  parser.add_argument(
+      "--all",
+      action="store_true",
+      help="Generate both corpora/ComputeBench.ndjson and corpora/ComputeBenchHard.ndjson.",
+  )
+  parser.add_argument(
+      "-o",
+      "--output",
+      type=Path,
+      default=None,
+      help="Optional explicit output path (ignored with --all).",
+  )
+  args = parser.parse_args()
+  if args.all:
+    build_compute_bench(DEFAULT_OUT, hard=False)
+    print(f"Wrote {DEFAULT_OUT} ({DEFAULT_OUT.stat().st_size:,} bytes)")
+    build_compute_bench_hard(DEFAULT_HARD_OUT)
+    print(f"Wrote {DEFAULT_HARD_OUT} ({DEFAULT_HARD_OUT.stat().st_size:,} bytes)")
+  elif args.hard:
+    out = args.output or DEFAULT_HARD_OUT
+    build_compute_bench_hard(out)
+    print(f"Wrote {out} ({out.stat().st_size:,} bytes)")
+  else:
+    out = args.output or DEFAULT_OUT
+    build_compute_bench(out, hard=False)
+    print(f"Wrote {out} ({out.stat().st_size:,} bytes)")

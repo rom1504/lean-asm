@@ -54,8 +54,17 @@ DEFAULT_BENCHMARKS: List[Tuple[str, Path]] = [
     ("Empty", CORPORA_DIR / "nanoda_lib" / "test_resources" / "Empty" / "export"),
     ("ProjFromProp", CORPORA_DIR / "nanoda_lib" / "test_resources" / "ProjFromProp" / "export"),
     ("ComputeBench", CORPORA_DIR / "ComputeBench.ndjson"),
+    ("ComputeBenchHard", CORPORA_DIR / "ComputeBenchHard.ndjson"),
     ("Init.Prelude", CORPORA_DIR / "Init.Prelude.ndjson"),
     ("Init.Core", CORPORA_DIR / "Init.Core.ndjson"),
+]
+
+BIG_CORPORA_BENCHMARKS: List[Tuple[str, Path]] = [
+    ("ComputeBenchHard", CORPORA_DIR / "ComputeBenchHard.ndjson"),
+    ("Init", CORPORA_DIR / "Init.ndjson"),
+    ("Std.Data.HashMap", CORPORA_DIR / "Std.Data.HashMap.ndjson"),
+    ("Mathlib.Algebra.Group.Defs", CORPORA_DIR / "Mathlib.Algebra.Group.Defs.ndjson"),
+    ("Mathlib.CategoryTheory.Category.Basic", CORPORA_DIR / "Mathlib.CategoryTheory.Category.Basic.ndjson"),
 ]
 
 INIT_BENCHMARK: Tuple[str, Path] = ("Init", CORPORA_DIR / "Init.ndjson")
@@ -670,12 +679,12 @@ def _fmt_ratio(val: Optional[float]) -> str:
 
 
 def _discover_full_ladder_corpora(corpora_dir: Path) -> List[Tuple[str, Path]]:
-  """Discover ComputeBench, Std*.ndjson, Init.ndjson, and Mathlib*.ndjson in corpora/ in ladder order.
+  """Discover ComputeBench, ComputeBenchHard, Init.ndjson, Std*.ndjson, and Mathlib*.ndjson in corpora/ in ladder order.
 
-  Exact --full ladder order (after DEFAULT_BENCHMARKS: Empty, ProjFromProp, ComputeBench, Init.Prelude, Init.Core):
-    1. ComputeBench.ndjson (if not already added)
-    2. Std*.ndjson         (sorted by file size, then name)
-    3. Init.ndjson
+  Exact --full ladder order (after DEFAULT_BENCHMARKS: Empty, ProjFromProp, ComputeBench, ComputeBenchHard, Init.Prelude, Init.Core):
+    1. ComputeBench.ndjson & ComputeBenchHard.ndjson (if not already added)
+    2. Init.ndjson
+    3. Std*.ndjson         (sorted by file size, then name)
     4. Mathlib*.ndjson     (sorted by file size, then name; includes Mathlib.Algebra.Group.Defs & Mathlib.CategoryTheory.Category.Basic)
   """
   result: List[Tuple[str, Path]] = []
@@ -699,9 +708,9 @@ def _discover_full_ladder_corpora(corpora_dir: Path) -> List[Tuple[str, Path]]:
       label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
       result.append((label, p))
 
-  _add_tier([corpora_dir / "ComputeBench.ndjson"])
-  _add_tier(list(corpora_dir.glob("Std*.ndjson")))
+  _add_tier([corpora_dir / "ComputeBench.ndjson", corpora_dir / "ComputeBenchHard.ndjson"])
   _add_tier([corpora_dir / "Init.ndjson"])
+  _add_tier(list(corpora_dir.glob("Std*.ndjson")))
   _add_tier(list(corpora_dir.glob("Mathlib*.ndjson")))
   return result
 
@@ -735,10 +744,11 @@ def _print_table(
     nano_threads: int,
     nano_mt_threads: Optional[int],
     w2c_mt_threads: Optional[int],
-    show_jit: bool,
-    show_wasm2c: bool,
-    show_x86: bool,
-    status_msg: str,
+    show_aot: bool = True,
+    show_jit: bool = False,
+    show_wasm2c: bool = True,
+    show_x86: bool = True,
+    status_msg: str = "ok",
 ) -> None:
   name_w = max([18, *(len(e.name) for e in entries)])
   nl_col = f"nl {nano_threads}t ms"
@@ -746,10 +756,13 @@ def _print_table(
       f"{'Benchmark':<{name_w}}",
       f"{'Input':>9}",
       f"{'Decls':>7}",
-      f"{'AOT cli':>9}",
-      f"{'AOT wasm':>9}",
-      f"{'AOT RSS':>8}",
   ]
+  if show_aot:
+    header_parts.extend([
+        f"{'AOT cli':>9}",
+        f"{'AOT wasm':>9}",
+        f"{'AOT RSS':>8}",
+    ])
   if show_wasm2c:
     header_parts.extend([f"{'w2c ms':>9}", f"{'w2c RSS':>8}"])
     if w2c_mt_threads is not None:
@@ -766,26 +779,36 @@ def _print_table(
   ])
   if nano_mt_threads is not None:
     header_parts.append(f"{f'nl {nano_mt_threads}t ms':>9}")
-  header_parts.extend([
-      f"{'nan/AOT':>8}",
-      f"{'nl/AOT':>8}",
-  ])
+  if show_aot:
+    header_parts.extend([
+        f"{'nan/AOT':>8}",
+        f"{'nl/AOT':>8}",
+    ])
   if show_wasm2c:
-    header_parts.extend([f"{'AOT/w2c':>8}", f"{'nl/w2c':>8}"])
+    if show_aot:
+      header_parts.append(f"{'AOT/w2c':>8}")
+    header_parts.append(f"{'nl/w2c':>8}")
   if show_x86:
-    header_parts.extend([f"{'AOT/x86':>8}", f"{'nl/x86':>8}"])
+    if show_aot:
+      header_parts.append(f"{'AOT/x86':>8}")
+    header_parts.append(f"{'nl/x86':>8}")
   header_parts.append(f"{'Verdict':>14}")
   header = " ".join(header_parts)
-  width = max(132, len(header))
+  width = max(120, len(header))
 
-  n_engines = 3 + (1 if show_wasm2c else 0) + (1 if show_x86 else 0)
+  n_engines = 2 + (1 if show_aot else 0) + (1 if show_wasm2c else 0) + (1 if show_x86 else 0)
   way_label = f"{n_engines}-Way"
-  lean_asm_variants = ["AOT"]
+  lean_asm_variants: List[str] = []
+  if show_aot:
+    lean_asm_variants.append("AOT")
   if show_wasm2c:
     lean_asm_variants.append("wasm2c")
   if show_x86:
     lean_asm_variants.append("x86")
-  engines_label = f"lean-asm ({', '.join(lean_asm_variants)}) vs. nanoda_bin vs. nano-lean"
+  if lean_asm_variants:
+    engines_label = f"lean-asm ({', '.join(lean_asm_variants)}) vs. nanoda_bin vs. nano-lean"
+  else:
+    engines_label = "nanoda_bin vs. nano-lean"
   print("=" * width)
   print(f"lean-asm Standalone CLI {way_label} Benchmark: {engines_label} (Zero-Python-at-Runtime)")
   print("=" * width)
@@ -876,10 +899,13 @@ def _print_table(
         f"{e.name:<{name_w}}",
         f"{_fmt_size_bytes(e.input_bytes):>9}",
         f"{_fmt_decls(e):>7}",
-        f"{_fmt_ms(e.lean_asm_aot.median_ms):>9}",
-        f"{_fmt_ms(e.lean_asm_aot.self_median_ms):>9}",
-        f"{_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8}",
     ]
+    if show_aot:
+      row_parts.extend([
+          f"{_fmt_ms(e.lean_asm_aot.median_ms):>9}",
+          f"{_fmt_ms(e.lean_asm_aot.self_median_ms):>9}",
+          f"{_fmt_rss(e.lean_asm_aot.peak_rss_mib):>8}",
+      ])
     if show_wasm2c:
       w2c_ms = e.lean_asm_wasm2c.median_ms if e.lean_asm_wasm2c is not None else None
       w2c_rss = e.lean_asm_wasm2c.peak_rss_mib if e.lean_asm_wasm2c is not None else None
@@ -905,20 +931,19 @@ def _print_table(
     if nano_mt_threads is not None:
       mt_ms = e.nano_lean_mt.median_ms if e.nano_lean_mt is not None else None
       row_parts.append(f"{_fmt_ms(mt_ms):>9}")
-    row_parts.extend([
-        f"{_fmt_ratio(e.speed_ratio_aot):>8}",
-        f"{_fmt_ratio(e.speed_ratio_nano_lean_aot):>8}",
-    ])
+    if show_aot:
+      row_parts.extend([
+          f"{_fmt_ratio(e.speed_ratio_aot):>8}",
+          f"{_fmt_ratio(e.speed_ratio_nano_lean_aot):>8}",
+      ])
     if show_wasm2c:
-      row_parts.extend([
-          f"{_fmt_ratio(e.speed_ratio_aot_w2c):>8}",
-          f"{_fmt_ratio(e.speed_ratio_nano_lean_w2c):>8}",
-      ])
+      if show_aot:
+        row_parts.append(f"{_fmt_ratio(e.speed_ratio_aot_w2c):>8}")
+      row_parts.append(f"{_fmt_ratio(e.speed_ratio_nano_lean_w2c):>8}")
     if show_x86:
-      row_parts.extend([
-          f"{_fmt_ratio(e.speed_ratio_aot_x86):>8}",
-          f"{_fmt_ratio(e.speed_ratio_nano_lean_x86):>8}",
-      ])
+      if show_aot:
+        row_parts.append(f"{_fmt_ratio(e.speed_ratio_aot_x86):>8}")
+      row_parts.append(f"{_fmt_ratio(e.speed_ratio_nano_lean_x86):>8}")
     row_parts.append(f"{verdict_str:>14}")
     print(" ".join(row_parts))
 
@@ -997,13 +1022,14 @@ def _print_markdown_summary(
     nano_threads: int,
     nano_mt_threads: Optional[int],
     w2c_mt_threads: Optional[int],
-    show_jit: bool,
-    show_wasm2c: bool,
-    show_x86: bool,
-    status_msg: str,
+    show_aot: bool = True,
+    show_jit: bool = False,
+    show_wasm2c: bool = True,
+    show_x86: bool = True,
+    status_msg: str = "ok",
 ) -> None:
   """Emit a clean GitHub-flavored Markdown summary table ready for the Wave Scorecard."""
-  n_engines = 3 + (1 if show_wasm2c else 0) + (1 if show_x86 else 0)
+  n_engines = 2 + (1 if show_aot else 0) + (1 if show_wasm2c else 0) + (1 if show_x86 else 0)
   way_label = f"{n_engines}-Way"
   print(f"### `lean-asm` {way_label} Benchmark Summary")
   print()
@@ -1069,11 +1095,11 @@ def _print_markdown_summary(
       "Benchmark",
       "Input",
       "Decls",
-      "AOT CLI (ms)",
-      "WASI self (ms)",
-      "AOT RSS (MiB)",
   ]
-  aligns = [":---", "---:", "---:", "---:", "---:", "---:"]
+  aligns = [":---", "---:", "---:"]
+  if show_aot:
+    headers.extend(["AOT CLI (ms)", "WASI self (ms)", "AOT RSS (MiB)"])
+    aligns.extend(["---:", "---:", "---:"])
 
   if show_wasm2c:
     headers.extend(["w2c (ms)", "w2c RSS (MiB)"])
@@ -1102,14 +1128,21 @@ def _print_markdown_summary(
     headers.append(f"nl {nano_mt_threads}t (ms)")
     aligns.append("---:")
 
-  headers.extend(["nan/AOT", "nl/AOT"])
-  aligns.extend(["---:", "---:"])
+  if show_aot:
+    headers.extend(["nan/AOT", "nl/AOT"])
+    aligns.extend(["---:", "---:"])
   if show_wasm2c:
-    headers.extend(["AOT/w2c", "nl/w2c"])
-    aligns.extend(["---:", "---:"])
+    if show_aot:
+      headers.append("AOT/w2c")
+      aligns.append("---:")
+    headers.append("nl/w2c")
+    aligns.append("---:")
   if show_x86:
-    headers.extend(["AOT/x86", "nl/x86"])
-    aligns.extend(["---:", "---:"])
+    if show_aot:
+      headers.append("AOT/x86")
+      aligns.append("---:")
+    headers.append("nl/x86")
+    aligns.append("---:")
   headers.append("Verdict")
   aligns.append(":---")
 
@@ -1138,10 +1171,13 @@ def _print_markdown_summary(
         f"`{e.name}`",
         _fmt_size_bytes(e.input_bytes),
         _fmt_decls(e),
-        _fmt_ms(e.lean_asm_aot.median_ms),
-        _fmt_ms(e.lean_asm_aot.self_median_ms),
-        _fmt_rss(e.lean_asm_aot.peak_rss_mib),
     ]
+    if show_aot:
+      row.extend([
+          _fmt_ms(e.lean_asm_aot.median_ms),
+          _fmt_ms(e.lean_asm_aot.self_median_ms),
+          _fmt_rss(e.lean_asm_aot.peak_rss_mib),
+      ])
     if show_wasm2c:
       w2c_ms = e.lean_asm_wasm2c.median_ms if e.lean_asm_wasm2c is not None else None
       w2c_rss = e.lean_asm_wasm2c.peak_rss_mib if e.lean_asm_wasm2c is not None else None
@@ -1167,20 +1203,19 @@ def _print_markdown_summary(
     if nano_mt_threads is not None:
       mt_ms = e.nano_lean_mt.median_ms if e.nano_lean_mt is not None else None
       row.append(_fmt_ms(mt_ms))
-    row.extend([
-        _fmt_ratio(e.speed_ratio_aot),
-        _fmt_ratio(e.speed_ratio_nano_lean_aot),
-    ])
+    if show_aot:
+      row.extend([
+          _fmt_ratio(e.speed_ratio_aot),
+          _fmt_ratio(e.speed_ratio_nano_lean_aot),
+      ])
     if show_wasm2c:
-      row.extend([
-          _fmt_ratio(e.speed_ratio_aot_w2c),
-          _fmt_ratio(e.speed_ratio_nano_lean_w2c),
-      ])
+      if show_aot:
+        row.append(_fmt_ratio(e.speed_ratio_aot_w2c))
+      row.append(_fmt_ratio(e.speed_ratio_nano_lean_w2c))
     if show_x86:
-      row.extend([
-          _fmt_ratio(e.speed_ratio_aot_x86),
-          _fmt_ratio(e.speed_ratio_nano_lean_x86),
-      ])
+      if show_aot:
+        row.append(_fmt_ratio(e.speed_ratio_aot_x86))
+      row.append(_fmt_ratio(e.speed_ratio_nano_lean_x86))
     row.append(verdict_str)
     print("| " + " | ".join(row) + " |")
 
@@ -1275,8 +1310,16 @@ def main(argv: Optional[List[str]] = None) -> int:
       "--full",
       action="store_true",
       help=(
-          "Run the full benchmark ladder in order: Empty, ProjFromProp, ComputeBench, Init.Prelude, Init.Core, "
-          "Std*.ndjson, Init.ndjson, Mathlib*.ndjson."
+          "Run the full benchmark ladder in order: Empty, ProjFromProp, ComputeBench, ComputeBenchHard, "
+          "Init.Prelude, Init.Core, Init.ndjson, Std*.ndjson, Mathlib*.ndjson."
+      ),
+  )
+  parser.add_argument(
+      "--big-only",
+      action="store_true",
+      help=(
+          "Run only the Wave 11 stress & massive corpora: ComputeBenchHard, Init, Std.Data.HashMap, "
+          "Mathlib.Algebra.Group.Defs, and Mathlib.CategoryTheory.Category.Basic."
       ),
   )
   parser.add_argument(
@@ -1351,6 +1394,11 @@ def main(argv: Optional[List[str]] = None) -> int:
       help="Force rebuilding WASI .wasm and .cwasm via harness/build.py --wasi --compile-aot.",
   )
   parser.add_argument(
+      "--skip-aot",
+      action="store_true",
+      help="Skip Pure Wasm AOT (.cwasm) runs.",
+  )
+  parser.add_argument(
       "--skip-jit",
       action="store_true",
       help="Skip Pure Wasm JIT runs (only run AOT, wasm2c, x86, nanoda_bin, and nano-lean).",
@@ -1413,15 +1461,20 @@ def main(argv: Optional[List[str]] = None) -> int:
       else _find_executable(args.nano_lean, DEFAULT_NANO_LEAN_BIN, ("nl-fast",))
   )
 
-  has_wasm, has_cwasm, status_msg = ensure_wasi_artifacts(
-      args.wasm,
-      args.cwasm,
-      wasmtime_bin,
-      rebuild=args.rebuild,
-      quiet=args.json,
-  )
+  if args.skip_aot and args.skip_jit:
+    has_wasm = args.wasm.is_file()
+    has_cwasm = args.cwasm.is_file()
+    status_msg = "ok"
+  else:
+    has_wasm, has_cwasm, status_msg = ensure_wasi_artifacts(
+        args.wasm,
+        args.cwasm,
+        wasmtime_bin,
+        rebuild=args.rebuild,
+        quiet=args.json,
+    )
 
-  if wasmtime_bin is None and (has_wasm or has_cwasm):
+  if wasmtime_bin is None and not (args.skip_aot and args.skip_jit) and (has_wasm or has_cwasm):
     status_msg = f"wasmtime CLI not found (checked {DEFAULT_WASMTIME} and PATH)"
 
   # Resolve benchmark list
@@ -1442,6 +1495,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
       label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
       _append_bench(label, p)
+  elif args.big_only:
+    for label, p in BIG_CORPORA_BENCHMARKS:
+      if p.is_file():
+        _append_bench(label, p)
+      else:
+        print(f"[WARN] big corpus missing, skipping: {p}", file=sys.stderr)
   else:
     for label, p in DEFAULT_BENCHMARKS:
       if p.is_file():
@@ -1477,7 +1536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
   for label, path in benchmarks:
     input_bytes = path.stat().st_size
 
-    if has_cwasm and wasmtime_bin is not None:
+    if not args.skip_aot and has_cwasm and wasmtime_bin is not None:
       aot_res = run_wasmtime_cli(
           wasmtime_bin,
           args.cwasm,
@@ -1488,7 +1547,8 @@ def main(argv: Optional[List[str]] = None) -> int:
           timeout=args.timeout,
       )
     else:
-      aot_res = _unavailable_run(status_msg if status_msg != "ok" else "cwasm unavailable")
+      aot_note = "skipped via --skip-aot" if args.skip_aot else (status_msg if status_msg != "ok" else "cwasm unavailable")
+      aot_res = _unavailable_run(aot_note)
 
     if not args.skip_jit and has_wasm and wasmtime_bin is not None:
       jit_res = run_wasmtime_cli(
@@ -1736,6 +1796,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         nano_threads=nano_threads,
         nano_mt_threads=nano_mt_threads,
         w2c_mt_threads=w2c_mt_threads,
+        show_aot=not args.skip_aot,
         show_jit=not args.skip_jit,
         show_wasm2c=show_wasm2c,
         show_x86=show_x86,
@@ -1755,6 +1816,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         nano_threads=nano_threads,
         nano_mt_threads=nano_mt_threads,
         w2c_mt_threads=w2c_mt_threads,
+        show_aot=not args.skip_aot,
         show_jit=not args.skip_jit,
         show_wasm2c=show_wasm2c,
         show_x86=show_x86,
