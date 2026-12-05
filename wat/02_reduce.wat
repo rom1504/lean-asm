@@ -1711,7 +1711,9 @@
                       (i32.or (local.get $allow_delta)
                         (i32.or (i32.shl (local.get $reduced) (i32.const 1))
                           (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                                  (i32.shl (local.get $do_cache) (i32.const 3))))))
+                            (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
+                                    (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
+                    (global.set $g_r2_in_red_nat (i32.const 0))
                     (i32.store (local.get $new_fp) (i32.const 1)) ;; PROJ
                     (i32.store offset=4  (local.get $new_fp) (local.get $orig_e))
                     (i32.store offset=8  (local.get $new_fp) (local.get $base_sp))
@@ -1876,7 +1878,9 @@
                           (i32.or (local.get $allow_delta)
                             (i32.or (i32.shl (local.get $reduced) (i32.const 1))
                               (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                                      (i32.shl (local.get $do_cache) (i32.const 3))))))
+                                (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
+                                        (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
+                        (global.set $g_r2_in_red_nat (i32.const 0))
                         (i32.store (local.get $sp_rec) (i32.const 2)) ;; REC_MAJOR
                         (i32.store offset=4  (local.get $sp_rec) (local.get $orig_e))
                         (i32.store offset=8  (local.get $sp_rec) (local.get $base_sp))
@@ -1926,7 +1930,9 @@
                               (i32.or (local.get $allow_delta)
                                 (i32.or (i32.shl (local.get $reduced) (i32.const 1))
                                   (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                                          (i32.shl (local.get $do_cache) (i32.const 3))))))
+                                    (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
+                                            (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
+                            (global.set $g_r2_in_red_nat (i32.const 0))
                             (i32.store (local.get $sp_rec) (i32.const 3)) ;; QUOT_MAJOR
                             (i32.store offset=4  (local.get $sp_rec) (local.get $orig_e))
                             (i32.store offset=8  (local.get $sp_rec) (local.get $base_sp))
@@ -2081,6 +2087,7 @@
       (local.set $reduced      (i32.and (i32.shr_u (local.get $flags) (i32.const 1)) (i32.const 1)))
       (local.set $prev_stopped (i32.and (i32.shr_u (local.get $flags) (i32.const 2)) (i32.const 1)))
       (local.set $do_cache     (i32.and (i32.shr_u (local.get $flags) (i32.const 3)) (i32.const 1)))
+      (global.set $g_r2_in_red_nat (i32.and (i32.shr_u (local.get $flags) (i32.const 4)) (i32.const 1)))
       (global.set $g_sp_a (local.get $sp_rec))
       (local.set $nargs (i32.shr_u (i32.sub (local.get $sp_rec) (local.get $base_sp)) (i32.const 2)))
 
@@ -2555,11 +2562,11 @@
           )
 
           ;; Structure Eta inside Recursor (iota_try_eta_struct)
+          ;; Note: num_minors may be > 1 for mutual/nested recursors (e.g. Prod inside nested inductive),
+          ;; so only check num_rules == 1 and num_indices == 0 (plus ind_decl structure checks below).
           (if (i32.and
                 (i32.eq (local.get $num_rules) (i32.const 1))
-                (i32.and
-                  (i32.eq (local.get $num_minors) (i32.const 1))
-                  (i32.eqz (local.get $num_indices))))
+                (i32.eqz (local.get $num_indices)))
             (then
               (local.set $ind_name (call $r2_decl_value (local.get $decl_id)))
               (local.set $ind_decl (call $env_find (local.get $ind_name)))
@@ -2943,6 +2950,44 @@
       )
     )
     (i32.const 0)
+  )
+
+  ;; Unwind App spines of e1 and e2 without calling $is_def_eq on partial applications
+  ;; (matches Lean 4 kernel type_checker::is_def_eq_app).
+  (func $r2_is_def_eq_app (param $e1 i32) (param $e2 i32) (result i32)
+    (local $t1 i32)
+    (local $t2 i32)
+    (block $md1_done
+      (loop $md1
+        (br_if $md1_done (i32.ne (call $r2_expr_tag (local.get $e1)) (i32.const 11)))
+        (local.set $e1 (call $r2_expr_a (local.get $e1)))
+        (br $md1)
+      )
+    )
+    (block $md2_done
+      (loop $md2
+        (br_if $md2_done (i32.ne (call $r2_expr_tag (local.get $e2)) (i32.const 11)))
+        (local.set $e2 (call $r2_expr_a (local.get $e2)))
+        (br $md2)
+      )
+    )
+    (if (i32.eq (local.get $e1) (local.get $e2))
+      (then (return (i32.const 1)))
+    )
+    (local.set $t1 (call $r2_expr_tag (local.get $e1)))
+    (local.set $t2 (call $r2_expr_tag (local.get $e2)))
+    (if (i32.and (i32.eq (local.get $t1) (i32.const 4)) (i32.eq (local.get $t2) (i32.const 4)))
+      (then
+        (if (i32.eqz (call $r2_is_def_eq_app (call $r2_expr_a (local.get $e1)) (call $r2_expr_a (local.get $e2))))
+          (then (return (i32.const 0)))
+        )
+        (return (call $is_def_eq (call $r2_expr_b (local.get $e1)) (call $r2_expr_b (local.get $e2))))
+      )
+    )
+    (if (i32.or (i32.eq (local.get $t1) (i32.const 4)) (i32.eq (local.get $t2) (i32.const 4)))
+      (then (return (i32.const 0)))
+    )
+    (call $is_def_eq (local.get $e1) (local.get $e2))
   )
 
   ;; Compare a LitNat expr against a non-LitNat expr (Nat.zero / Nat.succ x)
@@ -3536,9 +3581,13 @@
         ;; Both are reducible Defs
         (if (i32.and (i32.ne (local.get $da) (i32.const 0)) (i32.ne (local.get $db) (i32.const 0)))
           (then
-            (if (i32.eq (local.get $da) (local.get $db))
+            (if (i32.and
+                  (i32.eq (local.get $da) (local.get $db))
+                  (i32.ne (call $r2_decl_hints (local.get $da)) (i32.const -1)))
               (then
-                ;; Same Def: try optimistic structural arg comparison first
+                ;; Same non-abbrev (regular) Def: try optimistic structural arg comparison first.
+                ;; Never do this for abbrev defs (e.g. casesOn / match_1 / recOn), which must unfold
+                ;; immediately to avoid comparing dead matcher branches under free variables!
                 (if (call $r2_is_def_eq_args (local.get $a) (local.get $b))
                   (then (return (i32.const 1)))
                 )
@@ -3547,19 +3596,19 @@
           )
         )
 
-        ;; Selective budgeted NbE fast-path (top-level $is_def_eq only): fire immediately if comparing
-        ;; against a LitNat, or after 2 delta steps fail to converge on closed terms.
+        ;; Selective budgeted NbE fast-path (defeq_depth <= 3, covering Eq.refl/decide at depth 2):
+        ;; fire immediately if comparing against a LitNat, or after 4 delta steps fail to converge on closed terms.
         (if (i32.and
-              (i32.le_u (global.get $g_r2_defeq_depth) (i32.const 1))
+              (i32.le_u (global.get $g_r2_defeq_depth) (i32.const 3))
               (i32.or
-                (i32.eq (local.get $tried_nbe) (i32.const 2))
+                (i32.eq (local.get $tried_nbe) (i32.const 4))
                 (i32.and
                   (i32.eqz (local.get $tried_nbe))
                   (i32.or
                     (i32.eq (call $r2_expr_tag (local.get $a)) (i32.const 8))
                     (i32.eq (call $r2_expr_tag (local.get $b)) (i32.const 8))))))
           (then
-            (local.set $tried_nbe (i32.const 3))
+            (local.set $tried_nbe (i32.const 5))
             (if (i32.eqz (i32.and (i32.or (call $r2_expr_flags (local.get $a)) (call $r2_expr_flags (local.get $b))) (i32.const 1)))
               (then
                 (local.set $res
@@ -3723,15 +3772,11 @@
           )
         )
 
-        ;; App (4)
+        ;; App (4): unwind full App spine (never call $is_def_eq on partial applications)
         (if (i32.eq (local.get $ta) (i32.const 4))
           (then
-            (if (call $is_def_eq (call $r2_expr_a (local.get $a)) (call $r2_expr_a (local.get $b)))
-              (then
-                (if (call $is_def_eq (call $r2_expr_b (local.get $a)) (call $r2_expr_b (local.get $b)))
-                  (then (return (i32.const 1)))
-                )
-              )
+            (if (call $r2_is_def_eq_app (local.get $a) (local.get $b))
+              (then (return (i32.const 1)))
             )
             ;; Fall through to Structure Eta (e.g. Prod.mk A B p.1 p.2 vs f x)
           )

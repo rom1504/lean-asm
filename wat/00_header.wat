@@ -18,6 +18,7 @@
   (global $g_sp_a         (mut i32) (i32.const 0x3A000000)) ;; Work Stack A
   (global $g_sp_b         (mut i32) (i32.const 0x3B000000)) ;; Work Stack B
   (global $g_cache_epoch  (mut i32) (i32.const 1))
+  (global $g_lsubst_epoch (mut i32) (i32.const 1))
   (global $g_quot_init    (mut i32) (i32.const 0))          ;; 1 once add_quot called
   (global $g_initialized  (mut i32) (i32.const 0))          ;; 0 on fresh zeroed memory
 
@@ -123,6 +124,7 @@
     (global.set $g_sp_a        (i32.const 0x3A000000))
     (global.set $g_sp_b        (i32.const 0x3B000000))
     (global.set $g_cache_epoch (i32.const 1))
+    (global.set $g_lsubst_epoch (i32.const 1))
     (global.set $g_quot_init   (i32.const 0))
 
     ;; Only zero hash tables & caches on re-init (fresh Wasm memory is already 0)

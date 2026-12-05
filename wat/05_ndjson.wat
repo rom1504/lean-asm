@@ -2263,8 +2263,14 @@
           (then
             (if (i32.or
                   (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 16384))
-                  (i32.gt_u (global.get $g_expr_cnt) (i32.const 10000000)))
-              (then (call $expr_reclaim (local.get $mark)))
+                  (i32.or
+                    (i32.and
+                      (i32.gt_u (global.get $g_expr_cnt) (i32.const 9500000))
+                      (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 256)))
+                    (i32.and
+                      (i32.gt_u (global.get $g_expr_cnt) (i32.const 11000000))
+                      (i32.gt_u (global.get $g_expr_cnt) (local.get $mark)))))
+              (then (call $expr_reclaim_fast (local.get $mark)))
             )
           )
         )
