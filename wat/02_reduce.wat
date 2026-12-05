@@ -52,6 +52,46 @@
   (global $g_r2_aux_lvl0     (mut i32) (i32.const 0))
   (global $g_r2_in_red_nat   (mut i32) (i32.const 0))
   (global $g_r2_nat_stopped  (mut i32) (i32.const 0))
+  (global $g_r2_vm_fail_m    (mut i32) (i32.const 0))
+  (global $g_r2_vm_fail_z    (mut i32) (i32.const 0))
+  (global $g_r2_vm_fail_s    (mut i32) (i32.const 0))
+  (global $g_r2_defeq_depth  (mut i32) (i32.const 0))
+
+  ;; Scoped local-context cache key (shared state at 0x2C=ctx_id, 0x30=ctx_sp, 0x34=ctx_epoch,
+  ;; automatically zeroed by $kernel_init): preserves cache hits across sibling binders
+  ;; while remaining 100% sound if external code calls $lctx_push/$lctx_pop directly.
+  (func $r2_ctx_get (result i32)
+    (if (i32.eqz (global.get $g_lctx_sp)) (then (return (i32.const 0))))
+    (if (i32.and
+          (i32.eq (i32.load (i32.const 0x30)) (global.get $g_lctx_sp))
+          (i32.eq (i32.load (i32.const 0x34)) (global.get $g_cache_epoch)))
+      (then (return (i32.load (i32.const 0x2C))))
+    )
+    (global.get $g_lctx_gen)
+  )
+
+  (func $r2_lctx_save (result i32)
+    (call $r2_ctx_get)
+  )
+
+  (func $r2_lctx_push (param $name i32) (param $ty i32) (param $val i32) (param $binfo i32) (result i32)
+    (local $id i32)
+    (local.set $id (call $lctx_push (local.get $name) (local.get $ty) (local.get $val) (local.get $binfo)))
+    (if (local.get $id)
+      (then
+        (i32.store (i32.const 0x2C) (global.get $g_lctx_gen))
+        (i32.store (i32.const 0x30) (global.get $g_lctx_sp))
+        (i32.store (i32.const 0x34) (global.get $g_cache_epoch))
+      )
+    )
+    (local.get $id)
+  )
+
+  (func $r2_lctx_restore (param $saved_id i32)
+    (i32.store (i32.const 0x2C) (local.get $saved_id))
+    (i32.store (i32.const 0x30) (global.get $g_lctx_sp))
+    (i32.store (i32.const 0x34) (global.get $g_cache_epoch))
+  )
 
   ;; ---------------------------------------------------------------------------
   ;; Internal Expr & Decl field accessors
@@ -86,6 +126,7 @@
     (local $idx i32)
     (local $k i32)
     (local $a i32)
+    (local $saved_ctx i32)
     (local $b i32)
     (local $c i32)
     (local $d i32)
@@ -1469,10 +1510,10 @@
 
             (if (local.get $allow_delta)
               (then
-                ;; Key2 = 0 for closed exprs (valid across all lctx depths), $g_lctx_gen for FVar exprs (or stub exprs)
+                ;; Key2 = 0 for closed exprs (valid across all lctx depths), $r2_ctx_get for FVar exprs (or stub exprs)
                 (local.set $ctx_key
                   (select
-                    (global.get $g_lctx_gen)
+                    (call $r2_ctx_get)
                     (i32.const 0)
                     (i32.and
                       (i32.ne (global.get $g_lctx_sp) (i32.const 0))
@@ -1973,7 +2014,7 @@
             (global.set $g_r2_nat_stopped (i32.or (local.get $prev_stopped) (local.get $stopped)))
             (if (i32.and
                   (i32.eqz (local.get $stopped))
-                  (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (global.get $g_lctx_gen) (local.get $ctx_key))))
+                  (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (call $r2_ctx_get) (local.get $ctx_key))))
               (then
                 (local.set $epoch (global.get $g_cache_epoch))
                 (local.set $h
@@ -2191,30 +2232,44 @@
                   )
                 )
                 (else
-                  ;; Optional VM fast-path for closed Nat.rec on LitNat > 16 (slot 1 of $t_r2_hooks)
+                  ;; Optional VM fast-path for closed Nat.rec on 16 < LitNat <= 65536 (slot 1 of $t_r2_hooks)
                   (if (i32.and
                         (i32.and
                           (i32.and (i32.eqz (local.get $num_params)) (i32.eq (local.get $num_motives) (i32.const 1)))
                           (i32.and (i32.eq (local.get $num_minors) (i32.const 2))
                                    (i32.and (i32.eqz (local.get $num_indices)) (i32.eq (local.get $num_rules) (i32.const 2)))))
-                        (i32.or
-                          (i32.or (i32.ne (call $r2_expr_c (local.get $major_whnf)) (i32.const 0))
-                                  (i32.ne (call $r2_expr_b (local.get $major_whnf)) (i32.const 0)))
-                          (i32.gt_u (call $r2_expr_a (local.get $major_whnf)) (i32.const 16))))
+                        (i32.and
+                          (i32.and (i32.eqz (call $r2_expr_c (local.get $major_whnf)))
+                                   (i32.eqz (call $r2_expr_b (local.get $major_whnf))))
+                          (i32.and (i32.gt_u (call $r2_expr_a (local.get $major_whnf)) (i32.const 16))
+                                   (i32.le_u (call $r2_expr_a (local.get $major_whnf)) (i32.const 16384)))))
                     (then
-                      ;; Verify motive/zero/succ args are closed (flags & 1 == 0, lbr == 0)
+                      ;; Verify motive is Lam(_, Const) (simple data motive, not Prop proof),
+                      ;; motive/zero/succ args are closed (flags & 1 == 0, lbr == 0),
+                      ;; and not the exact same triple that already failed VM evaluation
                       (local.set $na1 (i32.load (i32.sub (local.get $sp_rec) (i32.const 4))))  ;; motive
                       (local.set $na2 (i32.load (i32.sub (local.get $sp_rec) (i32.const 8))))  ;; zero
                       (local.set $nres (i32.load (i32.sub (local.get $sp_rec) (i32.const 12)))) ;; succ
                       (if (i32.and
-                            (i32.eqz
+                            (i32.and
+                              (i32.eq (call $r2_expr_tag (local.get $na1)) (i32.const 5))
+                              (i32.eq (call $r2_expr_tag (call $r2_expr_c (local.get $na1))) (i32.const 3)))
+                            (i32.and
+                              (i32.eqz
+                                (i32.and
+                                  (i32.eq (local.get $na1) (global.get $g_r2_vm_fail_m))
+                                  (i32.and
+                                    (i32.eq (local.get $na2) (global.get $g_r2_vm_fail_z))
+                                    (i32.eq (local.get $nres) (global.get $g_r2_vm_fail_s)))))
                               (i32.and
-                                (i32.or (call $r2_expr_flags (local.get $na1))
-                                        (i32.or (call $r2_expr_flags (local.get $na2)) (call $r2_expr_flags (local.get $nres))))
-                                (i32.const 1)))
-                            (i32.eqz
-                              (i32.or (call $r2_expr_lbr (local.get $na1))
-                                      (i32.or (call $r2_expr_lbr (local.get $na2)) (call $r2_expr_lbr (local.get $nres))))))
+                                (i32.eqz
+                                  (i32.and
+                                    (i32.or (call $r2_expr_flags (local.get $na1))
+                                            (i32.or (call $r2_expr_flags (local.get $na2)) (call $r2_expr_flags (local.get $nres))))
+                                    (i32.const 1)))
+                                (i32.eqz
+                                  (i32.or (call $r2_expr_lbr (local.get $na1))
+                                          (i32.or (call $r2_expr_lbr (local.get $na2)) (call $r2_expr_lbr (local.get $nres))))))))
                         (then
                           (local.set $tmp
                             (call $expr_mk_app
@@ -2234,6 +2289,11 @@
                               (call $stat_inc (i32.const 0x18))
                               (local.set $mode (i32.const 1))
                               (br $dispatch)
+                            )
+                            (else
+                              (global.set $g_r2_vm_fail_m (local.get $na1))
+                              (global.set $g_r2_vm_fail_z (local.get $na2))
+                              (global.set $g_r2_vm_fail_s (local.get $nres))
                             )
                           )
                         )
@@ -3262,9 +3322,11 @@
     (local $fvar i32)
     (local $fv_e i32)
     (local $res i32)
+    (local $saved_ctx i32)
 
     (local.set $sp0 (global.get $g_sp_a))
     (local.set $lctx0 (global.get $g_lctx_sp))
+    (local.set $saved_ctx (call $r2_lctx_save))
     (local.set $cnt (i32.const 0))
     (local.set $res (i32.const 1))
 
@@ -3304,7 +3366,7 @@
           )
         )
         (local.set $fvar
-          (call $lctx_push
+          (call $r2_lctx_push
             (call $r2_expr_a (local.get $a))
             (local.get $da)
             (i32.const 0)
@@ -3354,6 +3416,7 @@
         (br $pop_lp)
       )
     )
+    (call $r2_lctx_restore (local.get $saved_ctx))
     (global.set $g_sp_a (local.get $sp0))
     (local.get $res)
   )
@@ -3363,6 +3426,7 @@
   ;; ---------------------------------------------------------------------------
   (func $r2_is_def_eq_core (param $e1 i32) (param $e2 i32) (result i32)
     (local $a i32)
+    (local $saved_ctx i32)
     (local $b i32)
     (local $a0 i32)
     (local $b0 i32)
@@ -3483,15 +3547,17 @@
           )
         )
 
-        ;; Selective budgeted NbE fast-path: fire immediately if comparing against a LitNat
-        ;; (e.g. Nat computation), or after 2 delta steps fail to converge on closed terms.
-        (if (i32.or
-              (i32.eq (local.get $tried_nbe) (i32.const 2))
-              (i32.and
-                (i32.eqz (local.get $tried_nbe))
-                (i32.or
-                  (i32.eq (call $r2_expr_tag (local.get $a)) (i32.const 8))
-                  (i32.eq (call $r2_expr_tag (local.get $b)) (i32.const 8)))))
+        ;; Selective budgeted NbE fast-path (top-level $is_def_eq only): fire immediately if comparing
+        ;; against a LitNat, or after 2 delta steps fail to converge on closed terms.
+        (if (i32.and
+              (i32.le_u (global.get $g_r2_defeq_depth) (i32.const 1))
+              (i32.or
+                (i32.eq (local.get $tried_nbe) (i32.const 2))
+                (i32.and
+                  (i32.eqz (local.get $tried_nbe))
+                  (i32.or
+                    (i32.eq (call $r2_expr_tag (local.get $a)) (i32.const 8))
+                    (i32.eq (call $r2_expr_tag (local.get $b)) (i32.const 8))))))
           (then
             (local.set $tried_nbe (i32.const 3))
             (if (i32.eqz (i32.and (i32.or (call $r2_expr_flags (local.get $a)) (call $r2_expr_flags (local.get $b))) (i32.const 1)))
@@ -3565,8 +3631,9 @@
     ;; 4a. Eta expansion: Lam vs non-Lam (fall through on failure to proof irrelevance)
     (if (i32.and (i32.eq (local.get $ta) (i32.const 5)) (i32.ne (local.get $tb) (i32.const 5)))
       (then
+        (local.set $saved_ctx (call $r2_lctx_save))
         (local.set $fvar
-          (call $lctx_push
+          (call $r2_lctx_push
             (call $r2_expr_a (local.get $a))
             (call $r2_expr_b (local.get $a))
             (i32.const 0)
@@ -3578,14 +3645,16 @@
             (call $expr_instantiate1 (call $r2_expr_c (local.get $a)) (local.get $fv_e))
             (call $expr_mk_app (local.get $b) (local.get $fv_e))))
         (call $lctx_pop)
+        (call $r2_lctx_restore (local.get $saved_ctx))
         (if (local.get $res) (then (return (i32.const 1))))
       )
     )
     ;; Symmetric Eta: non-Lam vs Lam
     (if (i32.and (i32.ne (local.get $ta) (i32.const 5)) (i32.eq (local.get $tb) (i32.const 5)))
       (then
+        (local.set $saved_ctx (call $r2_lctx_save))
         (local.set $fvar
-          (call $lctx_push
+          (call $r2_lctx_push
             (call $r2_expr_a (local.get $b))
             (call $r2_expr_b (local.get $b))
             (i32.const 0)
@@ -3597,6 +3666,7 @@
             (call $expr_mk_app (local.get $a) (local.get $fv_e))
             (call $expr_instantiate1 (call $r2_expr_c (local.get $b)) (local.get $fv_e))))
         (call $lctx_pop)
+        (call $r2_lctx_restore (local.get $saved_ctx))
         (if (local.get $res) (then (return (i32.const 1))))
       )
     )
@@ -3756,10 +3826,10 @@
       )
     )
 
-    ;; ctx_key = 0 if both e1 and e2 are closed (has_fvar == 0), else $g_lctx_gen
+    ;; ctx_key = 0 if both e1 and e2 are closed (has_fvar == 0), else $r2_ctx_get
     (local.set $ctx_key
       (select
-        (global.get $g_lctx_gen)
+        (call $r2_ctx_get)
         (i32.const 0)
         (i32.and
           (i32.ne (global.get $g_lctx_sp) (i32.const 0))
@@ -3816,9 +3886,9 @@
       )
     )
 
-    ;; Selective budgeted NbE fast-path for closed syntactic beta/zeta redexes (before $whnf_core)
+    ;; Selective budgeted NbE fast-path for closed syntactic beta/zeta redexes (top-level only)
     (local.set $res (i32.const -1))
-    (if (i32.eqz (local.get $ctx_key))
+    (if (i32.and (i32.eqz (local.get $ctx_key)) (i32.eqz (global.get $g_r2_defeq_depth)))
       (then
         (if (i32.or (call $r2_is_redex_root (local.get $e1)) (call $r2_is_redex_root (local.get $e2)))
           (then
@@ -3830,12 +3900,14 @@
     )
     (if (i32.lt_s (local.get $res) (i32.const 0))
       (then
+        (global.set $g_r2_defeq_depth (i32.add (global.get $g_r2_defeq_depth) (i32.const 1)))
         (local.set $res (call $r2_is_def_eq_core (local.get $e1) (local.get $e2)))
+        (global.set $g_r2_defeq_depth (i32.sub (global.get $g_r2_defeq_depth) (i32.const 1)))
       )
     )
 
-    ;; Store result if closed (ctx_key == 0) or lctx_gen unchanged
-    (if (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (global.get $g_lctx_gen) (local.get $ctx_key)))
+    ;; Store result if closed (ctx_key == 0) or ctx_id unchanged
+    (if (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (call $r2_ctx_get) (local.get $ctx_key)))
       (then
         (local.set $epoch (global.get $g_cache_epoch))
         (local.set $packed (i32.or (i32.shl (local.get $epoch) (i32.const 2)) (i32.add (local.get $res) (i32.const 1))))

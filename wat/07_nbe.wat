@@ -1410,10 +1410,10 @@
       (then (return (i32.const -1)))
     )
 
-    ;; Budgeted NbE session: 4,096 steps, 1 MiB arena, max recursion depth 256
+    ;; Budgeted NbE session: 1,024 steps, 1 MiB arena, max recursion depth 256
     (global.set $g_nbe_ptr (i32.const 0x3A800000))
     (global.set $g_nbe_budgeted (i32.const 1))
-    (global.set $g_nbe_steps (i32.const 4096))
+    (global.set $g_nbe_steps (i32.const 1024))
     (global.set $g_nbe_depth (i32.const 0))
     (global.set $g_nbe_abort (i32.const 0))
 

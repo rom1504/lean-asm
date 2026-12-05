@@ -61,6 +61,40 @@
     (local.get $res)
   )
 
+  ;; Scoped local-context cache key (shared state at 0x2C=ctx_id, 0x30=ctx_sp, 0x34=ctx_epoch)
+  (func $chk_ctx_get (result i32)
+    (if (i32.eqz (global.get $g_lctx_sp)) (then (return (i32.const 0))))
+    (if (i32.and
+          (i32.eq (i32.load (i32.const 0x30)) (global.get $g_lctx_sp))
+          (i32.eq (i32.load (i32.const 0x34)) (global.get $g_cache_epoch)))
+      (then (return (i32.load (i32.const 0x2C))))
+    )
+    (global.get $g_lctx_gen)
+  )
+
+  (func $chk_lctx_save (result i32)
+    (call $chk_ctx_get)
+  )
+
+  (func $chk_lctx_push (param $name i32) (param $ty i32) (param $val i32) (param $binfo i32) (result i32)
+    (local $id i32)
+    (local.set $id (call $lctx_push (local.get $name) (local.get $ty) (local.get $val) (local.get $binfo)))
+    (if (local.get $id)
+      (then
+        (i32.store (i32.const 0x2C) (global.get $g_lctx_gen))
+        (i32.store (i32.const 0x30) (global.get $g_lctx_sp))
+        (i32.store (i32.const 0x34) (global.get $g_cache_epoch))
+      )
+    )
+    (local.get $id)
+  )
+
+  (func $chk_lctx_restore (param $saved_id i32)
+    (i32.store (i32.const 0x2C) (local.get $saved_id))
+    (i32.store (i32.const 0x30) (global.get $g_lctx_sp))
+    (i32.store (i32.const 0x34) (global.get $g_cache_epoch))
+  )
+
   ;; Work Stack B push/pop helpers (0x3B000000..0x3BFFFFF0)
   (func $chk_spb_push (param $v i32) (result i32)
     (local $sp i32)
@@ -867,7 +901,7 @@
             (then
               (local.set $lctx_key
                 (select
-                  (global.get $g_lctx_gen)
+                  (call $chk_ctx_get)
                   (i32.const 0)
                   (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
               (local.set $cidx
@@ -965,7 +999,7 @@
             ;; Store ($root -> $f_ty) in InferType Cache
             (local.set $lctx_key
               (select
-                (global.get $g_lctx_gen)
+                (call $chk_ctx_get)
                 (i32.const 0)
                 (i32.and (call $chk_expr_flags (local.get $root)) (i32.const 1))))
             (local.set $cidx
@@ -1059,7 +1093,7 @@
           (then
             (local.set $lctx_key
               (select
-                (global.get $g_lctx_gen)
+                (call $chk_ctx_get)
                 (i32.const 0)
                 (i32.and (call $chk_expr_flags (local.get $arg)) (i32.const 1))))
             (local.set $cidx
@@ -1152,9 +1186,11 @@
     (local $i i32)
     (local $fv_id i32)
     (local $lctx_addr i32)
+    (local $saved_ctx i32)
 
     (local.set $sp_base (global.get $g_sp_b))
     (local.set $lctx_base (global.get $g_lctx_sp))
+    (local.set $saved_ctx (call $chk_lctx_save))
     (local.set $cur (local.get $root))
     (local.set $n (i32.const 0))
 
@@ -1175,7 +1211,7 @@
           (if (i32.lt_s (call $ensure_sort (local.get $t1)) (i32.const 0)) (then (br $fail)))
 
           (local.set $fvar
-            (call $lctx_push
+            (call $chk_lctx_push
               (call $chk_expr_a (local.get $cur))
               (local.get $dom)
               (i32.const 0)
@@ -1219,12 +1255,14 @@
         )
       )
 
+      (call $chk_lctx_restore (local.get $saved_ctx))
       (global.set $g_sp_b (local.get $sp_base))
       (return (local.get $res))
     )
 
     ;; Error path
     (global.set $g_lctx_sp (local.get $lctx_base))
+    (call $chk_lctx_restore (local.get $saved_ctx))
     (global.set $g_sp_b (local.get $sp_base))
     (i32.const 0)
   )
@@ -1244,9 +1282,11 @@
     (local $l1 i32)
     (local $l2 i32)
     (local $fvar i32)
+    (local $saved_ctx i32)
 
     (local.set $sp_base (global.get $g_sp_b))
     (local.set $lctx_base (global.get $g_lctx_sp))
+    (local.set $saved_ctx (call $chk_lctx_save))
 
     ;; Count contiguous ForallE spine length
     (local.set $cur (local.get $root))
@@ -1290,7 +1330,7 @@
           (i32.store (i32.add (local.get $sp_lvls) (i32.shl (local.get $i) (i32.const 2))) (local.get $l1))
 
           (local.set $fvar
-            (call $lctx_push
+            (call $chk_lctx_push
               (call $chk_expr_a (local.get $cur))
               (local.get $dom)
               (i32.const 0)
@@ -1315,6 +1355,7 @@
       )
       (local.set $t1 (call $infer_type (local.get $cur)))
       (global.set $g_lctx_sp (local.get $lctx_base))
+      (call $chk_lctx_restore (local.get $saved_ctx))
       (if (i32.eqz (local.get $t1)) (then (br $fail)))
       (local.set $l2 (call $ensure_sort (local.get $t1)))
       (if (i32.lt_s (local.get $l2) (i32.const 0)) (then (br $fail)))
@@ -1343,6 +1384,7 @@
 
     ;; Error path
     (global.set $g_lctx_sp (local.get $lctx_base))
+    (call $chk_lctx_restore (local.get $saved_ctx))
     (global.set $g_sp_b (local.get $sp_base))
     (i32.const 0)
   )
@@ -1364,9 +1406,11 @@
     (local $fvar i32)
     (local $res i32)
     (local $fv_id i32)
+    (local $saved_ctx i32)
 
     (local.set $sp_base (global.get $g_sp_b))
     (local.set $lctx_base (global.get $g_lctx_sp))
+    (local.set $saved_ctx (call $chk_lctx_save))
 
     ;; Count contiguous LetE spine length
     (local.set $cur (local.get $root))
@@ -1427,7 +1471,7 @@
             )
           )
 
-          (local.set $fvar (call $lctx_push (call $chk_expr_a (local.get $cur)) (local.get $ty) (local.get $val) (i32.const 0)))
+          (local.set $fvar (call $chk_lctx_push (call $chk_expr_a (local.get $cur)) (local.get $ty) (local.get $val) (i32.const 0)))
           (if (i32.eqz (local.get $fvar)) (then (br $fail)))
           (i32.store
             (i32.add (local.get $sp_base) (i32.shl (local.get $i) (i32.const 2)))
@@ -1449,6 +1493,7 @@
       )
       (local.set $res (call $infer_type (local.get $cur)))
       (global.set $g_lctx_sp (local.get $lctx_base))
+      (call $chk_lctx_restore (local.get $saved_ctx))
       (if (i32.eqz (local.get $res)) (then (br $fail)))
 
       ;; Substitute fvar_{n-1}..fvar_0 -> val_{n-1}..val_0 in reverse dependency order
@@ -1469,12 +1514,14 @@
         )
       )
 
+      (call $chk_lctx_restore (local.get $saved_ctx))
       (global.set $g_sp_b (local.get $sp_base))
       (return (local.get $res))
     )
 
     ;; Error path
     (global.set $g_lctx_sp (local.get $lctx_base))
+    (call $chk_lctx_restore (local.get $saved_ctx))
     (global.set $g_sp_b (local.get $sp_base))
     (i32.const 0)
   )
@@ -1504,10 +1551,10 @@
     (if (i32.eqz (local.get $e)) (then (return (i32.const 0))))
     (call $stat_inc (i32.const 0x24))
 
-    ;; Check InferType Cache (key2 = 0 for closed exprs, $g_lctx_gen for FVar exprs)
+    ;; Check InferType Cache (key2 = 0 for closed exprs, $chk_ctx_get for FVar exprs)
     (local.set $lctx_sp
       (select
-        (global.get $g_lctx_gen)
+        (call $chk_ctx_get)
         (i32.const 0)
         (i32.and (call $chk_expr_flags (local.get $e)) (i32.const 1))))
     (local.set $epoch (global.get $g_cache_epoch))
@@ -1694,10 +1741,10 @@
       (return (i32.const 0))
     )
 
-    ;; Store result in InferType Cache (key2 = 0 for closed, $g_lctx_gen for FVar exprs if gen unchanged)
+    ;; Store result in InferType Cache (key2 = 0 for closed, $chk_ctx_get for FVar exprs if ctx unchanged)
     (if (i32.and
           (i32.ne (local.get $res) (i32.const 0))
-          (i32.or (i32.eqz (local.get $lctx_sp)) (i32.eq (global.get $g_lctx_gen) (local.get $lctx_sp))))
+          (i32.or (i32.eqz (local.get $lctx_sp)) (i32.eq (call $chk_ctx_get) (local.get $lctx_sp))))
       (then
         (i32.store (local.get $caddr) (local.get $e))
         (i32.store (i32.add (local.get $caddr) (i32.const 4)) (local.get $lctx_sp))
