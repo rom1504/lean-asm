@@ -569,27 +569,37 @@ def _fmt_ratio(val: Optional[float]) -> str:
 
 
 def _discover_full_ladder_corpora(corpora_dir: Path) -> List[Tuple[str, Path]]:
-  """Discover Init.ndjson, Std*.ndjson, and Mathlib*.ndjson files in corpora/, ordered by size."""
-  discovered: List[Path] = []
+  """Discover Std*.ndjson, Init.ndjson, and Mathlib*.ndjson in corpora/ in ladder order.
+
+  Exact --full ladder order (after DEFAULT_BENCHMARKS: Empty, ProjFromProp, Init.Prelude, Init.Core):
+    1. Std*.ndjson     (sorted by file size, then name)
+    2. Init.ndjson
+    3. Mathlib*.ndjson (sorted by file size, then name)
+  """
+  result: List[Tuple[str, Path]] = []
   seen: set[Path] = set()
 
-  def _add_if_file(p: Path) -> None:
-    if p.is_file():
+  def _add_tier(paths: List[Path]) -> None:
+    tier: List[Path] = []
+    for p in paths:
+      if not p.is_file():
+        continue
       rp = p.resolve()
-      if rp not in seen:
-        seen.add(rp)
-        discovered.append(p)
+      if rp in seen:
+        continue
+      if p.stat().st_size == 0:
+        print(f"[WARN] skipping empty corpus: {p}", file=sys.stderr)
+        continue
+      seen.add(rp)
+      tier.append(p)
+    tier.sort(key=lambda p: (p.stat().st_size, p.name))
+    for p in tier:
+      label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
+      result.append((label, p))
 
-  _add_if_file(corpora_dir / "Init.ndjson")
-  for pattern in ("Std.ndjson", "Std.*.ndjson", "Mathlib*.ndjson"):
-    for p in sorted(corpora_dir.glob(pattern)):
-      _add_if_file(p)
-
-  discovered.sort(key=lambda p: (p.stat().st_size, p.name))
-  result: List[Tuple[str, Path]] = []
-  for p in discovered:
-    label = p.name[:-7] if p.name.endswith(".ndjson") else p.name
-    result.append((label, p))
+  _add_tier(list(corpora_dir.glob("Std*.ndjson")))
+  _add_tier([corpora_dir / "Init.ndjson"])
+  _add_tier(list(corpora_dir.glob("Mathlib*.ndjson")))
   return result
 
 
@@ -614,9 +624,10 @@ def _print_table(
     show_jit: bool,
     status_msg: str,
 ) -> None:
+  name_w = max([18, *(len(e.name) for e in entries)])
   nl_col = f"nl {nano_threads}t ms"
   header_parts = [
-      f"{'Benchmark':<18}",
+      f"{'Benchmark':<{name_w}}",
       f"{'Input':>9}",
       f"{'Decls':>7}",
       f"{'AOT cli':>9}",
@@ -706,7 +717,7 @@ def _print_table(
       verdict_str = verdict_parts[0]
 
     row_parts = [
-        f"{e.name:<18}",
+        f"{e.name:<{name_w}}",
         f"{_fmt_size_bytes(e.input_bytes):>9}",
         f"{_fmt_decls(e):>7}",
         f"{_fmt_ms(e.lean_asm_aot.median_ms):>9}",
@@ -771,6 +782,167 @@ def _print_table(
   print("=" * width)
 
 
+def _print_markdown_summary(
+    entries: List[BenchmarkEntry],
+    *,
+    wasm_bytes: Optional[int],
+    cwasm_bytes: Optional[int],
+    nanoda_bytes: Optional[int],
+    nano_lean_bytes: Optional[int],
+    wasmtime_version: Optional[str],
+    iters: int,
+    nano_threads: int,
+    nano_mt_threads: Optional[int],
+    show_jit: bool,
+    status_msg: str,
+) -> None:
+  """Emit a clean GitHub-flavored Markdown summary table ready for the Wave Scorecard."""
+  print("### `lean-asm` Pure-Wasm 3-Way Benchmark Summary")
+  print()
+  print(
+      f"- **Runtime:** `{wasmtime_version or 'wasmtime (not found)'}` | "
+      f"**Iterations:** `{iters}` (median wall-clock ms, WASI self-timed ms, peak RSS via `os.wait4`)"
+  )
+
+  size_parts: List[str] = []
+  if wasm_bytes is not None:
+    size_parts.append(f"`.wasm` = `{wasm_bytes / 1024.0:.1f} KiB` (`{wasm_bytes:,} B`)")
+  else:
+    size_parts.append("`.wasm` = N/A")
+  if cwasm_bytes is not None:
+    size_parts.append(f"`.cwasm` = `{cwasm_bytes / 1024.0:.1f} KiB` (`{cwasm_bytes:,} B`)")
+  else:
+    size_parts.append("`.cwasm` = N/A")
+  if nanoda_bytes is not None:
+    size_parts.append(f"`nanoda_bin` = `{nanoda_bytes / (1024.0 * 1024.0):.2f} MiB` (`{nanoda_bytes:,} B`)")
+  else:
+    size_parts.append("`nanoda_bin` = N/A")
+  if nano_lean_bytes is not None:
+    size_parts.append(f"`nl-fast` = `{nano_lean_bytes / (1024.0 * 1024.0):.2f} MiB` (`{nano_lean_bytes:,} B`)")
+  else:
+    size_parts.append("`nl-fast` = N/A")
+  print("- **Binaries:** " + " | ".join(size_parts))
+
+  ratio_parts: List[str] = []
+  if nanoda_bytes is not None and wasm_bytes:
+    ratio_parts.append(f"`nanoda_bin / .wasm` = `{nanoda_bytes / wasm_bytes:.1f}x`")
+    if cwasm_bytes:
+      ratio_parts.append(f"`nanoda_bin / .cwasm` = `{nanoda_bytes / cwasm_bytes:.1f}x`")
+  if nano_lean_bytes is not None and wasm_bytes:
+    ratio_parts.append(f"`nl-fast / .wasm` = `{nano_lean_bytes / wasm_bytes:.1f}x`")
+    if cwasm_bytes:
+      ratio_parts.append(f"`nl-fast / .cwasm` = `{nano_lean_bytes / cwasm_bytes:.1f}x`")
+  if ratio_parts:
+    print("- **Size Ratios:** " + " | ".join(ratio_parts))
+
+  if status_msg and status_msg != "ok":
+    print(f"- **Notice:** {status_msg}")
+  print()
+
+  headers = [
+      "Benchmark",
+      "Input",
+      "Decls",
+      "AOT CLI (ms)",
+      "WASI self (ms)",
+      "AOT RSS (MiB)",
+  ]
+  aligns = [":---", "---:", "---:", "---:", "---:", "---:"]
+
+  if show_jit:
+    headers.extend(["JIT CLI (ms)", "JIT self (ms)"])
+    aligns.extend(["---:", "---:"])
+
+  headers.extend([
+      "nanoda 1t (ms)",
+      "nanoda RSS (MiB)",
+      f"nl {nano_threads}t (ms)",
+      "nl RSS (MiB)",
+  ])
+  aligns.extend(["---:", "---:", "---:", "---:"])
+
+  if nano_mt_threads is not None:
+    headers.append(f"nl {nano_mt_threads}t (ms)")
+    aligns.append("---:")
+
+  headers.extend(["nan/AOT", "nl/AOT", "Verdict"])
+  aligns.extend(["---:", "---:", ":---"])
+
+  print("| " + " | ".join(headers) + " |")
+  print("| " + " | ".join(aligns) + " |")
+
+  divergences: List[str] = []
+  for e in entries:
+    if e.lean_asm_aot.available:
+      base_verdict = e.lean_asm_aot.verdict
+    elif e.lean_asm_jit.available:
+      base_verdict = e.lean_asm_jit.verdict
+    elif e.nanoda.available:
+      base_verdict = e.nanoda.verdict
+    elif e.nano_lean.available:
+      base_verdict = e.nano_lean.verdict
+    else:
+      base_verdict = "N/A"
+    verdict_str = f"{base_verdict}/{e.diff}" if e.diff != "N/A" else base_verdict
+
+    row = [
+        f"`{e.name}`",
+        _fmt_size_bytes(e.input_bytes),
+        _fmt_decls(e),
+        _fmt_ms(e.lean_asm_aot.median_ms),
+        _fmt_ms(e.lean_asm_aot.self_median_ms),
+        _fmt_rss(e.lean_asm_aot.peak_rss_mib),
+    ]
+    if show_jit:
+      row.extend([
+          _fmt_ms(e.lean_asm_jit.median_ms),
+          _fmt_ms(e.lean_asm_jit.self_median_ms),
+      ])
+    row.extend([
+        _fmt_ms(e.nanoda.median_ms),
+        _fmt_rss(e.nanoda.peak_rss_mib),
+        _fmt_ms(e.nano_lean.median_ms),
+        _fmt_rss(e.nano_lean.peak_rss_mib),
+    ])
+    if nano_mt_threads is not None:
+      mt_ms = e.nano_lean_mt.median_ms if e.nano_lean_mt is not None else None
+      row.append(_fmt_ms(mt_ms))
+    row.extend([
+        _fmt_ratio(e.speed_ratio_aot),
+        _fmt_ratio(e.speed_ratio_nano_lean_aot),
+        verdict_str,
+    ])
+    print("| " + " | ".join(row) + " |")
+
+    if e.diff == "DIVERGE":
+      div_parts = [
+          f"AOT={e.lean_asm_aot.verdict}(rc={e.lean_asm_aot.returncode})",
+          f"nanoda={e.nanoda.verdict}(rc={e.nanoda.returncode})",
+          f"nl-{nano_threads}t={e.nano_lean.verdict}(rc={e.nano_lean.returncode})",
+      ]
+      if e.nano_lean_mt is not None and nano_mt_threads is not None:
+        div_parts.append(
+            f"nl-{nano_mt_threads}t={e.nano_lean_mt.verdict}(rc={e.nano_lean_mt.returncode})"
+        )
+      divergences.append(f"- **`{e.name}` DIVERGE:** " + ", ".join(div_parts))
+
+  print()
+  matched = sum(1 for e in entries if e.diff == "MATCH")
+  diverged = sum(1 for e in entries if e.diff == "DIVERGE")
+  compared = matched + diverged
+  if compared > 0:
+    print(f"**3-way differential:** `{matched}/{compared} MATCH, {diverged} DIVERGE`")
+  print(
+      f"_Notes: `AOT CLI` = total `wasmtime` CLI wall-clock ms; `WASI self` = in-guest `clock_time_get` ms; "
+      f"`nan/AOT` = `nanoda_1t / AOT_CLI`; `nl/AOT` = `nl_{nano_threads}t / AOT_CLI` "
+      f"(>1.00x means `lean-asm` AOT is faster)._"
+  )
+  if divergences:
+    print()
+    for line in divergences:
+      print(line)
+
+
 def _ratio(num: Optional[float], den: Optional[float]) -> Optional[float]:
   if num is not None and den is not None and den > 0:
     return num / den
@@ -812,7 +984,10 @@ def main(argv: Optional[List[str]] = None) -> int:
   parser.add_argument(
       "--full",
       action="store_true",
-      help="Run the full benchmark ladder: default corpora + Init.ndjson + any Std*.ndjson / Mathlib*.ndjson in corpora/.",
+      help=(
+          "Run the full benchmark ladder in order: Empty, ProjFromProp, Init.Prelude, Init.Core, "
+          "Std*.ndjson, Init.ndjson, Mathlib*.ndjson."
+      ),
   )
   parser.add_argument(
       "--wasm",
@@ -883,6 +1058,11 @@ def main(argv: Optional[List[str]] = None) -> int:
       "--json",
       action="store_true",
       help="Emit machine-readable JSON report to stdout.",
+  )
+  parser.add_argument(
+      "--summary-md",
+      action="store_true",
+      help="Emit a clean GitHub-flavored Markdown summary table (Wave Scorecard format) to stdout.",
   )
   args = parser.parse_args(argv)
 
@@ -1110,6 +1290,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         "benchmarks": [asdict(e) for e in entries],
     }
     print(json.dumps(payload, indent=2))
+  elif args.summary_md:
+    _print_markdown_summary(
+        entries,
+        wasm_bytes=wasm_bytes,
+        cwasm_bytes=cwasm_bytes,
+        nanoda_bytes=nanoda_bytes,
+        nano_lean_bytes=nano_lean_bytes,
+        wasmtime_version=wasmtime_version,
+        iters=args.iters,
+        nano_threads=nano_threads,
+        nano_mt_threads=nano_mt_threads,
+        show_jit=not args.skip_jit,
+        status_msg=status_msg,
+    )
   else:
     _print_table(
         entries,
