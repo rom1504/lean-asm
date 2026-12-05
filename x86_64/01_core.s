@@ -2070,11 +2070,13 @@ expr_inst_rev_rec:
     mov     r13d, edx                   # n
     mov     r14d, ecx                   # offset
 
-    # Subst cache lookup when n == 1 && offset == 0
+    # Subst cache lookup:
+    #   - when n == 1 && offset == 0: persistent tag 1 keyed by (1, e, arg0)
+    #   - otherwise: per-call epoch keyed by (g_sl_epoch, e, offset)
     cmp     r13d, 1
-    jne     .Leir_dispatch
+    jne     .Leir_chk_ep
     test    r14d, r14d
-    jnz     .Leir_dispatch
+    jnz     .Leir_chk_ep
     mov     r9d, [r12]                  # arg0
     imul    eax, ebx, 0x85EBCA6B
     imul    ecx, r9d, 0xC2B2AE35
@@ -2086,6 +2088,22 @@ expr_inst_rev_rec:
     cmp     [r15 + rax + SUBST_CACHE + 4], ebx
     jne     .Leir_dispatch
     cmp     [r15 + rax + SUBST_CACHE + 8], r9d
+    jne     .Leir_dispatch
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    jmp     .Leir_done
+.Leir_chk_ep:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    eax, ebx, 0x85EBCA6B
+    imul    ecx, r14d, 0xC2B2AE35
+    xor     eax, ecx
+    xor     eax, r9d
+    and     eax, 0xFFF                  # 4096-entry L1/L2-hot DAG memo slice
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r9d
+    jne     .Leir_dispatch
+    cmp     [r15 + rax + SUBST_CACHE + 4], ebx
+    jne     .Leir_dispatch
+    cmp     [r15 + rax + SUBST_CACHE + 8], r14d
     jne     .Leir_dispatch
     mov     eax, [r15 + rax + SUBST_CACHE + 12]
     jmp     .Leir_done
@@ -2231,10 +2249,12 @@ expr_inst_rev_rec:
     call    expr_mk_mdata
 
 .Leir_cache_store:
+    test    eax, eax
+    jz      .Leir_done
     cmp     r13d, 1
-    jne     .Leir_done
+    jne     .Leir_store_ep
     test    r14d, r14d
-    jnz     .Leir_done
+    jnz     .Leir_store_ep
     mov     r9d, [r12]
     imul    ecx, ebx, 0x85EBCA6B
     imul    edx, r9d, 0xC2B2AE35
@@ -2244,6 +2264,19 @@ expr_inst_rev_rec:
     mov     dword ptr [r15 + rcx + SUBST_CACHE],      1
     mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
     mov     [r15 + rcx + SUBST_CACHE + 8],  r9d
+    mov     [r15 + rcx + SUBST_CACHE + 12], eax
+    jmp     .Leir_done
+.Leir_store_ep:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    ecx, ebx, 0x85EBCA6B
+    imul    edx, r14d, 0xC2B2AE35
+    xor     ecx, edx
+    xor     ecx, r9d
+    and     ecx, 0xFFF
+    shl     ecx, 4
+    mov     [r15 + rcx + SUBST_CACHE],      r9d
+    mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
+    mov     [r15 + rcx + SUBST_CACHE + 8],  r14d
     mov     [r15 + rcx + SUBST_CACHE + 12], eax
     jmp     .Leir_done
 
@@ -2264,6 +2297,13 @@ expr_inst_rev_rec:
 expr_instantiate_rev:
     test    edx, edx
     jz      .Leirv_self
+    mov     eax, [rip + g_sl_epoch]
+    inc     eax
+    cmp     eax, 2
+    jae     .Leirv_ep_ok
+    mov     eax, 2
+.Leirv_ep_ok:
+    mov     [rip + g_sl_epoch], eax
     xor     ecx, ecx
     jmp     expr_inst_rev_rec
 .Leirv_self:
@@ -2273,6 +2313,13 @@ expr_instantiate_rev:
 # expr_instantiate1(edi=e, esi=subst) -> eax
 .globl expr_instantiate1
 expr_instantiate1:
+    mov     eax, [rip + g_sl_epoch]
+    inc     eax
+    cmp     eax, 2
+    jae     .Lei1_ep_ok
+    mov     eax, 2
+.Lei1_ep_ok:
+    mov     [rip + g_sl_epoch], eax
     sub     rsp, 16
     mov     [rsp], esi
     mov     rsi, rsp
@@ -2438,6 +2485,11 @@ expr_abstract1:
     xor     edx, edx
     jmp     expr_abs1_rec
 
+.section .bss
+.align 4
+g_sl_epoch: .long 0
+.section .text
+
 # expr_subst_levels(edi=e, esi=params_off, edx=args_off, ecx=len) -> eax
 .globl expr_subst_levels
 expr_subst_levels:
@@ -2447,7 +2499,37 @@ expr_subst_levels:
     shl     r8, 5
     test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
     jz      .Lesl_self
+    # Bump g_sl_epoch (always >= 2 so it never collides with expr_instantiate tag 1)
+    mov     eax, [rip + g_sl_epoch]
+    inc     eax
+    cmp     eax, 2
+    jae     .Lesl_ep_ok
+    mov     eax, 2
+.Lesl_ep_ok:
+    mov     [rip + g_sl_epoch], eax
+    jmp     expr_subst_levels_rec
 
+expr_subst_levels_rec:
+    mov     r8d, edi
+    shl     r8, 5
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
+    jz      .Lesl_self
+
+    # Lookup SUBST_CACHE keyed by (g_sl_epoch, e) in L1/L2-hot 4096-entry slice
+    mov     r9d, [rip + g_sl_epoch]
+    mov     eax, edi
+    imul    eax, eax, 0x9E3779B9
+    xor     eax, r9d
+    and     eax, 0xFFF
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r9d
+    jne     .Lesl_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], edi
+    jne     .Lesl_miss
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    ret
+
+.Lesl_miss:
     push    rbx
     push    r12
     push    r13
@@ -2491,6 +2573,7 @@ expr_subst_levels:
     mov     ecx, [r15 + r8 + EXPR_ARENA + 12]   # lvls_len
     test    ecx, ecx
     jz      .Lesl_ret_self
+    push    rbx                                     # save orig expr e
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 8]   # old_lvls_off
     push    rcx                                     # lvls_len
@@ -2516,16 +2599,34 @@ expr_subst_levels:
     inc     ebx
     jmp     .Lesl_cloop
 .Lesl_cdone:
-    pop     rsi                                     # new_lvls_off
-    pop     rdx                                     # lvls_len
-    add     rsp, 8                                  # pop old_lvls_off
-    pop     rdi                                     # name
+    mov     rsi, [rsp]                              # new_lvls_off (keep on stack)
+    mov     rdx, [rsp + 8]                          # lvls_len
+    mov     rdi, [rsp + 24]                         # name
+    mov     edi, edi
+    mov     esi, esi
+    mov     edx, edx
     call    expr_mk_const
+    # Reclaim aux_alloc if expr_mk_const hit an existing Const node!
+    pop     rcx                                     # new_lvls_off
+    pop     rdx                                     # lvls_len
+    add     rsp, 16                                 # pop old_lvls_off & name
+    pop     rbx                                     # restore orig expr e
+    test    eax, eax
+    jz      .Lesl_done
+    mov     r8d, eax
+    shl     r8, 5
+    cmp     [r15 + r8 + EXPR_ARENA + 8], ecx
+    je      .Lesl_done
+    lea     edx, [ecx + edx * 4]
+    cmp     [rip + g_aux_ptr], edx
+    jne     .Lesl_done
+    mov     [rip + g_aux_ptr], ecx
     jmp     .Lesl_done
 .Lesl_const_oom:
     add     rsp, 24
+    pop     rbx
     xor     eax, eax
-    jmp     .Lesl_done
+    jmp     .Lesl_done_nocache
 
 .Lesl_app:
     push    qword ptr [r15 + r8 + EXPR_ARENA + 8]
@@ -2533,14 +2634,14 @@ expr_subst_levels:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     pop     rdi
     push    rax
     mov     edi, edi
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     pop     rdi
     mov     esi, eax
     call    expr_mk_app
@@ -2555,13 +2656,13 @@ expr_subst_levels:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     push    rax
     mov     edi, [rsp + 16]
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     pop     rsi
     pop     rcx
     add     rsp, 8
@@ -2579,19 +2680,19 @@ expr_subst_levels:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     push    rax
     mov     edi, [rsp + 16]
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     push    rax
     mov     edi, [rsp + 16]
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     pop     rdx
     pop     rsi
     add     rsp, 16
@@ -2607,7 +2708,7 @@ expr_subst_levels:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     pop     rsi
     pop     rdi
     mov     edx, eax
@@ -2619,7 +2720,7 @@ expr_subst_levels:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
-    call    expr_subst_levels
+    call    expr_subst_levels_rec
     mov     edi, eax
     call    expr_mk_mdata
     jmp     .Lesl_done
@@ -2627,6 +2728,19 @@ expr_subst_levels:
 .Lesl_ret_self:
     mov     eax, ebx
 .Lesl_done:
+    test    eax, eax
+    jz      .Lesl_done_nocache
+    mov     r9d, [rip + g_sl_epoch]
+    mov     ecx, ebx
+    imul    ecx, ecx, 0x9E3779B9
+    xor     ecx, r9d
+    and     ecx, 0xFFF
+    shl     ecx, 4
+    mov     [r15 + rcx + SUBST_CACHE],      r9d
+    mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
+    mov     dword ptr [r15 + rcx + SUBST_CACHE + 8], 0
+    mov     [r15 + rcx + SUBST_CACHE + 12], eax
+.Lesl_done_nocache:
     pop     r14
     pop     r13
     pop     r12
@@ -2737,25 +2851,30 @@ nat_is_zero:
 
 .globl nat_succ
 nat_succ:
-    call    lit_nat_u64
-    test    edx, edx
+    call    lit_nat_u128
+    test    ecx, ecx
     jz      .Lnat_fail
     add     rax, 1
+    adc     rdx, 0
     jc      .Lnat_fail
     mov     rdi, rax
-    jmp     u64_to_lit_nat
+    mov     rsi, rdx
+    jmp     u128_to_lit_nat
 
 .globl nat_pred
 nat_pred:
-    call    lit_nat_u64
-    test    edx, edx
+    call    lit_nat_u128
+    test    ecx, ecx
     jz      .Lnat_fail
-    test    rax, rax
+    mov     rcx, rax
+    or      rcx, rdx
     jz      .Lnp_z
-    dec     rax
+    sub     rax, 1
+    sbb     rdx, 0
 .Lnp_z:
     mov     rdi, rax
-    jmp     u64_to_lit_nat
+    mov     rsi, rdx
+    jmp     u128_to_lit_nat
 
 .globl nat_add
 nat_add:
@@ -2808,78 +2927,179 @@ nat_sub:
     pop     rbx
     ret
 
+# Helper: u128_divmod(rdi=n_lo, rsi=n_hi, rdx=d_lo, rcx=d_hi)
+#   Assumes d != 0. Returns rax=q_lo, rdx=q_hi, r8=r_lo, r9=r_hi.
+u128_divmod:
+    test    rsi, rsi
+    jnz     .Lud_slow
+    test    rcx, rcx
+    jnz     .Lud_slow
+    # Fast path: 64-bit / 64-bit
+    mov     r10, rdx
+    mov     rax, rdi
+    xor     edx, edx
+    div     r10
+    mov     r8, rdx                     # r_lo
+    xor     r9d, r9d                    # r_hi
+    xor     edx, edx                    # q_hi
+    ret
+.Lud_slow:
+    # Binary long division: q = r11:r10, r = r9:r8, n = rsi:rdi, d = rcx:rdx
+    xor     r8d, r8d                    # r_lo
+    xor     r9d, r9d                    # r_hi
+    xor     r10d, r10d                  # q_lo
+    xor     r11d, r11d                  # q_hi
+    mov     eax, 128
+.Lud_loop:
+    # Shift n left by 1, carry into r
+    shl     rdi, 1
+    rcl     rsi, 1
+    rcl     r8, 1
+    rcl     r9, 1
+    # Shift q left by 1
+    shl     r10, 1
+    rcl     r11, 1
+    # If r >= d: r -= d, q_lo |= 1
+    cmp     r9, rcx
+    jb      .Lud_next
+    ja      .Lud_sub
+    cmp     r8, rdx
+    jb      .Lud_next
+.Lud_sub:
+    sub     r8, rdx
+    sbb     r9, rcx
+    or      r10, 1
+.Lud_next:
+    dec     eax
+    jnz     .Lud_loop
+    mov     rax, r10
+    mov     rdx, r11
+    ret
+
 .globl nat_mul
 nat_mul:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mul     rbx
-    jc      .Lnat_fail_p
-    mov     rdi, rax
-    call    u64_to_lit_nat
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    mov     rbx, rax                    # a_lo
+    mov     r12, rdx                    # a_hi
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    # a = r12:rbx, b = rdx:rax
+    mov     r8, rax                     # b_lo
+    mov     r9, rdx                     # b_hi
+    # If both a_hi != 0 and b_hi != 0 -> overflow
+    test    r12, r12
+    jz      .Lnmul_chk2
+    test    r9, r9
+    jnz     .Lnat_fail_p2
+.Lnmul_chk2:
+    # lo:hi = a_lo * b_lo
+    mov     rax, rbx
+    mul     r8                          # rdx:rax = a_lo * b_lo
+    mov     r10, rax                    # res_lo
+    mov     r11, rdx                    # res_hi
+    # += a_hi * b_lo << 64
+    test    r12, r12
+    jz      .Lnmul_c2
+    mov     rax, r12
+    mul     r8
+    test    rdx, rdx
+    jnz     .Lnat_fail_p2
+    add     r11, rax
+    jc      .Lnat_fail_p2
+.Lnmul_c2:
+    # += a_lo * b_hi << 64
+    test    r9, r9
+    jz      .Lnmul_done
+    mov     rax, rbx
+    mul     r9
+    test    rdx, rdx
+    jnz     .Lnat_fail_p2
+    add     r11, rax
+    jc      .Lnat_fail_p2
+.Lnmul_done:
+    mov     rdi, r10
+    mov     rsi, r11
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_div
 nat_div:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
-    test    rax, rax
-    jz      .Lnd_zero
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    mov     rbx, rax                    # n_lo
+    mov     r12, rdx                    # n_hi
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     mov     rcx, rax
-    mov     rax, rbx
-    xor     edx, edx
-    div     rcx
+    or      rcx, rdx
+    jz      .Lnd_zero
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rcx, rdx
+    mov     rdx, rax
+    call    u128_divmod
     mov     rdi, rax
-    call    u64_to_lit_nat
+    mov     rsi, rdx
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 .Lnd_zero:
     xor     edi, edi
-    call    u64_to_lit_nat
+    xor     esi, esi
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_mod
 nat_mod:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
-    test    rax, rax
-    jz      .Lnm_z
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    mov     rbx, rax                    # n_lo
+    mov     r12, rdx                    # n_hi
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     mov     rcx, rax
-    mov     rax, rbx
-    xor     edx, edx
-    div     rcx
-    mov     rdi, rdx
-    call    u64_to_lit_nat
+    or      rcx, rdx
+    jz      .Lnm_z
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rcx, rdx
+    mov     rdx, rax
+    call    u128_divmod
+    mov     rdi, r8
+    mov     rsi, r9
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 .Lnm_z:
     mov     rdi, rbx
-    call    u64_to_lit_nat
+    mov     rsi, r12
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
@@ -2927,108 +3147,175 @@ nat_ble:
 .globl nat_land
 nat_land:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
+    mov     r12, rdx
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     and     rax, rbx
+    and     rdx, r12
     mov     rdi, rax
-    call    u64_to_lit_nat
+    mov     rsi, rdx
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_lor
 nat_lor:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
+    mov     r12, rdx
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     or      rax, rbx
+    or      rdx, r12
     mov     rdi, rax
-    call    u64_to_lit_nat
+    mov     rsi, rdx
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_xor
 nat_xor:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     mov     rbx, rax
-    call    lit_nat_u64
-    test    edx, edx
-    jz      .Lnat_fail_p
+    mov     r12, rdx
+    call    lit_nat_u128
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
     xor     rax, rbx
+    xor     rdx, r12
     mov     rdi, rax
-    call    u64_to_lit_nat
+    mov     rsi, rdx
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_shift_left
 nat_shift_left:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mov     rbx, rax
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    mov     rbx, rax                    # a_lo
+    mov     r12, rdx                    # a_hi
     call    lit_nat_u64
     test    edx, edx
-    jz      .Lnat_fail_p
-    cmp     rax, 63
-    ja      .Lnat_fail_p
+    jz      .Lnat_fail_p2
+    test    rax, rax
+    jz      .Lnsl_done
+    cmp     rax, 128
+    jae     .Lnsl_chk_zero
+    cmp     rax, 64
+    jae     .Lnsl_ge64
+    # 1..63
     mov     cl, al
+    mov     r8, r12
+    mov     r9, rbx
+    shld    r12, rbx, cl
+    shl     rbx, cl
+    # Check overflow: shift right back must equal original
     mov     rax, rbx
-    shl     rax, cl
-    # Check overflow: shr back must equal rbx
-    mov     rdx, rax
+    mov     rdx, r12
+    shrd    rax, rdx, cl
+    shr     rdx, cl
+    cmp     rax, r9
+    jne     .Lnat_fail_p2
+    cmp     rdx, r8
+    jne     .Lnat_fail_p2
+    jmp     .Lnsl_done
+.Lnsl_ge64:
+    test    r12, r12
+    jnz     .Lnat_fail_p2
+    sub     eax, 64
+    mov     cl, al
+    mov     r12, rbx
+    shl     r12, cl
+    mov     rdx, r12
     shr     rdx, cl
     cmp     rdx, rbx
-    jne     .Lnat_fail_p
-    mov     rdi, rax
-    call    u64_to_lit_nat
+    jne     .Lnat_fail_p2
+    xor     ebx, ebx
+    jmp     .Lnsl_done
+.Lnsl_chk_zero:
+    mov     rcx, rbx
+    or      rcx, r12
+    jnz     .Lnat_fail_p2
+.Lnsl_done:
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 
 .globl nat_shift_right
 nat_shift_right:
     push    rbx
+    push    r12
     push    rsi
-    call    lit_nat_u64
+    call    lit_nat_u128
     pop     rdi
-    test    edx, edx
-    jz      .Lnat_fail_p
-    mov     rbx, rax
+    test    ecx, ecx
+    jz      .Lnat_fail_p2
+    mov     rbx, rax                    # a_lo
+    mov     r12, rdx                    # a_hi
     call    lit_nat_u64
     test    edx, edx
-    jz      .Lnat_fail_p
-    cmp     rax, 64
+    jz      .Lnat_fail_p2
+    cmp     rax, 128
     jae     .Lnsr_z
+    cmp     rax, 64
+    jae     .Lnsr_ge64
     mov     cl, al
-    mov     rax, rbx
-    shr     rax, cl
-    mov     rdi, rax
-    call    u64_to_lit_nat
+    shrd    rbx, r12, cl
+    shr     r12, cl
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    u128_to_lit_nat
+    pop     r12
+    pop     rbx
+    ret
+.Lnsr_ge64:
+    sub     eax, 64
+    mov     cl, al
+    mov     rdi, r12
+    shr     rdi, cl
+    xor     esi, esi
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 .Lnsr_z:
     xor     edi, edi
-    call    u64_to_lit_nat
+    xor     esi, esi
+    call    u128_to_lit_nat
+    pop     r12
     pop     rbx
     ret
 

@@ -61,7 +61,7 @@ g_decl_checked:     .long 0
 .globl g_name_Nat_land, g_name_Nat_lor, g_name_Nat_xor
 .globl g_name_Nat_shiftLeft, g_name_Nat_shiftRight
 .globl g_name_Bool, g_name_Bool_true, g_name_Bool_false
-.globl g_name_String, g_name_String_ofList
+.globl g_name_String, g_name_String_ofList, g_name_String_mk, g_aux_lvl0
 .globl g_name_Char, g_name_Char_ofNat
 .globl g_name_List, g_name_List_nil, g_name_List_cons
 .globl g_name_Quot, g_name_Quot_mk, g_name_Quot_lift, g_name_Quot_ind
@@ -89,6 +89,8 @@ g_name_Bool_true:       .long 0
 g_name_Bool_false:      .long 0
 g_name_String:          .long 0
 g_name_String_ofList:   .long 0
+g_name_String_mk:       .long 0
+g_aux_lvl0:             .long 0
 g_name_Char:            .long 0
 g_name_Char_ofNat:      .long 0
 g_name_List:            .long 0
@@ -559,7 +561,7 @@ kernel_init:
     call    intern_name_lit
     mov     [rip + g_name_Bool_false], eax
 
-    # String, String.ofList
+    # String, String.ofList, String.mk
     xor     edi, edi
     lea     rsi, [rip + s_String]
     mov     edx, 6
@@ -572,6 +574,14 @@ kernel_init:
     mov     edx, 6
     call    intern_name_lit
     mov     [rip + g_name_String_ofList], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_mk]
+    mov     edx, 2
+    call    intern_name_lit
+    mov     [rip + g_name_String_mk], eax
+
+    mov     dword ptr [rip + g_aux_lvl0], 0
 
     # Char, Char.ofNat
     xor     edi, edi
@@ -742,6 +752,35 @@ rt_fail:
 # -----------------------------------------------------------------------------
 .globl _start
 _start:
+    # Parse optional CLI flags (--no-jit, --jit-stats) before aligning rsp
+    mov     rcx, [rsp]                  # argc
+    lea     rsi, [rsp + 16]             # &argv[1]
+    dec     rcx
+.Lcli_loop:
+    cmp     rcx, 0
+    jle     .Lcli_done
+    mov     rax, [rsi]                  # argv[i]
+    test    rax, rax
+    jz      .Lcli_next
+    # Check "--no-jit" ('-' '-' 'n' 'o' = 0x6F6E2D2D, '-' 'j' 'i' 't' = 0x74696A2D)
+    cmp     dword ptr [rax], 0x6F6E2D2D
+    jne     .Lcli_chk_stats
+    cmp     dword ptr [rax + 4], 0x74696A2D
+    jne     .Lcli_chk_stats
+    mov     dword ptr [rip + g_jit_disabled], 1
+    jmp     .Lcli_next
+.Lcli_chk_stats:
+    # Check "--jit-stats" ('-' '-' 'j' 'i' = 0x696A2D2D, 't' '-' 's' 't' = 0x74732D74)
+    cmp     dword ptr [rax], 0x696A2D2D
+    jne     .Lcli_next
+    cmp     dword ptr [rax + 4], 0x74732D74
+    jne     .Lcli_next
+    mov     dword ptr [rip + g_jit_stats], 1
+.Lcli_next:
+    add     rsi, 8
+    dec     rcx
+    jmp     .Lcli_loop
+.Lcli_done:
     and     rsp, -16                    # Ensure 16-byte stack alignment
 
     # 1. Record start timestamp
@@ -904,6 +943,35 @@ _start:
     mov     edi, 1                      # stdout
     call    sys_write_all
 
+    # If --jit-stats was passed, print "JIT hits=<N> bytes=<B>\n" to stderr (fd=2)
+    cmp     dword ptr [rip + g_jit_stats], 0
+    je      .Lexit_ok
+    lea     rbx, [rip + g_fmt_buf]
+    mov     dword ptr [rbx],     0x2054494A     # "JIT "
+    mov     dword ptr [rbx + 4], 0x73746968     # "hits"
+    mov     byte ptr  [rbx + 8], '='
+    add     rbx, 9
+    mov     edi, [rip + g_jit_hits]
+    mov     rsi, rbx
+    call    fmt_u64
+    add     rbx, rax
+    mov     dword ptr [rbx],     0x74796220     # " byt"
+    mov     word ptr  [rbx + 4], 0x7365         # "es"
+    mov     byte ptr  [rbx + 6], '='
+    add     rbx, 7
+    mov     edi, [rip + g_jit_bytes]
+    mov     rsi, rbx
+    call    fmt_u64
+    add     rbx, rax
+    mov     byte ptr [rbx], 10
+    inc     rbx
+    lea     rsi, [rip + g_fmt_buf]
+    mov     rdx, rbx
+    sub     rdx, rsi
+    mov     edi, 2                      # stderr
+    call    sys_write_all
+
+.Lexit_ok:
     mov     eax, SYS_EXIT_GROUP
     xor     edi, edi
     syscall

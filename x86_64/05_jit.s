@@ -52,6 +52,7 @@
 .section .bss
 .align 8
 .globl g_jit_buf, g_jit_ptr, g_jit_end
+.globl g_jit_disabled, g_jit_stats, g_jit_hits, g_jit_bytes
 g_jit_buf:          .quad 0
 g_jit_ptr:          .quad 0
 g_jit_end:          .quad 0
@@ -61,6 +62,10 @@ g_jit_err:          .long 0
 g_jit_ret_u128:     .long 0
 g_jit_env_len:      .long 0
 g_jit_next_slot:    .long 0             # next stack slot offset from rbp (starts at 40)
+g_jit_disabled:     .long 0
+g_jit_stats:        .long 0
+g_jit_hits:         .long 0
+g_jit_bytes:        .long 0
 g_name_Nat_rec:     .long 0
 g_name_Nat_pred:    .long 0
 g_name_Bool_rec:    .long 0
@@ -192,6 +197,11 @@ jit_emit_mov_rax_reg:
     mov     edx, 0xE8
     jmp     jit_emit24
 
+# jit_emit_ovf_check(): emits `adc r11d, 0` (41 83 D3 00) — 1-cycle branchless overflow latch
+jit_emit_ovf_check:
+    mov     edi, 0x00D38341
+    jmp     jit_emit32
+
 # jit_emit_add_rax_reg(edi = reg_id: 0=rbx, 1=r12, 2=r13, 3=r14)
 jit_emit_add_rax_reg:
     cmp     edi, 0
@@ -204,25 +214,29 @@ jit_emit_add_rax_reg:
     mov     edi, 0x4C
     mov     esi, 0x01
     mov     edx, 0xF0
-    jmp     jit_emit24
+    call    jit_emit24
+    jmp     jit_emit_ovf_check
 .Larr_rbx:
     # add rax, rbx (48 01 D8)
     mov     edi, 0x48
     mov     esi, 0x01
     mov     edx, 0xD8
-    jmp     jit_emit24
+    call    jit_emit24
+    jmp     jit_emit_ovf_check
 .Larr_r12:
     # add rax, r12 (4C 01 E0)
     mov     edi, 0x4C
     mov     esi, 0x01
     mov     edx, 0xE0
-    jmp     jit_emit24
+    call    jit_emit24
+    jmp     jit_emit_ovf_check
 .Larr_r13:
     # add rax, r13 (4C 01 E8)
     mov     edi, 0x4C
     mov     esi, 0x01
     mov     edx, 0xE8
-    jmp     jit_emit24
+    call    jit_emit24
+    jmp     jit_emit_ovf_check
 
 # Helper: check if expr (edi) is directly in a callee-saved register
 # (BVar -> ENV_REG, or Proj(0/1, BVar -> ENV_PAIR_REG)).
@@ -315,13 +329,15 @@ jit_emit_add_rax_imm32:
     mov     edx, 0xC0
     call    jit_emit24
     pop     rdi
-    jmp     jit_emit8
+    call    jit_emit8
+    jmp     jit_emit_ovf_check
 .Lari_32:
     push    rdi
     mov     edi, 0x0548
     call    jit_emit16
     pop     rdi
-    jmp     jit_emit32
+    call    jit_emit32
+    jmp     jit_emit_ovf_check
 
 # =============================================================================
 # COMPILE-TIME ENVIRONMENT HELPERS
@@ -800,11 +816,9 @@ jit_compile_expr:
     jne     .Ljce_fail
     mov     edi, [rbp - 272]
     call    jit_compile_expr
-    # inc rax (48 FF C0)
-    mov     edi, 0x48
-    mov     esi, 0xFF
-    mov     edx, 0xC0
-    call    jit_emit24
+    # add rax, 1 (48 83 C0 01) + adc r11d, 0
+    mov     edi, 1
+    call    jit_emit_add_rax_imm32
     jmp     .Ljce_done
 
     # --- Nat.pred (1 arg) ---
@@ -878,11 +892,12 @@ jit_compile_expr:
     call    jit_compile_expr
     mov     edi, 0x59                   # pop rcx
     call    jit_emit8
-    # add rax, rcx (48 01 C8)
+    # add rax, rcx (48 01 C8) + adc r11d, 0
     mov     edi, 0x48
     mov     esi, 0x01
     mov     edx, 0xC8
     call    jit_emit24
+    call    jit_emit_ovf_check
     jmp     .Ljce_done
 
     # --- Nat.sub (2 args, saturating) ---
@@ -930,13 +945,14 @@ jit_compile_expr:
     mov     [rbp - 280], edx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
-    # imul rax, rax, imm32 (48 69 C0 <imm32>)
+    # imul rax, rax, imm32 (48 69 C0 <imm32>) + adc r11d, 0
     mov     edi, 0x48
     mov     esi, 0x69
     mov     edx, 0xC0
     call    jit_emit24
     mov     edi, [rbp - 280]
     call    jit_emit32
+    call    jit_emit_ovf_check
     jmp     .Ljce_done
 .Ljce_mul_gen:
     mov     edi, [rbp - 272]
@@ -947,9 +963,12 @@ jit_compile_expr:
     call    jit_compile_expr
     mov     edi, 0x59                   # pop rcx
     call    jit_emit8
-    # imul rax, rcx (48 0F AF C1)
-    mov     edi, 0xC1AF0F48
-    call    jit_emit32
+    # mul rcx (48 F7 E1) + adc r11d, 0 (unsigned 64-bit overflow -> CF=1!)
+    mov     edi, 0x48
+    mov     esi, 0xF7
+    mov     edx, 0xE1
+    call    jit_emit24
+    call    jit_emit_ovf_check
     jmp     .Ljce_done
 
     # --- Nat.div (2 args, div-by-0 -> 0) ---
@@ -1402,9 +1421,10 @@ jit_compile_natrec_scalar:
     mov     esi, 0x89
     mov     edx, 0xE8
     call    jit_emit24
-    # imul r14, rcx (4C 0F AF F1)
+    # imul r14, rcx (4C 0F AF F1) + adc r11d, 0
     mov     edi, 0xF1AF0F4C
     call    jit_emit32
+    call    jit_emit_ovf_check
     # mul rcx (48 F7 E1) -> rdx:rax = acc_lo * factor
     mov     edi, 0x48
     mov     esi, 0xF7
@@ -1415,11 +1435,12 @@ jit_compile_natrec_scalar:
     mov     esi, 0x89
     mov     edx, 0xC5
     call    jit_emit24
-    # add r14, rdx (49 01 D6)
+    # add r14, rdx (49 01 D6) + adc r11d, 0
     mov     edi, 0x49
     mov     esi, 0x01
     mov     edx, 0xD6
     call    jit_emit24
+    call    jit_emit_ovf_check
     # inc rbx (48 FF C3)
     mov     edi, 0x48
     mov     esi, 0xFF
@@ -1720,6 +1741,11 @@ jit_compile:
     call    jit_emit24
     mov     edi, 256
     call    jit_emit32
+    # xor r11d, r11d (45 31 DB) — clear branchless overflow latch
+    mov     edi, 0x45
+    mov     esi, 0x31
+    mov     edx, 0xDB
+    call    jit_emit24
 
     # Compile root expression
     mov     edi, ebx
@@ -1805,7 +1831,9 @@ jit_compile_and_run:
     jz      .Ljcar_fail
 
     mov     rbx, rax
-    call    rbx                         # native execution! returns u128 in rdx:rax
+    call    rbx                         # native execution! returns u128 in rdx:rax, r11d=ovf
+    test    r11d, r11d
+    jnz     .Ljcar_fail                 # overflow detected -> safe fallback to $whnf!
     mov     r12, rax                    # lo64
     mov     r13, rdx                    # hi64
 
@@ -1839,6 +1867,367 @@ jit_compile_and_run:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+# =============================================================================
+# LIVE KERNEL WHNF JIT HOOKS (100% SOUND, ZERO-LIBC, SAFE FALLBACK TO $whnf)
+# =============================================================================
+
+# Helper: jit_check_nat_lit_range(edi=e, esi=min_n) -> eax (1 if closed u64 LitNat in [min_n, 10M], else 0)
+jit_check_nat_lit_range:
+    mov     r8d, edi
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_LIT_NAT_J
+    jne     .Ljcnr_no
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 12], 0     # inline u64?
+    jne     .Ljcnr_no
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 8], 0      # hi32 == 0?
+    jne     .Ljcnr_no
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 4]              # lo32
+    cmp     eax, esi
+    jb      .Ljcnr_no
+    cmp     eax, 10000000
+    ja      .Ljcnr_no
+    mov     eax, 1
+    ret
+.Ljcnr_no:
+    xor     eax, eax
+    ret
+
+# Helper: jit_is_closed(edi=e) -> eax (1 if loose_bvar_range==0 and has_fvar==0)
+jit_is_closed:
+    mov     r8d, edi
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 24], 0
+    jne     .Ljic_no
+    test    dword ptr [r15 + r8 + EXPR_ARENA_J + 28], 1
+    jnz     .Ljic_no
+    mov     eax, 1
+    ret
+.Ljic_no:
+    xor     eax, eax
+    ret
+
+# Helper: jit_run_live(edi=expr_id) -> eax (LitNat ExprId or 0)
+# Recycles 4 MiB JIT buffer if low on headroom, runs jit_compile_and_run, updates stats.
+jit_run_live:
+    push    rbx
+    mov     ebx, edi
+    mov     rax, [rip + g_jit_buf]
+    test    rax, rax
+    jz      .Ljrl_go
+    mov     rcx, [rip + g_jit_end]
+    sub     rcx, [rip + g_jit_ptr]
+    cmp     rcx, 65536
+    jae     .Ljrl_go
+    call    jit_reset
+.Ljrl_go:
+    mov     edi, ebx
+    call    jit_compile_and_run
+    test    eax, eax
+    jz      .Ljrl_done
+    inc     dword ptr [rip + g_jit_hits]
+    mov     ecx, [rip + g_jit_last_size]
+    add     [rip + g_jit_bytes], ecx
+.Ljrl_done:
+    pop     rbx
+    ret
+
+# jit_try_natrec(edi=head_const, esi=motive, edx=zero_case, ecx=succ_case, r8d=major) -> eax (LitNat or 0)
+# Triggered from whnf .Lw_recursor when head is Nat.rec and nargs == 4.
+.globl jit_try_natrec
+jit_try_natrec:
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Ljtn_no0
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    rbp
+    mov     r12d, edi                   # head_const
+    mov     r13d, esi                   # motive
+    mov     r14d, edx                   # zero_case
+    mov     ebp, ecx                    # succ_case
+    mov     ebx, r8d                    # major
+
+    # 1. major must be LitNat in [16, 10_000_000]
+    mov     edi, ebx
+    mov     esi, 16
+    call    jit_check_nat_lit_range
+    test    eax, eax
+    jz      .Ljtn_fail
+
+    # 2. motive must be Lam(_, _, Const(g_name_Nat, lvls_len=0)) -> guarantees Nat return type!
+    mov     r8, r13
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljtn_fail
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 12]             # motive.body
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtn_fail
+    mov     ecx, [r15 + r9 + EXPR_ARENA_J + 4]
+    cmp     ecx, [rip + g_name_Nat]
+    jne     .Ljtn_fail
+
+    # 3. zero_case and succ_case must be closed
+    mov     edi, r14d
+    call    jit_is_closed
+    test    eax, eax
+    jz      .Ljtn_fail
+    mov     edi, ebp
+    call    jit_is_closed
+    test    eax, eax
+    jz      .Ljtn_fail
+
+    # 4. Build rec_e = (((head motive) zero_case) succ_case) major and JIT-run!
+    mov     edi, r12d
+    mov     esi, r13d
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, r14d
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, ebp
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, ebx
+    call    expr_mk_app
+    mov     edi, eax
+    call    jit_run_live
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Ljtn_fail:
+    xor     eax, eax
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Ljtn_no0:
+    xor     eax, eax
+    ret
+
+# jit_try_proj(edi=sname, esi=idx, edx=struct_e) -> eax (LitNat or 0)
+# Triggered from whnf .Lw_proj for Prod.fst/snd of a hot pair-valued Nat.rec (e.g. fibPair n)!
+.globl jit_try_proj
+jit_try_proj:
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Ljtp_no0
+    cmp     esi, 1
+    ja      .Ljtp_no0
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    rbp
+    sub     rsp, 32                     # [rsp..rsp+15] = 4 args for Nat.rec
+    mov     r12d, edi                   # sname
+    mov     r13d, esi                   # idx
+    mov     ebx, edx                    # struct_e
+
+    call    jit_ensure_names
+    cmp     r12d, [rip + g_name_Prod]
+    jne     .Ljtp_fail
+    mov     edi, ebx
+    call    jit_is_closed
+    test    eax, eax
+    jz      .Ljtp_fail
+
+    # Optional 1-step delta+beta if struct_e is App(Const(def, []), LitNat)
+    mov     r8, rbx
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljtp_fail
+    mov     r14d, [r15 + r8 + EXPR_ARENA_J + 4]             # fn
+    mov     ebp, [r15 + r8 + EXPR_ARENA_J + 8]              # arg
+    mov     r9, r14
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtp_chk_rec
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 12], 0
+    jne     .Ljtp_chk_rec
+    mov     edi, ebp
+    mov     esi, 8
+    call    jit_check_nat_lit_range
+    test    eax, eax
+    jz      .Ljtp_chk_rec
+    mov     r9, r14
+    shl     r9, 5
+    mov     edi, [r15 + r9 + EXPR_ARENA_J + 4]              # def_name
+    call    env_find
+    test    eax, eax
+    jz      .Ljtp_chk_rec
+    mov     r10, rax
+    shl     r10, 6
+    cmp     dword ptr [r15 + r10 + DECL_ARENA_J], 2         # DECL_DEF
+    jne     .Ljtp_chk_rec
+    mov     eax, [r15 + r10 + DECL_ARENA_J + 20]            # value
+    test    eax, eax
+    jz      .Ljtp_chk_rec
+    mov     r11, rax
+    shl     r11, 5
+    cmp     dword ptr [r15 + r11 + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljtp_chk_rec
+    mov     edi, [r15 + r11 + EXPR_ARENA_J + 12]            # lam.body
+    mov     esi, ebp
+    call    expr_instantiate1
+    mov     ebx, eax
+
+.Ljtp_chk_rec:
+    # Check struct_e is Nat.rec motive z s n (4 args)
+    mov     edi, ebx
+    mov     rsi, rsp
+    mov     edx, 4
+    call    jit_get_spine               # eax = head, ecx = argc
+    cmp     ecx, 4
+    jne     .Ljtp_fail
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtp_fail
+    mov     ecx, [r15 + r8 + EXPR_ARENA_J + 4]
+    cmp     ecx, [rip + g_name_Nat_rec]
+    jne     .Ljtp_fail
+
+    # Check n (args[3]) is LitNat in [8, 10_000_000]
+    mov     edi, [rsp + 12]
+    mov     esi, 8
+    call    jit_check_nat_lit_range
+    test    eax, eax
+    jz      .Ljtp_fail
+
+    # Check motive (args[0]) is Lam(_, _, App(App(Const(Prod), Const(Nat)), Const(Nat)))
+    mov     eax, [rsp]
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljtp_fail
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 12]             # motive.body
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljtp_fail
+    # arg2 of Prod must be Const(Nat)
+    mov     ecx, [r15 + r8 + EXPR_ARENA_J + 8]
+    mov     r9, rcx
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtp_fail
+    mov     edx, [r15 + r9 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat]
+    jne     .Ljtp_fail
+    # fn must be App(Const(Prod), Const(Nat))
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 4]
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljtp_fail
+    mov     ecx, [r15 + r8 + EXPR_ARENA_J + 8]
+    mov     r9, rcx
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtp_fail
+    mov     edx, [r15 + r9 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat]
+    jne     .Ljtp_fail
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 4]
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtp_fail
+    mov     edx, [r15 + r8 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Prod]
+    jne     .Ljtp_fail
+
+    # Build Proj(Prod, idx, struct_e) and JIT-run!
+    mov     edi, r12d
+    mov     esi, r13d
+    mov     edx, ebx
+    call    expr_mk_proj
+    mov     edi, eax
+    call    jit_run_live
+    add     rsp, 32
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Ljtp_fail:
+    xor     eax, eax
+    add     rsp, 32
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Ljtp_no0:
+    xor     eax, eax
+    ret
+
+# jit_try_beta(edi=lam_e, esi=arg_e) -> eax (LitNat or 0)
+# Triggered from whnf .Lw_lam for deep closed Nat-valued beta chains (depth >= 8).
+.globl jit_try_beta
+jit_try_beta:
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Ljtb_no0
+    # Quick filter: lam_e must be closed, arg_e must be closed App(Lam, _)
+    mov     r8d, edi
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 24], 0
+    jne     .Ljtb_no0
+    test    dword ptr [r15 + r8 + EXPR_ARENA_J + 28], 1
+    jnz     .Ljtb_no0
+    # Check lam.dom == Const(g_name_Nat)
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 8]
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtb_no0
+    mov     ecx, [r15 + r9 + EXPR_ARENA_J + 4]
+    cmp     ecx, [rip + g_name_Nat]
+    jne     .Ljtb_no0
+    # Check depth >= 8 of nested App(Lam, ...) in arg_e
+    mov     ecx, esi
+    xor     edx, edx
+.Ljtb_depth:
+    mov     r9, rcx
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljtb_no0
+    mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
+    mov     r10, rax
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljtb_no0
+    mov     ecx, [r15 + r9 + EXPR_ARENA_J + 8]
+    inc     edx
+    cmp     edx, 8
+    jb      .Ljtb_depth
+    # Also check arg_e is closed
+    mov     r9d, esi
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 24], 0
+    jne     .Ljtb_no0
+    test    dword ptr [r15 + r9 + EXPR_ARENA_J + 28], 1
+    jnz     .Ljtb_no0
+    # Build App(lam_e, arg_e) and JIT-run!
+    push    rbx
+    call    expr_mk_app
+    mov     edi, eax
+    call    jit_run_live
+    pop     rbx
+    ret
+.Ljtb_no0:
+    xor     eax, eax
     ret
 
 # =============================================================================

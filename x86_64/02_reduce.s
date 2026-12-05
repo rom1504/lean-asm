@@ -86,6 +86,270 @@ get_app_head_args:
     ret
 
 # -----------------------------------------------------------------------------
+# Helper: lit_str_to_list(edi=lit_str) -> eax (List.cons Char (Char.ofNat ...) ...)
+# Decodes UTF-8 bytes onto Work Stack A, then builds List in reverse.
+# -----------------------------------------------------------------------------
+lit_str_to_list:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    rbp
+    sub     rsp, 40                         # [rsp]=str_off, [rsp+4]=len, [rsp+8]=lvl0_off, [rsp+12]=c_char, [rsp+16]=c_ofnat, [rsp+20]=sp0, [rsp+24]=c_cons_char
+    mov     r8, rdi
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    mov     [rsp], eax                      # str_off
+    mov     ecx, [r15 + rax]
+    mov     [rsp + 4], ecx                  # len
+
+    # Get or allocate aux_lvl0 (1 u32 zero)
+    mov     eax, [rip + g_aux_lvl0]
+    test    eax, eax
+    jnz     .Llsl_have_lvl0
+    mov     edi, 1
+    call    aux_alloc
+    mov     dword ptr [r15 + rax], 0
+    mov     [rip + g_aux_lvl0], eax
+.Llsl_have_lvl0:
+    mov     [rsp + 8], eax                  # lvl0_off
+
+    mov     edi, [rip + g_name_Char]
+    xor     esi, esi
+    xor     edx, edx
+    call    expr_mk_const
+    mov     [rsp + 12], eax                 # c_char
+
+    mov     edi, [rip + g_name_Char_ofNat]
+    xor     esi, esi
+    xor     edx, edx
+    call    expr_mk_const
+    mov     [rsp + 16], eax                 # c_ofnat
+
+    mov     edi, [rip + g_name_List_nil]
+    mov     esi, [rsp + 8]
+    mov     edx, 1
+    call    expr_mk_const
+    mov     edi, eax
+    mov     esi, [rsp + 12]
+    call    expr_mk_app
+    mov     r12d, eax                       # cur = List.nil.{0} Char
+
+    mov     r13d, [rsp + 4]                 # len
+    test    r13d, r13d
+    jz      .Llsl_done
+
+    mov     eax, [rip + g_sp_a]
+    mov     [rsp + 20], eax                 # sp0
+    mov     r14d, [rsp]                     # str_off
+    add     r14d, 4                         # bytes base
+    xor     ebx, ebx                        # i = 0
+.Llsl_dec:
+    cmp     ebx, r13d
+    jae     .Llsl_dec_done
+    lea     r8d, [r14d + ebx]
+    movzx   eax, byte ptr [r15 + r8]        # b0
+    cmp     eax, 0x80
+    jae     .Llsl_utf8_2
+    inc     ebx
+    jmp     .Llsl_push_cp
+.Llsl_utf8_2:
+    mov     ecx, eax
+    and     ecx, 0xE0
+    cmp     ecx, 0xC0
+    jne     .Llsl_utf8_3
+    lea     edx, [ebx + 1]
+    cmp     edx, r13d
+    jae     .Llsl_utf8_1
+    movzx   ecx, byte ptr [r15 + r8 + 1]
+    and     eax, 0x1F
+    shl     eax, 6
+    and     ecx, 0x3F
+    or      eax, ecx
+    add     ebx, 2
+    jmp     .Llsl_push_cp
+.Llsl_utf8_3:
+    mov     ecx, eax
+    and     ecx, 0xF0
+    cmp     ecx, 0xE0
+    jne     .Llsl_utf8_4
+    lea     edx, [ebx + 2]
+    cmp     edx, r13d
+    jae     .Llsl_utf8_1
+    movzx   ecx, byte ptr [r15 + r8 + 1]
+    movzx   edx, byte ptr [r15 + r8 + 2]
+    and     eax, 0x0F
+    shl     eax, 12
+    and     ecx, 0x3F
+    shl     ecx, 6
+    and     edx, 0x3F
+    or      eax, ecx
+    or      eax, edx
+    add     ebx, 3
+    jmp     .Llsl_push_cp
+.Llsl_utf8_4:
+    mov     ecx, eax
+    and     ecx, 0xF8
+    cmp     ecx, 0xF0
+    jne     .Llsl_utf8_1
+    lea     edx, [ebx + 3]
+    cmp     edx, r13d
+    jae     .Llsl_utf8_1
+    movzx   ecx, byte ptr [r15 + r8 + 1]
+    movzx   edx, byte ptr [r15 + r8 + 2]
+    movzx   r9d, byte ptr [r15 + r8 + 3]
+    and     eax, 0x07
+    shl     eax, 18
+    and     ecx, 0x3F
+    shl     ecx, 12
+    and     edx, 0x3F
+    shl     edx, 6
+    and     r9d, 0x3F
+    or      eax, ecx
+    or      eax, edx
+    or      eax, r9d
+    add     ebx, 4
+    jmp     .Llsl_push_cp
+.Llsl_utf8_1:
+    inc     ebx
+.Llsl_push_cp:
+    mov     ecx, [rip + g_sp_a]
+    cmp     ecx, WORK_STACK_A_MAX
+    jae     .Llsl_oom
+    mov     [r15 + rcx], eax
+    add     ecx, 4
+    mov     [rip + g_sp_a], ecx
+    jmp     .Llsl_dec
+.Llsl_oom:
+    mov     eax, [rsp + 20]
+    mov     [rip + g_sp_a], eax
+    jmp     .Llsl_done
+
+.Llsl_dec_done:
+    mov     edi, [rip + g_name_List_cons]
+    mov     esi, [rsp + 8]
+    mov     edx, 1
+    call    expr_mk_const
+    mov     edi, eax
+    mov     esi, [rsp + 12]
+    call    expr_mk_app
+    mov     [rsp + 24], eax                 # c_cons_char
+    mov     ebp, [rsp + 20]                 # sp0
+.Llsl_build:
+    mov     ecx, [rip + g_sp_a]
+    cmp     ecx, ebp
+    jbe     .Llsl_done
+    sub     ecx, 4
+    mov     [rip + g_sp_a], ecx
+    mov     edi, [r15 + rcx]                # cp
+    xor     esi, esi
+    call    expr_mk_lit_nat
+    mov     edi, [rsp + 16]                 # c_ofnat
+    mov     esi, eax
+    call    expr_mk_app
+    mov     esi, eax                        # ch
+    mov     edi, [rsp + 24]                 # c_cons_char
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, r12d
+    call    expr_mk_app
+    mov     r12d, eax
+    jmp     .Llsl_build
+.Llsl_done:
+    mov     eax, r12d
+    add     rsp, 40
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# Helper: lit_str_to_expr(edi=lit_str) -> eax (String.ofList (...) or String.mk (...))
+# -----------------------------------------------------------------------------
+lit_str_to_expr:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     edi, [rip + g_name_String_ofList]
+    call    env_find
+    test    eax, eax
+    jz      .Llse_mk
+    mov     edi, [rip + g_name_String_ofList]
+    jmp     .Llse_build
+.Llse_mk:
+    mov     edi, [rip + g_name_String_mk]
+.Llse_build:
+    xor     esi, esi
+    xor     edx, edx
+    call    expr_mk_const
+    mov     r12d, eax
+    mov     edi, ebx
+    call    lit_str_to_list
+    mov     edi, r12d
+    mov     esi, eax
+    call    expr_mk_app
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# Helper: is_def_eq_lit_str(edi=lit, esi=other) -> eax (0 or 1)
+# -----------------------------------------------------------------------------
+is_def_eq_lit_str:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     ebx, edi                        # lit
+    mov     r12d, esi                       # other
+    mov     eax, esi
+.Ldel_uw:
+    mov     r8, rax
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    cmp     ecx, EXPR_APP
+    je      .Ldel_uw_next
+    cmp     ecx, EXPR_MDATA
+    jne     .Ldel_check
+.Ldel_uw_next:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    jmp     .Ldel_uw
+.Ldel_check:
+    cmp     ecx, EXPR_CONST
+    jne     .Ldel_no
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0
+    jne     .Ldel_no
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    cmp     edi, [rip + g_name_String_mk]
+    je      .Ldel_expand
+    cmp     edi, [rip + g_name_String_ofList]
+    je      .Ldel_expand
+    call    env_find
+    test    eax, eax
+    jz      .Ldel_no
+    mov     r9, rax
+    shl     r9, 6
+    cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_CTOR
+    jne     .Ldel_no
+.Ldel_expand:
+    mov     edi, ebx
+    call    lit_str_to_expr
+    mov     edi, eax
+    mov     esi, r12d
+    call    is_def_eq
+    jmp     .Ldel_ret
+.Ldel_no:
+    xor     eax, eax
+.Ldel_ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
 # Helper: expr_to_nat_lit(edi=e) -> eax (LitNat ExprId, or 0 if not a nat lit)
 # Recognizes LitNat, Nat.zero, Nat.succ(n)
 # -----------------------------------------------------------------------------
@@ -303,23 +567,26 @@ whnf_impl:
     mov     [rbp - 44], esi
     mov     r12d, edi                   # cur e
 
-    # Check WHNF cache if unfold_delta == 1 and e has no FVars
-    xor     eax, eax
+    # Check WHNF cache if unfold_delta == 1 (cache_gen = 0 if closed, else g_lctx_gen; -1 = no cache)
+    mov     eax, -1
     test    esi, esi
     jz      .Lw_nocache
+    xor     eax, eax
     mov     r8, r12
     shl     r8, 5
     test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
-    jnz     .Lw_nocache
-    mov     eax, 1
+    jz      .Lw_nocache
+    mov     eax, [rip + g_lctx_gen]
 .Lw_nocache:
     mov     [rbp - 52], eax
-    test    eax, eax
-    jz      .Lw_init_sp
+    cmp     eax, 0
+    jl      .Lw_init_sp
 
-    # 2-way WHNF cache lookup
+    # 2-way WHNF cache lookup (keyed by epoch, key=r12d, flags=cache_gen in edx)
+    mov     edx, eax                    # cache_gen
     mov     eax, r12d
     imul    eax, eax, 0x9E3779B9
+    xor     eax, edx
     and     eax, WHNF_SET_MASK
     shl     eax, 5                      # set * 32B
     mov     ecx, [rip + g_cache_epoch]
@@ -327,12 +594,16 @@ whnf_impl:
     jne     .Lw_cway1
     cmp     [r15 + rax + WHNF_CACHE + 4], r12d
     jne     .Lw_cway1
+    cmp     [r15 + rax + WHNF_CACHE + 12], edx
+    jne     .Lw_cway1
     mov     eax, [r15 + rax + WHNF_CACHE + 8]
     jmp     .Lw_ret
 .Lw_cway1:
     cmp     [r15 + rax + WHNF_CACHE + 16], ecx
     jne     .Lw_init_sp
     cmp     [r15 + rax + WHNF_CACHE + 20], r12d
+    jne     .Lw_init_sp
+    cmp     [r15 + rax + WHNF_CACHE + 28], edx
     jne     .Lw_init_sp
     mov     eax, [r15 + rax + WHNF_CACHE + 24]
     jmp     .Lw_ret
@@ -379,15 +650,47 @@ whnf_impl:
     jmp     .Lw_loop
 
 .Lw_lam:
-    # Beta reduction if spine non-empty
+    # Batched beta reduction: peel up to 64 consecutive Lams while spine is non-empty!
     mov     ecx, [rip + g_sp_a]
     cmp     ecx, [rbp - 48]
     jbe     .Lw_rebuild
+    # Live JIT hook for deep closed Nat-valued beta chains (e.g. deep_clos_beta_500)
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Lw_lam_no_jit
+    mov     esi, [r15 + rcx - 4]                # top arg
+    mov     edi, r12d                           # lam_e
+    call    jit_try_beta
+    test    eax, eax
+    jz      .Lw_lam_no_jit
+    sub     dword ptr [rip + g_sp_a], 4
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_lam_no_jit:
+    mov     ecx, [rip + g_sp_a]
+    sub     rsp, 256
+    xor     edx, edx                            # k = 0
+.Lw_lam_peel:
+    cmp     edx, 64
+    jae     .Lw_lam_inst
+    cmp     ecx, [rbp - 48]
+    jbe     .Lw_lam_inst
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lw_lam_inst
     sub     ecx, 4
+    mov     eax, [r15 + rcx]
+    mov     [rsp + rdx * 4], eax                # args[k] = popped spine arg
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 12]  # body
+    inc     edx
+    jmp     .Lw_lam_peel
+.Lw_lam_inst:
     mov     [rip + g_sp_a], ecx
-    mov     esi, [r15 + rcx]                    # arg
-    mov     edi, [r15 + r8 + EXPR_ARENA + 12]   # body
-    call    expr_instantiate1
+    mov     edi, r12d
+    mov     rsi, rsp
+    # edx = k >= 1
+    call    expr_instantiate_rev
+    add     rsp, 256
     mov     r12d, eax
     jmp     .Lw_loop
 
@@ -412,7 +715,43 @@ whnf_impl:
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]    # sname
     mov     r13d, [r15 + r8 + EXPR_ARENA + 8]   # idx
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]   # struct_e
+    # Live JIT hook for Prod.fst/snd of hot pair-valued Nat.rec (e.g. fibPair n)!
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Lw_proj_no_jit
+    push    rdi
+    mov     edx, edi
+    mov     edi, ebx
+    mov     esi, r13d
+    call    jit_try_proj
+    pop     rdi
+    test    eax, eax
+    jz      .Lw_proj_no_jit
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_proj_no_jit:
     call    whnf
+    # If struct_w is LitStr, expand to String.ofList/String.mk and WHNF
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LIT_STR
+    jne     .Lw_proj_not_str
+    push    rax
+    mov     edi, [rip + g_name_String_ofList]
+    call    env_find
+    pop     rdi
+    test    eax, eax
+    jz      .Lw_proj_str_old
+    call    lit_str_to_expr
+    mov     edi, eax
+    call    whnf
+    jmp     .Lw_proj_not_str
+.Lw_proj_str_old:
+    test    r13d, r13d
+    jnz     .Lw_rebuild
+    call    lit_str_to_list
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_proj_not_str:
     # Unwind struct_w into head + args on stack (up to 64 args)
     sub     rsp, 256
     mov     edi, eax
@@ -568,6 +907,29 @@ whnf_impl:
     sub     edx, ecx
     mov     edi, [r15 + rdx]                            # major
 
+    # Live JIT hook for hot closed scalar Nat.rec (motive : Nat -> Nat, major = LitNat >= 16)
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Lw_rec_no_jit
+    cmp     eax, 3                                      # major_idx == 3 (Nat.rec)?
+    jne     .Lw_rec_no_jit
+    push    rdi                                         # save major
+    mov     edx, [rip + g_sp_a]
+    mov     esi, [r15 + rdx - 4]                        # arg0 = motive
+    mov     ecx, [r15 + rdx - 12]                       # arg2 = succ_case
+    mov     edx, [r15 + rdx - 8]                        # arg1 = zero_case
+    mov     r8d, edi                                    # arg3 = major
+    mov     edi, r12d                                   # head_const
+    call    jit_try_natrec
+    pop     rdi
+    test    eax, eax
+    jz      .Lw_rec_no_jit
+    sub     dword ptr [rip + g_sp_a], 16                # pop 4 args
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_rec_no_jit:
+    mov     r9, r13
+    shl     r9, 6
+
     # Check K-rule first if k_flag != 0 and num_rules == 1
     cmp     dword ptr [r15 + r9 + DECL_ARENA + 52], 0
     je      .Lw_rec_normal
@@ -656,6 +1018,16 @@ whnf_impl:
 .Lw_rec_normal:
     mov     [rbp - 60], edi                             # save original major for struct eta
     call    whnf
+    # If major_w is LitStr, expand to String.ofList/String.mk and WHNF
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LIT_STR
+    jne     .Lw_rec_not_str
+    mov     edi, eax
+    call    lit_str_to_expr
+    mov     edi, eax
+    call    whnf
+.Lw_rec_not_str:
     # Unwind major_w into margs on stack (up to 64 args)
     sub     rsp, 256
     mov     r8, rax
@@ -865,12 +1237,14 @@ whnf_impl:
 
 .Lw_reb_done:
     mov     eax, r12d
-    cmp     dword ptr [rbp - 52], 0
-    je      .Lw_ret
+    mov     r11d, [rbp - 52]                            # cache_gen (-1 => no cache)
+    cmp     r11d, 0
+    jl      .Lw_ret
     # Store in 2-way WHNF cache
     mov     edx, [rbp - 40]                             # orig_e
     mov     ecx, edx
     imul    ecx, ecx, 0x9E3779B9
+    xor     ecx, r11d
     and     ecx, WHNF_SET_MASK
     shl     ecx, 5
     mov     r8d, [rip + g_cache_epoch]
@@ -882,7 +1256,7 @@ whnf_impl:
     mov     [r15 + rcx + WHNF_CACHE],      r8d
     mov     [r15 + rcx + WHNF_CACHE + 4],  edx
     mov     [r15 + rcx + WHNF_CACHE + 8],  eax
-    mov     dword ptr [r15 + rcx + WHNF_CACHE + 12], 0
+    mov     [r15 + rcx + WHNF_CACHE + 12], r11d
     jmp     .Lw_ret
 
 .Lw_stack_oom:
@@ -1095,56 +1469,105 @@ levels_equiv:
 
 # -----------------------------------------------------------------------------
 # Helper: is_def_eq_binding(edi=e1, esi=e2) -> eax (0/1)
-# Both e1 and e2 have same binder tag (Lam or Forall).
+# Batches up to 64 consecutive binders of the same tag (Lam or Forall).
 # -----------------------------------------------------------------------------
 is_def_eq_binding:
     push    rbx
     push    r12
     push    r13
-    mov     r12d, edi
-    mov     r13d, esi
+    push    r14
+    push    rbp
+    sub     rsp, 272                                    # [rsp..rsp+255]=fvars[64], [rsp+256]=tag, [rsp+260]=dom1_inst
+    mov     r12d, edi                                   # t1
+    mov     r13d, esi                                   # t2
+    mov     r8, r12
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA]
+    mov     [rsp + 256], eax                            # tag
+    xor     r14d, r14d                                  # k = 0
+
+.Ldeb_loop:
+    cmp     r14d, 64
+    jae     .Ldeb_body
     mov     r8, r12
     shl     r8, 5
     mov     r9, r13
     shl     r9, 5
+    mov     eax, [rsp + 256]
+    cmp     [r15 + r8 + EXPR_ARENA], eax
+    jne     .Ldeb_body
+    cmp     [r15 + r9 + EXPR_ARENA], eax
+    jne     .Ldeb_body
+
+    # Instantiate dom1 and dom2 with fvars[0..k-1]
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom1
-    mov     esi, [r15 + r9 + EXPR_ARENA + 8]            # dom2
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     ebx, eax                                    # dom1_inst
+    mov     [rsp + 260], ebx
+    mov     r9, r13
+    shl     r9, 5
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom2
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     edi, ebx
+    mov     esi, eax
     call    is_def_eq
     test    eax, eax
-    jz      .Ldeb_no
+    jz      .Ldeb_fail_pop
+
     mov     r8, r12
     shl     r8, 5
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     esi, [r15 + r8 + EXPR_ARENA + 8]            # dom1
-    xor     edx, edx                                    # val = 0
+    mov     esi, [rsp + 260]                            # dom1_inst
+    xor     edx, edx
     mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
     call    lctx_push
     test    eax, eax
-    jz      .Ldeb_no
+    jz      .Ldeb_fail_pop
     mov     edi, eax
     call    expr_mk_fvar
-    mov     ebx, eax                                    # fvar_expr
+    mov     [rsp + r14 * 4], eax                        # fvars[k]
+    inc     r14d
     mov     r8, r12
     shl     r8, 5
-    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # body1
-    mov     esi, ebx
-    call    expr_instantiate1
-    push    rax
     mov     r9, r13
     shl     r9, 5
-    mov     edi, [r15 + r9 + EXPR_ARENA + 12]           # body2
-    mov     esi, ebx
-    call    expr_instantiate1
-    pop     rdi
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 12]          # body1
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 12]          # body2
+    jmp     .Ldeb_loop
+
+.Ldeb_body:
+    mov     edi, r12d
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     ebx, eax
+    mov     edi, r13d
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     edi, ebx
     mov     esi, eax
     call    is_def_eq
-    push    rax
+    mov     ebp, eax
+    jmp     .Ldeb_pop_all
+
+.Ldeb_fail_pop:
+    xor     ebp, ebp
+.Ldeb_pop_all:
+    test    r14d, r14d
+    jz      .Ldeb_done
     call    lctx_pop
-    pop     rax
-    jmp     .Ldeb_ret
-.Ldeb_no:
-    xor     eax, eax
-.Ldeb_ret:
+    dec     r14d
+    jmp     .Ldeb_pop_all
+.Ldeb_done:
+    mov     eax, ebp
+    add     rsp, 272
+    pop     rbp
+    pop     r14
     pop     r13
     pop     r12
     pop     rbx
@@ -1279,18 +1702,21 @@ is_def_eq:
     mov     r12d, edi
     mov     r13d, esi
 
-    # Check 2-way IsDefEq cache if neither has FVars
+    # Check 2-way IsDefEq cache (cache_gen = 0 if neither has FVars, else g_lctx_gen)
+    xor     edx, edx
     mov     eax, [r15 + r8 + EXPR_ARENA + 28]
     or      eax, [r15 + r9 + EXPR_ARENA + 28]
-    and     eax, 1
-    xor     eax, 1
-    mov     [rbp - 48], eax
-    test    eax, eax
-    jz      .Lde_quick
+    test    eax, 1
+    jz      .Lde_gen_ok
+    mov     edx, [rip + g_lctx_gen]
+    and     edx, 0x7FFFFFFF
+.Lde_gen_ok:
+    mov     [rbp - 48], edx
 
     imul    eax, r12d, 0x85EBCA6B
     imul    ecx, r13d, 0xC2B2AE35
     xor     eax, ecx
+    xor     eax, edx
     and     eax, DEFEQ_SET_MASK
     shl     eax, 5
     mov     ecx, [rip + g_cache_epoch]
@@ -1300,7 +1726,13 @@ is_def_eq:
     jne     .Lde_cway1
     cmp     [r15 + rax + DEFEQ_CACHE + 8], r13d
     jne     .Lde_cway1
-    mov     eax, [r15 + rax + DEFEQ_CACHE + 12]
+    mov     r10d, [r15 + rax + DEFEQ_CACHE + 12]
+    mov     r11d, r10d
+    shr     r11d, 1
+    cmp     r11d, edx
+    jne     .Lde_cway1
+    mov     eax, r10d
+    and     eax, 1
     jmp     .Lde_ret_nocache
 .Lde_cway1:
     cmp     [r15 + rax + DEFEQ_CACHE + 16], ecx
@@ -1309,7 +1741,13 @@ is_def_eq:
     jne     .Lde_quick
     cmp     [r15 + rax + DEFEQ_CACHE + 24], r13d
     jne     .Lde_quick
-    mov     eax, [r15 + rax + DEFEQ_CACHE + 28]
+    mov     r10d, [r15 + rax + DEFEQ_CACHE + 28]
+    mov     r11d, r10d
+    shr     r11d, 1
+    cmp     r11d, edx
+    jne     .Lde_quick
+    mov     eax, r10d
+    and     eax, 1
     jmp     .Lde_ret_nocache
 
 .Lde_quick:
@@ -1352,6 +1790,13 @@ is_def_eq:
     je      .Lde_yes
 
     # Proof irrelevance check (speculative, preserves error state)
+    # Skip Sort(2), Forall(6), LitNat(8), LitStr(9) (mask 0x344) — never Prop!
+    mov     r8, r12
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    mov     eax, 0x344
+    bt      eax, ecx
+    jc      .Lde_lazy_delta
     push    qword ptr [r15]
     push    qword ptr [r15 + 8]
     mov     edi, r12d
@@ -1496,7 +1941,24 @@ is_def_eq:
     je      .Lde_nat_l
     cmp     ecx, EXPR_LIT_NAT
     je      .Lde_nat_r
+    cmp     eax, EXPR_LIT_STR
+    je      .Lde_str_l
+    cmp     ecx, EXPR_LIT_STR
+    je      .Lde_str_r
     jmp     .Lde_struct
+
+.Lde_str_l:
+    cmp     ecx, EXPR_LIT_STR
+    je      .Lde_no
+    mov     edi, r12d
+    mov     esi, r13d
+    call    is_def_eq_lit_str
+    jmp     .Lde_ret
+.Lde_str_r:
+    mov     edi, r13d
+    mov     esi, r12d
+    call    is_def_eq_lit_str
+    jmp     .Lde_ret
 
 .Lde_nat_l:
     cmp     ecx, EXPR_LIT_NAT
@@ -1615,13 +2077,13 @@ is_def_eq:
     xor     eax, eax
 
 .Lde_ret:
-    cmp     dword ptr [rbp - 48], 0
-    je      .Lde_ret_nocache
+    mov     r11d, [rbp - 48]                            # cache_gen
     mov     edx, [rbp - 40]                             # orig_e1
     mov     r8d, [rbp - 44]                             # orig_e2
     imul    ecx, edx, 0x85EBCA6B
     imul    r9d, r8d, 0xC2B2AE35
     xor     ecx, r9d
+    xor     ecx, r11d
     and     ecx, DEFEQ_SET_MASK
     shl     ecx, 5
     mov     r9,  [r15 + rcx + DEFEQ_CACHE]
@@ -1632,7 +2094,9 @@ is_def_eq:
     mov     [r15 + rcx + DEFEQ_CACHE],      r9d
     mov     [r15 + rcx + DEFEQ_CACHE + 4],  edx
     mov     [r15 + rcx + DEFEQ_CACHE + 8],  r8d
-    mov     [r15 + rcx + DEFEQ_CACHE + 12], eax
+    shl     r11d, 1
+    or      r11d, eax
+    mov     [r15 + rcx + DEFEQ_CACHE + 12], r11d
 
 .Lde_ret_nocache:
     add     rsp, 32
@@ -1746,6 +2210,13 @@ is_def_eq_lam_eta:
 # Helper: is_def_eq_struct_eta(edi=t1, esi=t2) -> eax (0/1)
 # Handles Lean 4 structure eta (both 0-field Unit-like and k-field structures).
 is_def_eq_struct_eta:
+    # Quick reject Sort(2), Lam(5), Forall(6), LitNat(8), LitStr(9) (mask 0x364)
+    mov     r8d, edi
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    mov     eax, 0x364
+    bt      eax, ecx
+    jc      .Ldese_fast_no
     push    rbx
     push    r12
     push    r13
@@ -1897,4 +2368,7 @@ is_def_eq_struct_eta:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+.Ldese_fast_no:
+    xor     eax, eax
     ret

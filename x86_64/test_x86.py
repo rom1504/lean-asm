@@ -24,7 +24,86 @@ CORPORA = {
     "Nat.add_succ": os.path.join(ROOT, "corpora", "Nat.add_succ.ndjson"),
     "Init.Prelude": os.path.join(ROOT, "corpora", "Init.Prelude.ndjson"),
     "Init.Core": os.path.join(ROOT, "corpora", "Init.Core.ndjson"),
+    "ComputeBench": os.path.join(ROOT, "corpora", "ComputeBench.ndjson"),
 }
+
+
+def build_heavy_natrec_rfl_ndjson(sum_n=25000, fib_n=40):
+    """Synthesize a valid Lean 4 NDJSON proof with heavy sumUpTo(sum_n) & fib(fib_n) rfl theorems."""
+    base = open(CORPORA["ComputeBench"], "r", encoding="utf-8").read().splitlines()
+    # Find max existing in/ie IDs and look up key expression/name IDs in ComputeBench.ndjson
+    max_in = max_ie = 0
+    names = {0: ""}
+    name_to_id = {}
+    const_expr = {}
+    nat_expr = {}
+    for line in base:
+        d = json.loads(line)
+        if "in" in d:
+            k = d["in"]
+            max_in = max(max_in, k)
+            if "str" in d:
+                nm = (names.get(d["str"]["pre"], "") + "." + d["str"]["str"]).lstrip(".")
+                names[k] = nm
+                name_to_id[nm] = k
+        if "ie" in d:
+            k = d["ie"]
+            max_ie = max(max_ie, k)
+            if "const" in d and d["const"]["us"] == []:
+                const_expr[names.get(d["const"]["name"], "")] = k
+            elif "natVal" in d:
+                nat_expr[str(d["natVal"])] = k
+
+    extra = []
+    def add_name(pre, s):
+        nonlocal max_in
+        max_in += 1
+        extra.append(json.dumps({"in": max_in, "str": {"pre": pre, "str": s}}))
+        return max_in
+    def add_expr(obj):
+        nonlocal max_ie
+        max_ie += 1
+        obj["ie"] = max_ie
+        extra.append(json.dumps(obj))
+        return max_ie
+
+    # Locate Eq.{1} and Eq.refl.{1} exprs from ComputeBench.sum_4000
+    eq_nat = refl_nat = None
+    for line in base:
+        d = json.loads(line)
+        if "thm" in d and names.get(d["thm"]["name"]) == "ComputeBench.sum_4000":
+            # value is App(App(Eq.refl, Nat), 8002000) -> find fn of value
+            val_id = d["thm"]["value"]
+            ty_id = d["thm"]["type"]
+            expr_map = {json.loads(l)["ie"]: json.loads(l) for l in base if '"ie"' in l}
+            refl_nat = expr_map[val_id]["app"]["fn"]          # Eq.refl Nat
+            eq_nat = expr_map[expr_map[ty_id]["app"]["fn"]]["app"]["fn"]  # Eq Nat
+            break
+
+    cb_ns = name_to_id["ComputeBench"]
+    # 1. thm ComputeBench.sum_heavy : ComputeBench.sumUpTo sum_n = sum_n*(sum_n+1)/2 := Eq.refl _
+    sum_expected = sum_n * (sum_n + 1) // 2
+    e_n = add_expr({"natVal": str(sum_n)})
+    e_sum_lhs = add_expr({"app": {"fn": const_expr["ComputeBench.sumUpTo"], "arg": e_n}})
+    e_sum_rhs = add_expr({"natVal": str(sum_expected)})
+    e_sum_ty = add_expr({"app": {"fn": add_expr({"app": {"fn": eq_nat, "arg": e_sum_lhs}}), "arg": e_sum_rhs}})
+    e_sum_val = add_expr({"app": {"fn": refl_nat, "arg": e_sum_rhs}})
+    n_sum = add_name(cb_ns, "sum_heavy")
+    extra.append(json.dumps({"thm": {"all": [n_sum], "levelParams": [], "name": n_sum, "type": e_sum_ty, "value": e_sum_val}}))
+
+    # 2. thm ComputeBench.fib_heavy : ComputeBench.fib fib_n = fib(fib_n) := Eq.refl _
+    a, b = 0, 1
+    for _ in range(fib_n):
+        a, b = b, a + b
+    e_fn = add_expr({"natVal": str(fib_n)})
+    e_fib_lhs = add_expr({"app": {"fn": const_expr["ComputeBench.fib"], "arg": e_fn}})
+    e_fib_rhs = add_expr({"natVal": str(a)})
+    e_fib_ty = add_expr({"app": {"fn": add_expr({"app": {"fn": eq_nat, "arg": e_fib_lhs}}), "arg": e_fib_rhs}})
+    e_fib_val = add_expr({"app": {"fn": refl_nat, "arg": e_fib_rhs}})
+    n_fib = add_name(cb_ns, "fib_heavy")
+    extra.append(json.dumps({"thm": {"all": [n_fib], "levelParams": [], "name": n_fib, "type": e_fib_ty, "value": e_fib_val}}))
+
+    return ("\n".join(base + extra) + "\n").encode("utf-8")
 
 
 def run_x86(corpus_path):
@@ -78,6 +157,7 @@ def main():
         ("Nat.add_succ", 0, r"^OK 19 \(\d+ ms\)$", ""),
         ("Init.Prelude", 0, r"^OK 1837 \(\d+ ms\)$", ""),
         ("Init.Core", 0, r"^OK 3477 \(\d+ ms\)$", ""),
+        ("ComputeBench", 0, r"^OK 61 \(\d+ ms\)$", ""),
     ]
 
     all_ok = True
@@ -137,6 +217,31 @@ def main():
                     print(f"    nanoda_bin (Rust)                 : {t_nanoda:.1f} ms  (x86 is {t_nanoda / t_x86:.2f}x faster)")
             finally:
                 os.unlink(cfg_path)
+
+    print("\n=== Live PROT_EXEC JIT End-to-End Benchmarks (JIT ON vs JIT OFF) ===")
+    if os.path.exists(CORPORA["ComputeBench"]):
+        p_on = subprocess.run([X86_BIN, "--jit-stats"], stdin=open(CORPORA["ComputeBench"], "rb"), capture_output=True)
+        assert p_on.returncode == 0, p_on.stderr
+        jit_info = p_on.stderr.decode().strip()
+        t_cb_on = bench_cmd([X86_BIN], stdin_path=CORPORA["ComputeBench"], runs=5)
+        t_cb_off = bench_cmd([X86_BIN, "--no-jit"], stdin_path=CORPORA["ComputeBench"], runs=5)
+        print(f"  ComputeBench.ndjson (61 decls, {jit_info}):")
+        print(f"    JIT ON : {t_cb_on:.1f} ms  |  JIT OFF: {t_cb_off:.1f} ms  ({t_cb_off / t_cb_on:.2f}x faster)")
+
+        heavy_bytes = build_heavy_natrec_rfl_ndjson(sum_n=25000, fib_n=40)
+        with tempfile.NamedTemporaryFile("wb", suffix=".ndjson", delete=False) as tf:
+            tf.write(heavy_bytes)
+            heavy_path = tf.name
+        try:
+            p_h = subprocess.run([X86_BIN, "--jit-stats"], stdin=open(heavy_path, "rb"), capture_output=True)
+            assert p_h.returncode == 0, p_h.stderr
+            h_info = p_h.stderr.decode().strip()
+            t_h_on = bench_cmd([X86_BIN], stdin_path=heavy_path, runs=3)
+            t_h_off = bench_cmd([X86_BIN, "--no-jit"], stdin_path=heavy_path, runs=3)
+            print(f"  Heavy rfl (sumUpTo 25000 + fib 40, {h_info}):")
+            print(f"    JIT ON : {t_h_on:.1f} ms  |  JIT OFF: {t_h_off:.1f} ms  ({t_h_off / t_h_on:.2f}x faster)")
+        finally:
+            os.unlink(heavy_path)
 
     print("\nALL X86_64 TESTS PASSED!")
 

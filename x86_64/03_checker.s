@@ -42,9 +42,12 @@
 # ENVIRONMENT HASH TABLE (NameId -> DeclId)
 # =============================================================================
 
+# env_ht_grow(edi=skip_decl_id): doubles ENV_HT and re-inserts all decls except skip_decl_id
 env_ht_grow:
     push    rbx
     push    r12
+    push    r13
+    mov     r13d, edi                                   # skip_decl_id
     mov     eax, [rip + g_env_ht_mask]
     cmp     eax, 0x1FFFFF
     jae     .Lehg2_done
@@ -64,6 +67,8 @@ env_ht_grow:
 .Lehg2_reins:
     cmp     edx, r12d
     jae     .Lehg2_done
+    cmp     edx, r13d
+    je      .Lehg2_skip
     mov     rax, rdx
     shl     rax, 6
     mov     r8d, [r15 + rax + DECL_ARENA + 4]           # name
@@ -82,9 +87,11 @@ env_ht_grow:
     jmp     .Lehg2_probe
 .Lehg2_put:
     mov     [r15 + r9 + ENV_HT], edx
+.Lehg2_skip:
     inc     edx
     jmp     .Lehg2_reins
 .Lehg2_done:
+    pop     r13
     pop     r12
     pop     rbx
     ret
@@ -124,6 +131,7 @@ env_insert:
     shl     eax, 1
     cmp     eax, [rip + g_env_ht_mask]
     jbe     .Lei_go
+    mov     edi, ebx
     call    env_ht_grow
 .Lei_go:
     mov     r9, rbx
@@ -228,13 +236,19 @@ infer_type:
     sub     rsp, 48
     mov     r12d, edi                                   # e
 
-    # InferType cache lookup (keyed by (lctx_gen, e, cache_epoch))
+    # InferType cache lookup (keyed by (0 if closed else lctx_gen, e, cache_epoch))
+    mov     r8, r12
+    shl     r8, 5
+    xor     ecx, ecx
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1   # has_fvar?
+    jz      .Lit_gen_ok
+    mov     ecx, [rip + g_lctx_gen]
+.Lit_gen_ok:
     mov     eax, r12d
     imul    eax, eax, 0x9E3779B9
-    xor     eax, [rip + g_lctx_gen]
+    xor     eax, ecx
     and     eax, INFER_CACHE_MASK
     shl     eax, 4
-    mov     ecx, [rip + g_lctx_gen]
     cmp     [r15 + rax + INFER_CACHE], ecx
     jne     .Lit_miss
     cmp     [r15 + rax + INFER_CACHE + 4], r12d
@@ -336,36 +350,97 @@ infer_type:
     jmp     .Lit_ret_nocache
 
 .Lit_app:
-    mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # fn
-    mov     r13d, [r15 + r8 + EXPR_ARENA + 8]           # arg
-    mov     edi, ebx
+    # Batched spine infer_app (up to 64 args per call — avoids O(K^2) Forall rebuilds!)
+    # Stack: [rsp+0..255]=args[64], [rsp+256]=nargs, [rsp+260]=start, [rsp+264]=dom_inst
+    sub     rsp, 272
+    mov     edi, r12d
+    mov     rsi, rsp
+    mov     edx, 64
+    call    get_app_head_args                           # eax = head, edx = nargs
+    mov     [rsp + 256], edx                            # nargs
+    mov     dword ptr [rsp + 260], 0                    # start = 0
+    mov     edi, eax
     call    infer_type
     test    eax, eax
-    jz      .Lit_ret_nocache
-    mov     edi, eax
-    call    whnf
-    mov     r14d, eax                                   # fn_ty_w
+    jz      .Lit_app_fail0
+    mov     r14d, eax                                   # f_ty
+    xor     ebx, ebx                                    # i = 0
+.Lit_app_loop:
+    cmp     ebx, [rsp + 256]
+    jae     .Lit_app_done
     mov     r9, r14
     shl     r9, 5
     cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
-    jne     .Lit_not_fn
+    je      .Lit_app_is_fa
+    # Instantiate pending args[start..i-1] into f_ty, then whnf
+    mov     ecx, [rsp + 260]                            # start
+    mov     edx, ebx
+    sub     edx, ecx                                    # count = i - start
+    test    edx, edx
+    jz      .Lit_app_whnf
+    mov     edi, r14d
+    lea     rsi, [rsp + rcx * 4]
+    call    expr_instantiate_rev
+    mov     r14d, eax
+    mov     [rsp + 260], ebx                            # start = i
+.Lit_app_whnf:
+    mov     edi, r14d
+    call    whnf
+    mov     r14d, eax
+    mov     r9, r14
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
+    jne     .Lit_app_not_fn
+.Lit_app_is_fa:
+    # Instantiate dom with args[start..i-1]
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom
+    mov     ecx, [rsp + 260]
+    mov     edx, ebx
+    sub     edx, ecx
+    test    edx, edx
+    jz      .Lit_app_dom_ok
+    lea     rsi, [rsp + rcx * 4]
+    call    expr_instantiate_rev
+    mov     edi, eax
+.Lit_app_dom_ok:
+    mov     [rsp + 264], edi                            # dom_inst
+    mov     r13d, [rsp + rbx * 4]                       # arg_i
     mov     edi, r13d
     call    infer_type
     test    eax, eax
-    jz      .Lit_ret_nocache
-    mov     r9, r14
-    shl     r9, 5
+    jz      .Lit_app_fail0
     mov     edi, eax                                    # arg_ty
-    mov     esi, [r15 + r9 + EXPR_ARENA + 8]            # dom
+    mov     esi, [rsp + 264]                            # dom_inst
     call    is_def_eq
     test    eax, eax
-    jz      .Lit_type_mismatch
+    jz      .Lit_app_mismatch
     mov     r9, r14
     shl     r9, 5
-    mov     edi, [r15 + r9 + EXPR_ARENA + 12]           # body
-    mov     esi, r13d                                   # arg
-    call    expr_instantiate1
+    mov     r14d, [r15 + r9 + EXPR_ARENA + 12]          # body
+    inc     ebx
+    jmp     .Lit_app_loop
+.Lit_app_done:
+    mov     ecx, [rsp + 260]
+    mov     edx, ebx
+    sub     edx, ecx
+    mov     eax, r14d
+    test    edx, edx
+    jz      .Lit_app_ret
+    mov     edi, r14d
+    lea     rsi, [rsp + rcx * 4]
+    call    expr_instantiate_rev
+.Lit_app_ret:
+    add     rsp, 272
     jmp     .Lit_store_cache
+.Lit_app_fail0:
+    add     rsp, 272
+    jmp     .Lit_ret_nocache
+.Lit_app_not_fn:
+    add     rsp, 272
+    jmp     .Lit_not_fn
+.Lit_app_mismatch:
+    add     rsp, 272
+    jmp     .Lit_type_mismatch
 .Lit_not_fn:
     mov     edi, 4                                      # ERR_NOT_A_FUNCTION
     mov     esi, r12d
@@ -382,79 +457,153 @@ infer_type:
     jmp     .Lit_ret_nocache
 
 .Lit_lam:
-    # Lam(name=a, dom=b, body=c, binfo=d)
-    mov     ebx, [r15 + r8 + EXPR_ARENA + 8]            # dom
-    mov     edi, ebx
+    # Batched Lam(name=a, dom=b, body=c, binfo=d): peel up to 64 consecutive Lams!
+    # Stack frame: [rsp+0..255]=fvars, [rsp+256..511]=fids, [rsp+512..767]=doms,
+    #              [rsp+768..1023]=names, [rsp+1024..1279]=binfos (total 1280B = 16B aligned)
+    sub     rsp, 1280
+    mov     ebx, r12d                                   # cur
+    xor     r13d, r13d                                  # k = 0
+.Lit_lam_loop:
+    cmp     r13d, 64
+    jae     .Lit_lam_body
+    mov     r8, rbx
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lit_lam_body
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    mov     rsi, rsp
+    mov     edx, r13d
+    call    expr_instantiate_rev
+    mov     r14d, eax                                   # dom_inst
+    mov     edi, r14d
     call    infer_type
     test    eax, eax
-    jz      .Lit_ret_nocache
+    jz      .Lit_lam_pop_fail
     mov     edi, eax
     call    ensure_sort
     cmp     eax, 0
-    jl      .Lit_fail0
-    mov     r8, r12
+    jl      .Lit_lam_pop_fail
+    mov     r8, rbx
     shl     r8, 5
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     esi, ebx                                    # dom
-    xor     edx, edx
     mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
+    mov     [rsp + 768 + r13 * 4], edi
+    mov     [rsp + 1024 + r13 * 4], ecx
+    mov     [rsp + 512 + r13 * 4], r14d
+    mov     esi, r14d                                   # dom_inst
+    xor     edx, edx
     call    lctx_push
     test    eax, eax
-    jz      .Lit_ret_nocache
-    mov     r13d, eax                                   # fvar_id
+    jz      .Lit_lam_pop_fail
+    mov     [rsp + 256 + r13 * 4], eax                  # fid
     mov     edi, eax
     call    expr_mk_fvar
-    mov     r8, r12
+    mov     [rsp + r13 * 4], eax                        # fvar_expr
+    inc     r13d
+    mov     r8, rbx
     shl     r8, 5
-    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # body
-    mov     esi, eax
-    call    expr_instantiate1
+    mov     ebx, [r15 + r8 + EXPR_ARENA + 12]           # body
+    jmp     .Lit_lam_loop
+
+.Lit_lam_body:
+    mov     edi, ebx
+    mov     rsi, rsp
+    mov     edx, r13d
+    call    expr_instantiate_rev
     mov     edi, eax
     call    infer_type
     mov     r14d, eax                                   # body_ty
+    # Pop all k lctx entries
+    mov     ecx, r13d
+.Lit_lam_pop:
+    test    ecx, ecx
+    jz      .Lit_lam_pop_done
+    push    rcx
     call    lctx_pop
+    pop     rcx
+    dec     ecx
+    jmp     .Lit_lam_pop
+.Lit_lam_pop_done:
     test    r14d, r14d
-    jz      .Lit_fail0
+    jz      .Lit_lam_fail_free
+    # Wrap body_ty in Forall in reverse: i = k-1 .. 0
+.Lit_lam_wrap:
+    dec     r13d
+    js      .Lit_lam_done
     mov     edi, r14d
-    mov     esi, r13d
+    mov     esi, [rsp + 256 + r13 * 4]                  # fid
     call    expr_abstract1
-    mov     r8, r12
-    shl     r8, 5
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     esi, ebx                                    # dom
     mov     edx, eax                                    # body_ty_abs
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
+    mov     edi, [rsp + 768 + r13 * 4]                  # name
+    mov     esi, [rsp + 512 + r13 * 4]                  # dom_inst
+    mov     ecx, [rsp + 1024 + r13 * 4]                 # binfo
     call    expr_mk_forall
+    mov     r14d, eax
+    jmp     .Lit_lam_wrap
+.Lit_lam_done:
+    mov     eax, r14d
+    add     rsp, 1280
     jmp     .Lit_store_cache
+.Lit_lam_pop_fail:
+    test    r13d, r13d
+    jz      .Lit_lam_fail_free
+    call    lctx_pop
+    dec     r13d
+    jmp     .Lit_lam_pop_fail
+.Lit_lam_fail_free:
+    add     rsp, 1280
+    jmp     .Lit_fail0
 
 .Lit_forall:
-    # Forall(name=a, dom=b, body=c, binfo=d)
-    mov     ebx, [r15 + r8 + EXPR_ARENA + 8]            # dom
-    mov     edi, ebx
+    # Batched Forall(name=a, dom=b, body=c, binfo=d): peel up to 64 consecutive Foralls!
+    # Stack frame: [rsp+0..255]=fvars, [rsp+256..511]=u_lvls (total 512B = 16B aligned)
+    sub     rsp, 512
+    mov     ebx, r12d                                   # cur
+    xor     r13d, r13d                                  # k = 0
+.Lit_fa_loop:
+    cmp     r13d, 64
+    jae     .Lit_fa_body
+    mov     r8, rbx
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    jne     .Lit_fa_body
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    mov     rsi, rsp
+    mov     edx, r13d
+    call    expr_instantiate_rev
+    mov     r14d, eax                                   # dom_inst
+    mov     edi, r14d
     call    infer_type
     test    eax, eax
-    jz      .Lit_ret_nocache
+    jz      .Lit_fa_pop_fail
     mov     edi, eax
     call    ensure_sort
     cmp     eax, 0
-    jl      .Lit_fail0
-    mov     [rbp - 40], eax                             # u1
-    mov     r8, r12
+    jl      .Lit_fa_pop_fail
+    mov     [rsp + 256 + r13 * 4], eax                  # u_i
+    mov     r8, rbx
     shl     r8, 5
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     esi, ebx                                    # dom
+    mov     esi, r14d                                   # dom_inst
     xor     edx, edx
     mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
     call    lctx_push
     test    eax, eax
-    jz      .Lit_ret_nocache
+    jz      .Lit_fa_pop_fail
     mov     edi, eax
     call    expr_mk_fvar
-    mov     r8, r12
+    mov     [rsp + r13 * 4], eax                        # fvar_expr
+    inc     r13d
+    mov     r8, rbx
     shl     r8, 5
-    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # body
-    mov     esi, eax
-    call    expr_instantiate1
+    mov     ebx, [r15 + r8 + EXPR_ARENA + 12]           # body
+    jmp     .Lit_fa_loop
+
+.Lit_fa_body:
+    mov     edi, ebx
+    mov     rsi, rsp
+    mov     edx, r13d
+    call    expr_instantiate_rev
     mov     edi, eax
     call    infer_type
     mov     r14d, eax                                   # body_ty
@@ -462,18 +611,42 @@ infer_type:
     jz      .Lit_fa_pop_fail
     mov     edi, r14d
     call    ensure_sort
-    mov     r14d, eax                                   # u2
+    mov     r14d, eax                                   # u_body
+    # Pop all k lctx entries
+    mov     ecx, r13d
+.Lit_fa_pop:
+    test    ecx, ecx
+    jz      .Lit_fa_pop_done
+    push    rcx
     call    lctx_pop
+    pop     rcx
+    dec     ecx
+    jmp     .Lit_fa_pop
+.Lit_fa_pop_done:
     cmp     r14d, 0
-    jl      .Lit_fail0
-    mov     edi, [rbp - 40]                             # u1
-    mov     esi, r14d                                   # u2
+    jl      .Lit_fa_fail_free
+    # Fold imax(u_i, res) for i = k-1 .. 0
+.Lit_fa_fold:
+    dec     r13d
+    js      .Lit_fa_done
+    mov     edi, [rsp + 256 + r13 * 4]
+    mov     esi, r14d
     call    level_mk_imax
-    mov     edi, eax
+    mov     r14d, eax
+    jmp     .Lit_fa_fold
+.Lit_fa_done:
+    mov     edi, r14d
     call    expr_mk_sort
+    add     rsp, 512
     jmp     .Lit_store_cache
 .Lit_fa_pop_fail:
+    test    r13d, r13d
+    jz      .Lit_fa_fail_free
     call    lctx_pop
+    dec     r13d
+    jmp     .Lit_fa_pop_fail
+.Lit_fa_fail_free:
+    add     rsp, 512
     jmp     .Lit_fail0
 
 .Lit_let:
@@ -752,12 +925,18 @@ infer_type:
 .Lit_store_cache:
     test    eax, eax
     jz      .Lit_ret_nocache
+    mov     r9, r12
+    shl     r9, 5
+    xor     edx, edx
+    test    dword ptr [r15 + r9 + EXPR_ARENA + 28], 1   # has_fvar?
+    jz      .Lit_sgen_ok
+    mov     edx, [rip + g_lctx_gen]
+.Lit_sgen_ok:
     mov     ecx, r12d
     imul    ecx, ecx, 0x9E3779B9
-    xor     ecx, [rip + g_lctx_gen]
+    xor     ecx, edx
     and     ecx, INFER_CACHE_MASK
     shl     ecx, 4
-    mov     edx, [rip + g_lctx_gen]
     mov     r8d, [rip + g_cache_epoch]
     mov     [r15 + rcx + INFER_CACHE],      edx
     mov     [r15 + rcx + INFER_CACHE + 4],  r12d
