@@ -571,7 +571,6 @@ typedef struct {
   w2c_lean__kernel__wasi* inst;
   wasm_rt_memory_t* mem;
   DeclVec deferred;
-  u32 batch_len;
   u32 err_code;
   int prof;
   uint64_t ns_reg;
@@ -582,22 +581,20 @@ typedef struct {
   size_t cnt_opaque;
 } ParPass1;
 
+static inline u32 wasm_get_err_code(w2c_lean__kernel__wasi* inst) {
+  u32 err = w2c_lean__kernel__wasi_check_canaries(inst)
+                ? w2c_lean__kernel__wasi_get_error(inst)
+                : 99u;
+  return err ? err : 1u;
+}
+
 static int par_flush_inplace(ParPass1* st, u32 offset, u32 len) {
-  if (len == 0u) {
-    return 1;
-  }
+  if (len == 0u) return 1;
   uint64_t t0 = st->prof ? monotonic_ns() : 0u;
   u32 ok = w2c_lean__kernel__wasi_ndj_process_line(st->inst, LINE_BUF_BASE + offset, len);
-  if (st->prof) {
-    st->ns_batch += monotonic_ns() - t0;
-  }
+  if (st->prof) st->ns_batch += monotonic_ns() - t0;
   if (!ok) {
-    st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
-                       ? w2c_lean__kernel__wasi_get_error(st->inst)
-                       : 99u;
-    if (st->err_code == 0u) {
-      st->err_code = 1u;
-    }
+    st->err_code = wasm_get_err_code(st->inst);
     return 0;
   }
   return 1;
@@ -612,14 +609,8 @@ static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
   }
   uint64_t t0 = st->prof ? monotonic_ns() : 0u;
   u32 decl_id = w2c_lean__kernel__wasi_par_register_decl(
-      st->inst,
-      parsed->kind,
-      parsed->name_in,
-      parsed->type_ie,
-      parsed->val_ie,
-      parsed->hints,
-      LP_SCRATCH_BASE,
-      parsed->lp_len);
+      st->inst, parsed->kind, parsed->name_in, parsed->type_ie, parsed->val_ie,
+      parsed->hints, LP_SCRATCH_BASE, parsed->lp_len);
   if (st->prof) {
     st->ns_reg += monotonic_ns() - t0;
     if (parsed->kind == 2u) st->cnt_def++;
@@ -627,12 +618,7 @@ static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
     else st->cnt_opaque++;
   }
   if (!decl_id) {
-    st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
-                       ? w2c_lean__kernel__wasi_get_error(st->inst)
-                       : 99u;
-    if (st->err_code == 0u) {
-      st->err_code = 1u;
-    }
+    st->err_code = wasm_get_err_code(st->inst);
     return 0;
   }
   if (!decl_vec_push(&st->deferred, decl_id)) {
@@ -643,9 +629,7 @@ static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
 }
 
 static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
-  if (line_len < 12u) {
-    return 0;
-  }
+  if (line_len < 12u) return 0;
   if (line[0] == '{' && line[1] == '"') {
     uint8_t c2 = line[2];
     return (c2 == 't' && line[3] == 'h' && line[4] == 'm') ||
@@ -653,15 +637,6 @@ static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
            (c2 == 'o' && line[3] == 'p' && line[4] == 'a');
   }
   return is_json_ws(line[0]) || (line[0] == '{' && is_json_ws(line[1]));
-}
-
-static inline void par_set_err_from_wasm(ParPass1* st) {
-  st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
-                     ? w2c_lean__kernel__wasi_get_error(st->inst)
-                     : 99u;
-  if (st->err_code == 0u) {
-    st->err_code = 1u;
-  }
 }
 
 /* Ultra-fast 4-digit SWAR parser for NDJSON IDs (< 10^9) */
@@ -816,7 +791,6 @@ typedef struct {
   uint8_t* meta;
   u32* hashes;
   u32 meta_synced_cnt;
-  u32* stats_misses;
   u32 expr_cnt;
   u32 ht_mask;
   u32 ht_rehash_lim;
@@ -1012,6 +986,21 @@ static inline int mt_slot_push_decl(MtChunkSlot* sl, const ParsedSimpleDecl* d, 
   return 1;
 }
 
+static inline int fast_parse_binder_fields(
+    const uint8_t** pp, const uint8_t* endp,
+    u32* out_binfo, u32* out_name, u32* out_type, u32* out_body) {
+  const uint8_t* q = *pp;
+  if (!fast_parse_binfo(&q, endp, out_binfo) || q + 8 > endp || memcmp(q, ",\"body\":", 8) != 0) return 0;
+  q += 8;
+  if (!fast_parse_id(&q, endp, out_body) || q + 8 > endp || memcmp(q, ",\"name\":", 8) != 0) return 0;
+  q += 8;
+  if (!fast_parse_id(&q, endp, out_name) || *out_name >= 0x20000000u || q + 8 > endp || memcmp(q, ",\"type\":", 8) != 0) return 0;
+  q += 8;
+  if (!fast_parse_id(&q, endp, out_type)) return 0;
+  *pp = q;
+  return 1;
+}
+
 /* Lock-free per-worker SSE2/SWAR NDJSON chunk pre-parser */
 static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
   sl->len = 0;
@@ -1031,14 +1020,11 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
     if (rem >= 32u && p[0] == '{' && p[1] == '"' && p[2] == 'a' && memcmp(p, "{\"app\":{\"arg\":", 14) == 0) {
       const uint8_t* q = p + 14;
       u32 arg_ie, fn_ie, ie;
-      if (fast_parse_id(&q, endp, &arg_ie) &&
-          q + 6 <= endp && memcmp(q, ",\"fn\":", 6) == 0) {
+      if (fast_parse_id(&q, endp, &arg_ie) && q + 6 <= endp && memcmp(q, ",\"fn\":", 6) == 0) {
         q += 6;
-        if (fast_parse_id(&q, endp, &fn_ie) &&
-            q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
+        if (fast_parse_id(&q, endp, &fn_ie) && q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
           q += 7;
-          if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
-              q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+          if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u && q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
             if (!mt_slot_push_rec(sl, (REC_APP << 28) | ie, fn_ie, arg_ie, 0u)) return;
             pos = (size_t)(q + 2 - buf);
             continue;
@@ -1051,28 +1037,15 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
         if (p[3] == 'e' && rem >= 64u && p[4] == '"' && p[5] == ':') {
           /* Fast Path 2 (~9.6%): {"ie":<I>,"lam":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>}}\n */
           const uint8_t* q = p + 6;
-          u32 ie;
+          u32 ie, binfo, body_ie, name_in, type_ie;
           if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
               q + 22 <= endp && memcmp(q, ",\"lam\":{\"binderInfo\":\"", 22) == 0) {
             q += 22;
-            u32 binfo, body_ie, name_in, type_ie;
-            if (fast_parse_binfo(&q, endp, &binfo) &&
-                q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
-              q += 8;
-              if (fast_parse_id(&q, endp, &body_ie) &&
-                  q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
-                q += 8;
-                if (fast_parse_id(&q, endp, &name_in) && name_in < 0x20000000u &&
-                    q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
-                  q += 8;
-                  if (fast_parse_id(&q, endp, &type_ie) &&
-                      q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
-                    if (!mt_slot_push_rec(sl, (REC_LAM << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
-                    pos = (size_t)(q + 3 - buf);
-                    continue;
-                  }
-                }
-              }
+            if (fast_parse_binder_fields(&q, endp, &binfo, &name_in, &type_ie, &body_ie) &&
+                q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+              if (!mt_slot_push_rec(sl, (REC_LAM << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
+              pos = (size_t)(q + 3 - buf);
+              continue;
             }
           }
         } else if (p[3] == 'n' && p[4] == '"' && p[5] == ':') {
@@ -1083,8 +1056,7 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
             if (q + 14 <= endp && memcmp(q, ",\"str\":{\"pre\":", 14) == 0) {
               q += 14;
               u32 pre_in;
-              if (fast_parse_id(&q, endp, &pre_in) &&
-                  q + 8 <= endp && memcmp(q, ",\"str\":\"", 8) == 0) {
+              if (fast_parse_id(&q, endp, &pre_in) && q + 8 <= endp && memcmp(q, ",\"str\":\"", 8) == 0) {
                 q += 8;
                 const uint8_t* sstart = q;
                 const uint8_t* send = fast_scan_plain_str(sstart, endp);
@@ -1100,11 +1072,9 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
             } else if (q + 12 <= endp && memcmp(q, ",\"num\":{\"i\":", 12) == 0) {
               q += 12;
               u32 num, pre_in;
-              if (fast_parse_u32(&q, endp, &num) &&
-                  q + 7 <= endp && memcmp(q, ",\"pre\":", 7) == 0) {
+              if (fast_parse_u32(&q, endp, &num) && q + 7 <= endp && memcmp(q, ",\"pre\":", 7) == 0) {
                 q += 7;
-                if (fast_parse_id(&q, endp, &pre_in) &&
-                    q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+                if (fast_parse_id(&q, endp, &pre_in) && q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
                   if (!mt_slot_push_rec(sl, (REC_IN_NUM << 28) | in_id, pre_in, num, 0u)) return;
                   pos = (size_t)(q + 3 - buf);
                   continue;
@@ -1117,26 +1087,13 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
         /* Fast Path 3 (~5.4%): {"forallE":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>},"ie":<I>}\n */
         const uint8_t* q = p + 26;
         u32 binfo, body_ie, name_in, type_ie, ie;
-        if (fast_parse_binfo(&q, endp, &binfo) &&
-            q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
-          q += 8;
-          if (fast_parse_id(&q, endp, &body_ie) &&
-              q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
-            q += 8;
-            if (fast_parse_id(&q, endp, &name_in) && name_in < 0x20000000u &&
-                q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
-              q += 8;
-              if (fast_parse_id(&q, endp, &type_ie) &&
-                  q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
-                q += 7;
-                if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
-                    q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
-                  if (!mt_slot_push_rec(sl, (REC_FORALL << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
-                  pos = (size_t)(q + 2 - buf);
-                  continue;
-                }
-              }
-            }
+        if (fast_parse_binder_fields(&q, endp, &binfo, &name_in, &type_ie, &body_ie) &&
+            q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
+          q += 7;
+          if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u && q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+            if (!mt_slot_push_rec(sl, (REC_FORALL << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
+            pos = (size_t)(q + 2 - buf);
+            continue;
           }
         }
       } else if (c2 == 'c' && rem >= 32u && memcmp(p, "{\"const\":{\"name\":", 17) == 0) {
@@ -1242,258 +1199,153 @@ static void* mt_parse_worker(void* arg) {
 }
 
 /* Direct Arena Populate helpers (Stage 2a: ZERO Expr HT probes/misses!) */
-static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
-  if (__builtin_expect(fn_ie >= 33554431u || arg_ie >= 33554431u || ie >= 33554431u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
-  u32 fn = cs->expr_map[fn_ie];
-  u32 arg = cs->expr_map[arg_ie];
-  if (__builtin_expect(fn == 0u || arg == 0u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
-  u32 res = c_alloc_expr_id(st, cs);
-  if (__builtin_expect(res == 0u, 0)) {
-    return 0;
-  }
-  u32 h = app_hash_c(fn, arg);
-  uint8_t m1 = cs->meta[fn];
-  uint8_t m2 = cs->meta[arg];
-  u32 l1 = m1 & 63u;
-  u32 l2 = m2 & 63u;
-  uint8_t* arena = cs->expr_arena;
-  if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
-    l1 = ((const u32*)(arena + (size_t)fn * 32u))[6];
-    l2 = ((const u32*)(arena + (size_t)arg * 32u))[6];
-  }
-  u32 lbr = (l1 >= l2) ? l1 : l2;
-  uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
-  cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
+static inline void c_finish_expr(
+    CExprState* cs, u32 res, u32 ie, u32 h, uint8_t meta_byte,
+    u32 tag, u32 a, u32 b, u32 c, u32 d, u32 lbr, u32 flags) {
+  cs->meta[res] = meta_byte;
   cs->hashes[res] = h;
-  u32 flags = (u32)(mor >> 7);
-  u32* dst = (u32*)(arena + (size_t)res * 32u);
-  dst[0] = 4u;
-  dst[1] = fn;
-  dst[2] = arg;
-  dst[3] = 0u;
-  dst[4] = 0u;
-  dst[5] = h;
-  dst[6] = lbr;
-  dst[7] = flags;
-  if (mor & 0x40u) {
+  u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
+  dst[0] = tag; dst[1] = a; dst[2] = b; dst[3] = c;
+  dst[4] = d;   dst[5] = h; dst[6] = lbr; dst[7] = flags;
+  if (meta_byte & 0x40u) {
     cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
   }
   cs->expr_map[ie] = res;
   if (ie > cs->max_ie) cs->max_ie = ie;
   cs->dirty = 1;
+}
+
+static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
+  if (__builtin_expect(fn_ie >= 33554431u || arg_ie >= 33554431u || ie >= 33554431u, 0)) {
+    st->err_code = 12u; return 0;
+  }
+  u32 fn = cs->expr_map[fn_ie], arg = cs->expr_map[arg_ie];
+  if (__builtin_expect(fn == 0u || arg == 0u, 0)) { st->err_code = 12u; return 0; }
+  u32 res = c_alloc_expr_id(st, cs);
+  if (__builtin_expect(res == 0u, 0)) return 0;
+  uint8_t m1 = cs->meta[fn], m2 = cs->meta[arg];
+  u32 l1 = m1 & 63u, l2 = m2 & 63u;
+  if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
+    l1 = ((const u32*)(cs->expr_arena + (size_t)fn * 32u))[6];
+    l2 = ((const u32*)(cs->expr_arena + (size_t)arg * 32u))[6];
+  }
+  u32 lbr = (l1 >= l2) ? l1 : l2;
+  uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
+  c_finish_expr(cs, res, ie, app_hash_c(fn, arg), (uint8_t)((lbr < 63u ? lbr : 63u) | mor),
+                4u, fn, arg, 0u, 0u, lbr, (u32)(mor >> 7));
   return 1;
 }
 
 static inline int c_alloc_binder_noht(
     ParPass1* st, CExprState* cs, u32 tag, u32 ie, u32 name_in, u32 dom_ie, u32 body_ie, u32 binfo) {
   if (__builtin_expect(name_in >= 2097152u || dom_ie >= 33554431u || body_ie >= 33554431u || ie >= 33554431u, 0)) {
-    st->err_code = 12u;
-    return 0;
+    st->err_code = 12u; return 0;
   }
-  u32 name = cs->name_map[name_in];
-  u32 dom = cs->expr_map[dom_ie];
-  u32 body = cs->expr_map[body_ie];
-  if (__builtin_expect(dom == 0u || body == 0u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
+  u32 name = cs->name_map[name_in], dom = cs->expr_map[dom_ie], body = cs->expr_map[body_ie];
+  if (__builtin_expect(dom == 0u || body == 0u, 0)) { st->err_code = 12u; return 0; }
   u32 res = c_alloc_expr_id(st, cs);
-  if (__builtin_expect(res == 0u, 0)) {
-    return 0;
-  }
-  u32 h = hash_mix_c(0x100u + tag, name);
-  h = hash_mix_c(h, dom);
-  h = hash_mix_c(h, body);
-  h = hash_mix_c(h, binfo);
-  uint8_t m1 = cs->meta[dom];
-  uint8_t m2 = cs->meta[body];
-  u32 l1 = m1 & 63u;
-  u32 l2 = m2 & 63u;
-  uint8_t* arena = cs->expr_arena;
+  if (__builtin_expect(res == 0u, 0)) return 0;
+  u32 h = hash_mix_c(hash_mix_c(hash_mix_c(hash_mix_c(0x100u + tag, name), dom), body), binfo);
+  uint8_t m1 = cs->meta[dom], m2 = cs->meta[body];
+  u32 l1 = m1 & 63u, l2 = m2 & 63u;
   if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
-    l1 = ((const u32*)(arena + (size_t)dom * 32u))[6];
-    l2 = ((const u32*)(arena + (size_t)body * 32u))[6];
+    l1 = ((const u32*)(cs->expr_arena + (size_t)dom * 32u))[6];
+    l2 = ((const u32*)(cs->expr_arena + (size_t)body * 32u))[6];
   }
   if (l2) l2--;
   u32 lbr = (l1 >= l2) ? l1 : l2;
   uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
-  cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
-  cs->hashes[res] = h;
-  u32 flags = (u32)(mor >> 7);
-  u32* dst = (u32*)(arena + (size_t)res * 32u);
-  dst[0] = tag;
-  dst[1] = name;
-  dst[2] = dom;
-  dst[3] = body;
-  dst[4] = binfo;
-  dst[5] = h;
-  dst[6] = lbr;
-  dst[7] = flags;
-  if (mor & 0x40u) {
-    cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
-  }
-  cs->expr_map[ie] = res;
-  if (ie > cs->max_ie) cs->max_ie = ie;
-  cs->dirty = 1;
+  c_finish_expr(cs, res, ie, h, (uint8_t)((lbr < 63u ? lbr : 63u) | mor),
+                tag, name, dom, body, binfo, lbr, (u32)(mor >> 7));
   return 1;
 }
 
 static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 name_in) {
-  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
+  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) { st->err_code = 12u; return 0; }
   u32 res = c_alloc_expr_id(st, cs);
-  if (__builtin_expect(res == 0u, 0)) {
-    return 0;
-  }
+  if (__builtin_expect(res == 0u, 0)) return 0;
   u32 name = cs->name_map[name_in];
-  u32 h = hash_mix_c(0x103u, name);
-  h = hash_mix_c(h, 0u);
-  cs->meta[res] = 0u;
-  cs->hashes[res] = h;
-  u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
-  dst[0] = 3u;
-  dst[1] = name;
-  dst[2] = 0u;
-  dst[3] = 0u;
-  dst[4] = 0u;
-  dst[5] = h;
-  dst[6] = 0u;
-  dst[7] = 0u;
-  cs->expr_map[ie] = res;
-  if (ie > cs->max_ie) cs->max_ie = ie;
-  cs->dirty = 1;
+  c_finish_expr(cs, res, ie, hash_mix_c(hash_mix_c(0x103u, name), 0u), 0u,
+                3u, name, 0u, 0u, 0u, 0u, 0u);
   return 1;
 }
 
 static inline int c_alloc_const_us_noht(
     ParPass1* st, CExprState* cs, u32 ie, u32 name_in, const u32* us, u32 us_len) {
-  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
+  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) { st->err_code = 12u; return 0; }
   u32 name = cs->name_map[name_in];
   u32 us_off = cs->aux_ptr;
   u32 next_aux = us_off + (us_len << 2);
-  if (__builtin_expect(next_aux > 0x61FFFFF0u || next_aux < us_off, 0)) {
-    st->err_code = 1u;
-    return 0;
-  }
+  if (__builtin_expect(next_aux > 0x61FFFFF0u || next_aux < us_off, 0)) { st->err_code = 1u; return 0; }
   u32* aux_dst = (u32*)(cs->mem + us_off);
   const u32* lmap = cs->lvl_map;
   const uint8_t* lhp = cs->lvl_has_lp;
-  u32 h = hash_mix_c(0x103u, name);
-  h = hash_mix_c(h, us_len);
+  u32 h = hash_mix_c(hash_mix_c(0x103u, name), us_len);
   u32 has_p = 0u;
   for (u32 k = 0; k < us_len; ++k) {
     u32 raw_lv = us[k];
-    if (__builtin_expect(raw_lv >= 1048576u, 0)) {
-      st->err_code = 12u;
-      return 0;
-    }
+    if (__builtin_expect(raw_lv >= 1048576u, 0)) { st->err_code = 12u; return 0; }
     u32 lv = lmap[raw_lv];
     aux_dst[k] = lv;
     has_p |= lhp[lv];
     h = hash_mix_c(h, lv);
   }
   u32 res = c_alloc_expr_id(st, cs);
-  if (__builtin_expect(res == 0u, 0)) {
-    return 0;
-  }
+  if (__builtin_expect(res == 0u, 0)) return 0;
   cs->aux_ptr = next_aux;
-  cs->meta[res] = has_p ? 0x40u : 0u;
-  cs->hashes[res] = h;
-  u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
-  dst[0] = 3u;
-  dst[1] = name;
-  dst[2] = us_off;
-  dst[3] = us_len;
-  dst[4] = 0u;
-  dst[5] = h;
-  dst[6] = 0u;
-  dst[7] = 0u;
-  if (has_p) {
-    cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
-  }
-  cs->expr_map[ie] = res;
-  if (ie > cs->max_ie) cs->max_ie = ie;
-  cs->dirty = 1;
+  c_finish_expr(cs, res, ie, h, has_p ? 0x40u : 0u, 3u, name, us_off, us_len, 0u, 0u, 0u);
   return 1;
 }
 
 static inline u32 c_str_hash_bytes(const uint8_t* s, u32 len) {
   u32 h = (0x811C9DC5u ^ len) * 0x01000193u;
-  for (u32 i = 0; i < len; ++i) {
-    h = (h ^ (u32)s[i]) * 0x01000193u;
-  }
+  for (u32 i = 0; i < len; ++i) h = (h ^ (u32)s[i]) * 0x01000193u;
   return h;
+}
+
+static inline u32 c_name_insert_new(
+    ParPass1* st, CExprState* cs, u32 slot, u32 tag, u32 parent, u32 payload, u32 h) {
+  u32 res = cs->name_cnt++;
+  u32* ndst = (u32*)(cs->name_arena + (size_t)res * 16u);
+  ndst[0] = tag; ndst[1] = parent; ndst[2] = payload; ndst[3] = h;
+  u32 mask = cs->name_ht_mask;
+  if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
+    cs->dirty = 1;
+    c_sync_state(st, cs);
+    w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
+    c_reload_state(st, cs);
+  } else {
+    cs->name_ht[slot] = res;
+  }
+  return res;
 }
 
 static inline int c_intern_name_str(
     ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, const uint8_t* s, u32 slen) {
-  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
+  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) { st->err_code = 12u; return 0; }
   u32 parent = cs->name_map[pre_in];
-  u32 sh = c_str_hash_bytes(s, slen);
-  u32 h = hash_mix_c(hash_mix_c(1u, parent), sh);
-  u32 mask = cs->name_ht_mask;
-  u32 slot = h & mask;
+  u32 h = hash_mix_c(hash_mix_c(1u, parent), c_str_hash_bytes(s, slen));
+  u32 mask = cs->name_ht_mask, slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
-
   u32* ht = cs->name_ht;
-  uint8_t* narena = cs->name_arena;
   uint8_t* mem = cs->mem;
   u32 res;
   for (;;) {
     u32 cur = ht[slot];
     if (cur == 0u) {
-      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) {
-        st->err_code = 1u;
-        return 0;
-      }
       u32 ptr = cs->str_ptr;
-      u32 aligned = (slen + 3u) & ~3u;
-      u32 next = ptr + 4u + aligned;
-      if (__builtin_expect(next > 0x01FFFFF0u, 0)) {
-        st->err_code = 1u;
-        return 0;
-      }
+      u32 next = ptr + 4u + ((slen + 3u) & ~3u);
+      if (__builtin_expect(cs->name_cnt >= 2097150u || next > 0x01FFFFF0u, 0)) { st->err_code = 1u; return 0; }
       write_u32_le(mem + ptr, slen);
       memcpy(mem + ptr + 4u, s, slen);
       cs->str_ptr = next;
-
-      res = cs->name_cnt++;
-      u32* ndst = (u32*)(narena + (size_t)res * 16u);
-      ndst[0] = 1u;
-      ndst[1] = parent;
-      ndst[2] = ptr;
-      ndst[3] = h;
-      if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
-        cs->dirty = 1;
-        c_sync_state(st, cs);
-        w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
-        c_reload_state(st, cs);
-      } else {
-        ht[slot] = res;
-      }
+      res = c_name_insert_new(st, cs, slot, 1u, parent, ptr, h);
       break;
     }
-    const u32* node = (const u32*)(narena + (size_t)cur * 16u);
+    const u32* node = (const u32*)(cs->name_arena + (size_t)cur * 16u);
     if (node[0] == 1u && node[1] == parent) {
       u32 soff = node[2];
-      if (read_u32_le(mem + soff) == slen && memcmp(mem + soff + 4u, s, slen) == 0) {
-        res = cur;
-        break;
-      }
+      if (read_u32_le(mem + soff) == slen && memcmp(mem + soff + 4u, s, slen) == 0) { res = cur; break; }
     }
     slot = (slot + 1u) & mask;
     if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
@@ -1505,47 +1357,22 @@ static inline int c_intern_name_str(
 
 static inline int c_intern_name_num(
     ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, u32 num) {
-  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) {
-    st->err_code = 12u;
-    return 0;
-  }
+  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) { st->err_code = 12u; return 0; }
   u32 parent = cs->name_map[pre_in];
   u32 h = hash_mix_c(hash_mix_c(2u, parent), num);
-  u32 mask = cs->name_ht_mask;
-  u32 slot = h & mask;
+  u32 mask = cs->name_ht_mask, slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
-
   u32* ht = cs->name_ht;
-  uint8_t* narena = cs->name_arena;
   u32 res;
   for (;;) {
     u32 cur = ht[slot];
     if (cur == 0u) {
-      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) {
-        st->err_code = 1u;
-        return 0;
-      }
-      res = cs->name_cnt++;
-      u32* ndst = (u32*)(narena + (size_t)res * 16u);
-      ndst[0] = 2u;
-      ndst[1] = parent;
-      ndst[2] = num;
-      ndst[3] = h;
-      if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
-        cs->dirty = 1;
-        c_sync_state(st, cs);
-        w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
-        c_reload_state(st, cs);
-      } else {
-        ht[slot] = res;
-      }
+      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) { st->err_code = 1u; return 0; }
+      res = c_name_insert_new(st, cs, slot, 2u, parent, num, h);
       break;
     }
-    const u32* node = (const u32*)(narena + (size_t)cur * 16u);
-    if (node[0] == 2u && node[1] == parent && node[2] == num) {
-      res = cur;
-      break;
-    }
+    const u32* node = (const u32*)(cs->name_arena + (size_t)cur * 16u);
+    if (node[0] == 2u && node[1] == parent && node[2] == num) { res = cur; break; }
     slot = (slot + 1u) & mask;
     if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
   }
@@ -1830,7 +1657,6 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   cs.meta[0] = 0u;
   cs.hashes[0] = 0u;
   cs.meta_synced_cnt = 1u;
-  cs.stats_misses = (u32*)(cs.mem + 0x14u);
   c_reload_state(st, &cs);
 
   /* Split mmap'd file into ~4 MiB newline-aligned slices */
@@ -2089,24 +1915,14 @@ static void c_precheck_decls_lt_raw(
     u32 tag = e[0];
     u32 m;
     u32 lm = 0u;
-    if (__builtin_expect(tag == 4u, 1)) {
-      u32 a = e[1], b = e[2];
-      if (__builtin_expect(a < id && b < id, 1)) {
-        u32 va = dep_lp[a], vb = dep_lp[b];
-        u32 ma = va & 0xFFFFFu, mb = vb & 0xFFFFFu;
-        m = (ma >= mb) ? ma : mb;
-        lm = (va | vb) & 0xFFF00000u;
-      } else {
-        m = 0xFFFFFu;
-        lm = 0x80000000u;
-      }
-    } else if (tag == 5u || tag == 6u) {
-      u32 b = e[2], c = e[3];
-      if (__builtin_expect(b < id && c < id, 1)) {
-        u32 vb = dep_lp[b], vc = dep_lp[c];
-        u32 mb = vb & 0xFFFFFu, mc = vc & 0xFFFFFu;
-        m = (mb >= mc) ? mb : mc;
-        lm = (vb | vc) & 0xFFF00000u;
+    if (__builtin_expect(tag >= 4u && tag <= 6u, 1)) {
+      u32 c0 = (tag == 4u) ? e[1] : e[2];
+      u32 c1 = (tag == 4u) ? e[2] : e[3];
+      if (__builtin_expect(c0 < id && c1 < id, 1)) {
+        u32 v0 = dep_lp[c0], v1 = dep_lp[c1];
+        u32 m0 = v0 & 0xFFFFFu, m1 = v1 & 0xFFFFFu;
+        m = (m0 >= m1) ? m0 : m1;
+        lm = (v0 | v1) & 0xFFF00000u;
       } else {
         m = 0xFFFFFu;
         lm = 0x80000000u;
@@ -2272,10 +2088,7 @@ static u32 run_worker(
           done++;
         }
         if (!ok) {
-          u32 err = w2c_lean__kernel__wasi_check_canaries(inst)
-                        ? w2c_lean__kernel__wasi_get_error(inst)
-                        : 99u;
-          u32 code = err ? err : 1u;
+          u32 code = wasm_get_err_code(inst);
           u32 expected = 0u;
           __atomic_compare_exchange_n(
               &shared->err_code, &expected, code, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
@@ -2288,16 +2101,11 @@ static u32 run_worker(
     const size_t stride = (size_t)n_workers * chunk;
     for (size_t base = (size_t)rank * chunk; base < n_decls; base += stride) {
       size_t end = base + chunk;
-      if (end > n_decls) {
-        end = n_decls;
-      }
+      if (end > n_decls) end = n_decls;
       for (size_t i = base; i < end; ++i) {
         u32 raw_id = decls[i];
         if (!w2c_lean__kernel__wasi_par_verify_decl_ex(inst, raw_id & 0x3FFFFFFFu, raw_id >> 30)) {
-          u32 err = w2c_lean__kernel__wasi_check_canaries(inst)
-                        ? w2c_lean__kernel__wasi_get_error(inst)
-                        : 99u;
-          return err ? err : 1u;
+          return wasm_get_err_code(inst);
         }
       }
     }
