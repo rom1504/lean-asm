@@ -1708,7 +1708,7 @@
     (param $num_motives i32) (param $major_idx i32) (param $rules_off i32) (param $lvls_off i32) (param $lvls_len i32)
     (result i32)
     (local $r_ctor i32) (local $major i32) (local $major_ty i32) (local $ind_name i32) (local $m_cur i32)
-    (local $k_ok i32) (local $ctor_decl i32) (local $ctor_lp_len i32) (local $ctor_app i32) (local $ctor_ty i32) (local $i i32)
+    (local $ctor_decl i32) (local $ctor_lp_len i32) (local $ctor_app i32) (local $ctor_ty i32) (local $i i32)
     (if (i32.load offset=4 (local.get $rules_off)) (then (return (i32.const 0)))) ;; r_nfields != 0
     (local.set $r_ctor (i32.load (local.get $rules_off)))
     (local.set $major (i32.load (i32.sub (local.get $sp_rec) (i32.shl (i32.add (local.get $major_idx) (i32.const 1)) (i32.const 2)))))

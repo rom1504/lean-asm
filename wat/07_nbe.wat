@@ -85,9 +85,9 @@
     (local.set $p (call $nbe_alloc (i32.const 16)))
     (if (i32.eqz (local.get $p)) (then (return (i32.const 0))))
     (i32.store (local.get $p) (local.get $tag))
-    (i32.store (i32.add (local.get $p) (i32.const 4)) (local.get $a))
-    (i32.store (i32.add (local.get $p) (i32.const 8)) (local.get $b))
-    (i32.store (i32.add (local.get $p) (i32.const 12)) (local.get $c))
+    (i32.store offset=4 (local.get $p) (local.get $a))
+    (i32.store offset=8 (local.get $p) (local.get $b))
+    (i32.store offset=12 (local.get $p) (local.get $c))
     (local.get $p)
   )
 
@@ -97,25 +97,25 @@
     (local.set $p (call $nbe_alloc (i32.const 12)))
     (if (i32.eqz (local.get $p)) (then (return (i32.const 0))))
     (if (local.get $prev)
-      (then (local.set $depth (i32.add (i32.load (i32.add (local.get $prev) (i32.const 8))) (i32.const 1))))
+      (then (local.set $depth (i32.add (i32.load offset=8 (local.get $prev)) (i32.const 1))))
       (else (local.set $depth (i32.const 1)))
     )
     (i32.store (local.get $p) (local.get $prev))
-    (i32.store (i32.add (local.get $p) (i32.const 4)) (local.get $val))
-    (i32.store (i32.add (local.get $p) (i32.const 8)) (local.get $depth))
+    (i32.store offset=4 (local.get $p) (local.get $val))
+    (i32.store offset=8 (local.get $p) (local.get $depth))
     (local.get $p)
   )
 
   (func $nbe_env_lookup (param $env i32) (param $idx i32) (result i32)
     ;; Fast path for BVar(0)
     (if (i32.and (i32.eqz (local.get $idx)) (i32.ne (local.get $env) (i32.const 0)))
-      (then (return (i32.load (i32.add (local.get $env) (i32.const 4)))))
+      (then (return (i32.load offset=4 (local.get $env))))
     )
     (block $done
       (loop $lp
         (br_if $done (i32.eqz (local.get $env)))
         (if (i32.eqz (local.get $idx))
-          (then (return (i32.load (i32.add (local.get $env) (i32.const 4)))))
+          (then (return (i32.load offset=4 (local.get $env))))
         )
         (local.set $env (i32.load (local.get $env)))
         (local.set $idx (i32.sub (local.get $idx) (i32.const 1)))
@@ -134,15 +134,15 @@
 
   (func $nbe_vnat_is_big (param $v i32) (result i32)
     (local $eid i32)
-    (local.set $eid (i32.load (i32.add (local.get $v) (i32.const 4))))
+    (local.set $eid (i32.load offset=4 (local.get $v)))
     (if (i32.eqz (local.get $eid)) (then (return (i32.const 0))))
     (i32.gt_u (call $r2_expr_c (local.get $eid)) (i32.const 0))
   )
 
   (func $nbe_vnat_to_u64 (param $v i32) (result i64)
     (i64.or
-      (i64.extend_i32_u (i32.load (i32.add (local.get $v) (i32.const 8))))
-      (i64.shl (i64.extend_i32_u (i32.load (i32.add (local.get $v) (i32.const 12)))) (i64.const 32)))
+      (i64.extend_i32_u (i32.load offset=8 (local.get $v)))
+      (i64.shl (i64.extend_i32_u (i32.load offset=12 (local.get $v))) (i64.const 32)))
   )
 
   (func $nbe_vnat_from_u64 (param $u i64) (result i32)
@@ -168,11 +168,11 @@
 
   (func $nbe_vnat_to_expr (param $v i32) (result i32)
     (local $eid i32)
-    (local.set $eid (i32.load (i32.add (local.get $v) (i32.const 4))))
+    (local.set $eid (i32.load offset=4 (local.get $v)))
     (if (local.get $eid) (then (return (local.get $eid))))
     (call $expr_mk_lit_nat
-      (i32.load (i32.add (local.get $v) (i32.const 8)))
-      (i32.load (i32.add (local.get $v) (i32.const 12))))
+      (i32.load offset=8 (local.get $v))
+      (i32.load offset=12 (local.get $v)))
   )
 
   (func $nbe_vnat_succ (param $v i32) (result i32)
@@ -282,9 +282,9 @@
     (local $nargs i32)
     (local $new_ptr i32)
     (local $copy_bytes i32)
-    (local.set $did     (i32.load (i32.add (local.get $vc) (i32.const 4))))
-    (local.set $old_ptr (i32.load (i32.add (local.get $vc) (i32.const 8))))
-    (local.set $nargs   (i32.load (i32.add (local.get $vc) (i32.const 12))))
+    (local.set $did     (i32.load offset=4 (local.get $vc)))
+    (local.set $old_ptr (i32.load offset=8 (local.get $vc)))
+    (local.set $nargs   (i32.load offset=12 (local.get $vc)))
     ;; Layout: [lvls_off, lvls_len, arg0..arg_{nargs-1}, vx]
     (local.set $new_ptr (call $nbe_alloc (i32.shl (i32.add (local.get $nargs) (i32.const 3)) (i32.const 2))))
     (if (i32.eqz (local.get $new_ptr)) (then (return (i32.const 0))))
@@ -295,7 +295,7 @@
       )
       (else
         (i32.store (local.get $new_ptr) (i32.const 0))
-        (i32.store (i32.add (local.get $new_ptr) (i32.const 4)) (i32.const 0))
+        (i32.store offset=4 (local.get $new_ptr) (i32.const 0))
       )
     )
     (i32.store
@@ -337,6 +337,7 @@
     (local $r_addr i32)
     (local $r_nfields i32)
     (local $r_rhs i32)
+    (local $cf_start i32)
     (local $lvls_off i32)
     (local $lvls_len i32)
 
@@ -346,14 +347,14 @@
     (block $walk_done
       (loop $walk
         (br_if $walk_done (i32.ne (i32.load (local.get $cur)) (i32.const 5))) ;; VNeutralApp
-        (local.set $cur (i32.load (i32.add (local.get $cur) (i32.const 4))))
+        (local.set $cur (i32.load offset=4 (local.get $cur)))
         (local.set $depth (i32.add (local.get $depth) (i32.const 1)))
         (br $walk)
       )
     )
     ;; Head must be VNeutralConst (4) pointing to a Rec decl (kind == 8)
     (if (i32.ne (i32.load (local.get $cur)) (i32.const 4)) (then (return (i32.const 0))))
-    (local.set $did (call $env_find (i32.load (i32.add (local.get $cur) (i32.const 4)))))
+    (local.set $did (call $env_find (i32.load offset=4 (local.get $cur))))
     (if (i32.eqz (local.get $did)) (then (return (i32.const 0))))
     (if (i32.ne (call $r2_decl_kind (local.get $did)) (i32.const 8)) (then (return (i32.const 0))))
 
@@ -385,14 +386,14 @@
         (local.set $i (i32.sub (local.get $i) (i32.const 1)))
         (i32.store
           (i32.add (local.get $args_buf) (i32.shl (local.get $i) (i32.const 2)))
-          (i32.load (i32.add (local.get $cur) (i32.const 8))))
-        (local.set $cur (i32.load (i32.add (local.get $cur) (i32.const 4))))
+          (i32.load offset=8 (local.get $cur)))
+        (local.set $cur (i32.load offset=4 (local.get $cur)))
         (br $col)
       )
     )
     ;; $cur is now the VNeutralConst head again
-    (local.set $lvls_off  (i32.load (i32.add (local.get $cur) (i32.const 8))))
-    (local.set $lvls_len  (i32.load (i32.add (local.get $cur) (i32.const 12))))
+    (local.set $lvls_off  (i32.load offset=8 (local.get $cur)))
+    (local.set $lvls_len  (i32.load offset=12 (local.get $cur)))
     ;; Verify universe level arity matches Rec decl
     (if (i32.ne (local.get $lvls_len) (call $r2_decl_lparams_len (local.get $did)))
       (then
@@ -416,7 +417,7 @@
           (then
             (if (i32.and
                   (call $r2_name_is_nat_zero (i32.load (local.get $rules_off)))
-                  (call $r2_name_is_nat_succ (i32.load (i32.add (local.get $rules_off) (i32.const 12)))))
+                  (call $r2_name_is_nat_succ (i32.load offset=12 (local.get $rules_off))))
               (then
                 (local.set $n (call $nbe_vnat_to_u64 (local.get $vx)))
                 (if (i32.and (global.get $g_nbe_budgeted)
@@ -427,8 +428,8 @@
                     (return (i32.const 0))
                   )
                 )
-                (local.set $acc (i32.load (i32.add (local.get $args_buf) (i32.const 4))))     ;; zero minor
-                (local.set $succ_fn (i32.load (i32.add (local.get $args_buf) (i32.const 8)))) ;; succ minor
+                (local.set $acc (i32.load offset=4 (local.get $args_buf)))     ;; zero minor
+                (local.set $succ_fn (i32.load offset=8 (local.get $args_buf))) ;; succ minor
                 (local.set $k (i64.const 0))
                 (block $nrec_done
                   (loop $nrec
@@ -457,7 +458,7 @@
     )
 
     ;; --- General VCtor iota (Bool.rec, Prod.rec, List.rec, etc.) ---
-    (local.set $ctor_did  (i32.load (i32.add (local.get $vx) (i32.const 4))))
+    (local.set $ctor_did  (i32.load offset=4 (local.get $vx)))
     (local.set $ctor_name (call $nbe_decl_name (local.get $ctor_did)))
     (local.set $i (i32.const 0))
     (block $rsearch_done
@@ -466,11 +467,11 @@
         (local.set $r_addr (i32.add (local.get $rules_off) (i32.mul (local.get $i) (i32.const 12))))
         (if (i32.eq (i32.load (local.get $r_addr)) (local.get $ctor_name))
           (then
-            (local.set $r_nfields (i32.load (i32.add (local.get $r_addr) (i32.const 4))))
-            (local.set $r_rhs     (i32.load (i32.add (local.get $r_addr) (i32.const 8))))
+            (local.set $r_nfields (i32.load offset=4 (local.get $r_addr)))
+            (local.set $r_rhs     (i32.load offset=8 (local.get $r_addr)))
             (local.set $ctor_params (call $r2_decl_extra1 (local.get $ctor_did)))
             ;; Bounds check: VCtor must have at least ctor_params + r_nfields args
-            (if (i32.lt_u (i32.load (i32.add (local.get $vx) (i32.const 12)))
+            (if (i32.lt_u (i32.load offset=12 (local.get $vx))
                           (i32.add (local.get $ctor_params) (local.get $r_nfields)))
               (then
                 (global.set $g_nbe_ptr (local.get $saved_ptr))
@@ -493,91 +494,55 @@
                 (br $pmm_peel)
               )
             )
-            (local.set $ctor_args   (i32.load (i32.add (local.get $vx) (i32.const 8))))
+            (local.set $ctor_args (i32.load offset=8 (local.get $vx)))
+            (local.set $cf_start (i32.const 0))
             (if (i32.eq (local.get $i) (local.get $num_pmm))
               (then
-                ;; All pmm args peeled; now peel r_nfields ctor fields
-                (local.set $i (i32.const 0))
+                ;; All pmm args peeled; also peel r_nfields ctor fields
                 (block $cf_peel_done
                   (loop $cf_peel
-                    (br_if $cf_peel_done (i32.ge_u (local.get $i) (local.get $r_nfields)))
+                    (br_if $cf_peel_done (i32.ge_u (local.get $cf_start) (local.get $r_nfields)))
                     (br_if $cf_peel_done (i32.ne (call $r2_expr_tag (local.get $r_rhs)) (i32.const 5)))
                     (local.set $acc
                       (call $nbe_env_push
                         (local.get $acc)
                         (i32.load
-                          (i32.add
-                            (local.get $ctor_args)
-                            (i32.shl (i32.add (i32.add (local.get $ctor_params) (local.get $i)) (i32.const 2)) (i32.const 2))))))
+                          (i32.add (local.get $ctor_args)
+                            (i32.shl (i32.add (i32.add (local.get $ctor_params) (local.get $cf_start)) (i32.const 2)) (i32.const 2))))))
                     (local.set $r_rhs (call $r2_expr_c (local.get $r_rhs)))
-                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (local.set $cf_start (i32.add (local.get $cf_start) (i32.const 1)))
                     (br $cf_peel)
                   )
                 )
-                (if (local.get $lvls_len)
-                  (then
-                    (local.set $r_rhs
-                      (call $r2_subst_levels
-                        (local.get $r_rhs)
-                        (call $r2_decl_lparams_off (local.get $did))
-                        (local.get $lvls_off)
-                        (local.get $lvls_len)))
-                  )
-                )
-                (local.set $acc (call $nbe_eval_rec (local.get $r_rhs) (local.get $acc)))
-                ;; Apply any remaining unpeeled ctor fields
-                (block $cf_rem_done
-                  (loop $cf_rem
-                    (br_if $cf_rem_done (i32.ge_u (local.get $i) (local.get $r_nfields)))
-                    (local.set $acc
-                      (call $nbe_apply
-                        (local.get $acc)
-                        (i32.load
-                          (i32.add
-                            (local.get $ctor_args)
-                            (i32.shl (i32.add (i32.add (local.get $ctor_params) (local.get $i)) (i32.const 2)) (i32.const 2))))))
-                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                    (br $cf_rem)
-                  )
-                )
-                (return (local.get $acc))
               )
             )
-            ;; Fallback if fewer than num_pmm Lams in rhs
             (if (local.get $lvls_len)
               (then
                 (local.set $r_rhs
-                  (call $r2_subst_levels
-                    (local.get $r_rhs)
-                    (call $r2_decl_lparams_off (local.get $did))
-                    (local.get $lvls_off)
-                    (local.get $lvls_len)))
+                  (call $r2_subst_levels (local.get $r_rhs) (call $r2_decl_lparams_off (local.get $did)) (local.get $lvls_off) (local.get $lvls_len)))
               )
             )
             (local.set $acc (call $nbe_eval_rec (local.get $r_rhs) (local.get $acc)))
+            ;; Apply any remaining unpeeled pmm args
             (block $pmm_done
               (loop $pmm
                 (br_if $pmm_done (i32.ge_u (local.get $i) (local.get $num_pmm)))
-                (local.set $acc
-                  (call $nbe_apply
-                    (local.get $acc)
-                    (i32.load (i32.add (local.get $args_buf) (i32.shl (local.get $i) (i32.const 2))))))
+                (local.set $acc (call $nbe_apply (local.get $acc) (i32.load (i32.add (local.get $args_buf) (i32.shl (local.get $i) (i32.const 2))))))
                 (local.set $i (i32.add (local.get $i) (i32.const 1)))
                 (br $pmm)
               )
             )
-            (local.set $i (i32.const 0))
+            ;; Apply any remaining unpeeled ctor fields
             (block $cf_done
               (loop $cf
-                (br_if $cf_done (i32.ge_u (local.get $i) (local.get $r_nfields)))
+                (br_if $cf_done (i32.ge_u (local.get $cf_start) (local.get $r_nfields)))
                 (local.set $acc
                   (call $nbe_apply
                     (local.get $acc)
                     (i32.load
-                      (i32.add
-                        (local.get $ctor_args)
-                        (i32.shl (i32.add (i32.add (local.get $ctor_params) (local.get $i)) (i32.const 2)) (i32.const 2))))))
-                (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                      (i32.add (local.get $ctor_args)
+                        (i32.shl (i32.add (i32.add (local.get $ctor_params) (local.get $cf_start)) (i32.const 2)) (i32.const 2))))))
+                (local.set $cf_start (i32.add (local.get $cf_start) (i32.const 1)))
                 (br $cf)
               )
             )
@@ -614,8 +579,8 @@
       (then
         (return
           (call $nbe_eval_rec
-            (call $r2_expr_c (i32.load (i32.add (local.get $vf) (i32.const 4))))
-            (call $nbe_env_push (i32.load (i32.add (local.get $vf) (i32.const 8))) (local.get $vx))))
+            (call $r2_expr_c (i32.load offset=4 (local.get $vf)))
+            (call $nbe_env_push (i32.load offset=8 (local.get $vf)) (local.get $vx))))
       )
     )
 
@@ -624,10 +589,10 @@
       (then
         ;; Fast-path: Nat.succ on VNat
         (if (i32.and
-              (i32.eqz (i32.load (i32.add (local.get $vf) (i32.const 12))))
+              (i32.eqz (i32.load offset=12 (local.get $vf)))
               (i32.eq (i32.load (local.get $vx)) (i32.const 6)))
           (then
-            (if (call $r2_name_is_nat_succ (call $nbe_decl_name (i32.load (i32.add (local.get $vf) (i32.const 4)))))
+            (if (call $r2_name_is_nat_succ (call $nbe_decl_name (i32.load offset=4 (local.get $vf))))
               (then (return (call $nbe_vnat_succ (local.get $vx))))
             )
           )
@@ -640,10 +605,10 @@
     (if (i32.eq (local.get $tag) (i32.const 4))
       (then
         (if (i32.and
-              (i32.eqz (i32.load (i32.add (local.get $vf) (i32.const 12))))
+              (i32.eqz (i32.load offset=12 (local.get $vf)))
               (i32.eq (i32.load (local.get $vx)) (i32.const 6)))
           (then
-            (local.set $op (call $red_match_nat_op (i32.load (i32.add (local.get $vf) (i32.const 4)))))
+            (local.set $op (call $red_match_nat_op (i32.load offset=4 (local.get $vf))))
             (if (i32.eq (local.get $op) (i32.const 1)) (then (return (call $nbe_vnat_succ (local.get $vx)))))
             (if (i32.eq (local.get $op) (i32.const 2)) (then (return (call $nbe_vnat_pred (local.get $vx)))))
           )
@@ -656,23 +621,23 @@
     (if (i32.eq (local.get $tag) (i32.const 5))
       (then
         ;; Check binary Nat fast-paths (add=3, sub=4, mul=5, beq=10, ble=11)
-        (local.set $h (i32.load (i32.add (local.get $vf) (i32.const 4))))
+        (local.set $h (i32.load offset=4 (local.get $vf)))
         (if (i32.and
               (i32.eq (i32.load (local.get $h)) (i32.const 4))
-              (i32.eqz (i32.load (i32.add (local.get $h) (i32.const 12)))))
+              (i32.eqz (i32.load offset=12 (local.get $h))))
           (then
-            (local.set $op (call $red_match_nat_op (i32.load (i32.add (local.get $h) (i32.const 4)))))
+            (local.set $op (call $red_match_nat_op (i32.load offset=4 (local.get $h))))
             (if (i32.or
                   (i32.and (i32.ge_u (local.get $op) (i32.const 3)) (i32.le_u (local.get $op) (i32.const 5)))
                   (i32.or (i32.eq (local.get $op) (i32.const 10)) (i32.eq (local.get $op) (i32.const 11))))
               (then
-                (local.set $v1 (i32.load (i32.add (local.get $vf) (i32.const 8))))
+                (local.set $v1 (i32.load offset=8 (local.get $vf)))
                 (if (i32.and (i32.eq (i32.load (local.get $v1)) (i32.const 6))
                              (i32.eq (i32.load (local.get $vx)) (i32.const 6)))
                   (then (return (call $nbe_apply_nat_bin (local.get $op) (local.get $v1) (local.get $vx))))
                 )
                 ;; Symbolic fallback: if Nat.* is registered as a Def, unfold it
-                (local.set $did (call $env_find (i32.load (i32.add (local.get $h) (i32.const 4)))))
+                (local.set $did (call $env_find (i32.load offset=4 (local.get $h))))
                 (if (i32.and (i32.ne (local.get $did) (i32.const 0))
                              (i32.eq (call $r2_decl_kind (local.get $did)) (i32.const 2)))
                   (then
@@ -739,9 +704,9 @@
       ;; 0 = BVar (O(1) inline fast-path for BVar 0, walk env otherwise)
       (if (i32.eq (local.get $tag) (i32.const 0))
         (then
-          (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))
+          (local.set $a (i32.load offset=4 (local.get $eaddr)))
           (if (i32.and (i32.eqz (local.get $a)) (i32.ne (local.get $env) (i32.const 0)))
-            (then (return (i32.load (i32.add (local.get $env) (i32.const 4)))))
+            (then (return (i32.load offset=4 (local.get $env))))
           )
           (local.set $val (call $nbe_env_lookup (local.get $env) (local.get $a)))
           (if (local.get $val) (then (return (local.get $val))))
@@ -758,15 +723,15 @@
       ;; 4 = App (tail-call beta-reduction when vf is VClos!)
       (if (i32.eq (local.get $tag) (i32.const 4))
         (then
-          (local.set $vf (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (local.get $env)))
+          (local.set $vf (call $nbe_eval_rec (i32.load offset=4 (local.get $eaddr)) (local.get $env)))
           (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $vf))) (then (return (i32.const 0))))
-          (local.set $vx (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 8))) (local.get $env)))
+          (local.set $vx (call $nbe_eval_rec (i32.load offset=8 (local.get $eaddr)) (local.get $env)))
           (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $vx))) (then (return (i32.const 0))))
           (if (i32.eq (i32.load (local.get $vf)) (i32.const 1)) ;; VClos
             (then
-              (local.set $env (call $nbe_env_push (i32.load (i32.add (local.get $vf) (i32.const 8))) (local.get $vx)))
+              (local.set $env (call $nbe_env_push (i32.load offset=8 (local.get $vf)) (local.get $vx)))
               (if (i32.eqz (local.get $env)) (then (return (i32.const 0))))
-              (local.set $e (call $r2_expr_c (i32.load (i32.add (local.get $vf) (i32.const 4)))))
+              (local.set $e (call $r2_expr_c (i32.load offset=4 (local.get $vf))))
               (br $eval_lp)
             )
           )
@@ -782,11 +747,11 @@
       ;; 7 = LetE -> zeta via env extension (tail-loop!)
       (if (i32.eq (local.get $tag) (i32.const 7))
         (then
-          (local.set $val (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $env)))
+          (local.set $val (call $nbe_eval_rec (i32.load offset=12 (local.get $eaddr)) (local.get $env)))
           (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $val))) (then (return (i32.const 0))))
           (local.set $env (call $nbe_env_push (local.get $env) (local.get $val)))
           (if (i32.eqz (local.get $env)) (then (return (i32.const 0))))
-          (local.set $e (i32.load (i32.add (local.get $eaddr) (i32.const 16))))
+          (local.set $e (i32.load offset=16 (local.get $eaddr)))
           (br $eval_lp)
         )
       )
@@ -794,9 +759,9 @@
       ;; 3 = Const (delta unfolding for reducible Defs, Nat.zero, Ctor, NeutralConst)
       (if (i32.eq (local.get $tag) (i32.const 3))
         (then
-          (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))  ;; name
-          (local.set $b (i32.load (i32.add (local.get $eaddr) (i32.const 8))))  ;; lvls_off
-          (local.set $c (i32.load (i32.add (local.get $eaddr) (i32.const 12)))) ;; lvls_len
+          (local.set $a (i32.load offset=4 (local.get $eaddr)))  ;; name
+          (local.set $b (i32.load offset=8 (local.get $eaddr)))  ;; lvls_off
+          (local.set $c (i32.load offset=12 (local.get $eaddr))) ;; lvls_len
 
           (if (i32.eqz (local.get $c))
             (then
@@ -869,7 +834,7 @@
                       (local.set $val (call $nbe_alloc (i32.const 8)))
                       (if (i32.eqz (local.get $val)) (then (return (i32.const 0))))
                       (i32.store (local.get $val) (local.get $b))
-                      (i32.store (i32.add (local.get $val) (i32.const 4)) (local.get $c))
+                      (i32.store offset=4 (local.get $val) (local.get $c))
                       (return (call $nbe_mk_val (i32.const 7) (local.get $did) (local.get $val) (i32.const 0)))
                     )
                     (else
@@ -891,7 +856,7 @@
 
       ;; 2 = Sort -> VSort
       (if (i32.eq (local.get $tag) (i32.const 2))
-        (then (return (call $nbe_mk_val (i32.const 0) (i32.load (i32.add (local.get $eaddr) (i32.const 4))) (i32.const 0) (i32.const 0))))
+        (then (return (call $nbe_mk_val (i32.const 0) (i32.load offset=4 (local.get $eaddr)) (i32.const 0) (i32.const 0))))
       )
 
       ;; 6 = ForallE -> VPi(e, env)
@@ -902,22 +867,22 @@
       ;; 10 = Proj -> fast field extraction on matching VCtor
       (if (i32.eq (local.get $tag) (i32.const 10))
         (then
-          (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))  ;; sname
-          (local.set $b (i32.load (i32.add (local.get $eaddr) (i32.const 8))))  ;; idx
-          (local.set $val (call $nbe_eval_rec (i32.load (i32.add (local.get $eaddr) (i32.const 12))) (local.get $env)))
+          (local.set $a (i32.load offset=4 (local.get $eaddr)))  ;; sname
+          (local.set $b (i32.load offset=8 (local.get $eaddr)))  ;; idx
+          (local.set $val (call $nbe_eval_rec (i32.load offset=12 (local.get $eaddr)) (local.get $env)))
           (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $val))) (then (return (i32.const 0))))
           (if (i32.eq (i32.load (local.get $val)) (i32.const 7)) ;; VCtor
             (then
-              (local.set $did (i32.load (i32.add (local.get $val) (i32.const 4))))
+              (local.set $did (i32.load offset=4 (local.get $val)))
               (if (i32.eq (call $r2_decl_value (local.get $did)) (local.get $a))
                 (then
                   (local.set $c (i32.add (call $r2_decl_extra1 (local.get $did)) (local.get $b)))
-                  (if (i32.lt_u (local.get $c) (i32.load (i32.add (local.get $val) (i32.const 12))))
+                  (if (i32.lt_u (local.get $c) (i32.load offset=12 (local.get $val)))
                     (then
                       (return
                         (i32.load
                           (i32.add
-                            (i32.load (i32.add (local.get $val) (i32.const 8)))
+                            (i32.load offset=8 (local.get $val))
                             (i32.shl (i32.add (local.get $c) (i32.const 2)) (i32.const 2)))))
                     )
                   )
@@ -944,7 +909,7 @@
               (return (i32.const 0))
             )
           )
-          (local.set $a (i32.load (i32.add (local.get $eaddr) (i32.const 4))))
+          (local.set $a (i32.load offset=4 (local.get $eaddr)))
           (local.set $val (call $lctx_get_val (local.get $a)))
           (if (local.get $val)
             (then
@@ -960,7 +925,7 @@
       ;; 11 = MData -> strip (tail-loop!)
       (if (i32.eq (local.get $tag) (i32.const 11))
         (then
-          (local.set $e (i32.load (i32.add (local.get $eaddr) (i32.const 4))))
+          (local.set $e (i32.load offset=4 (local.get $eaddr)))
           (br $eval_lp)
         )
       )
@@ -1008,9 +973,9 @@
 
     (if (i32.eqz (local.get $val)) (then (return (i32.const 0))))
     (local.set $tag (i32.load (local.get $val)))
-    (local.set $a   (i32.load (i32.add (local.get $val) (i32.const 4))))
-    (local.set $b   (i32.load (i32.add (local.get $val) (i32.const 8))))
-    (local.set $c   (i32.load (i32.add (local.get $val) (i32.const 12))))
+    (local.set $a   (i32.load offset=4 (local.get $val)))
+    (local.set $b   (i32.load offset=8 (local.get $val)))
+    (local.set $c   (i32.load offset=12 (local.get $val)))
 
     ;; 0 = VSort(lvl)
     (if (i32.eq (local.get $tag) (i32.const 0))
@@ -1089,7 +1054,7 @@
         (if (local.get $b)
           (then
             (local.set $lvls_off (i32.load (local.get $b)))
-            (local.set $lvls_len (i32.load (i32.add (local.get $b) (i32.const 4))))
+            (local.set $lvls_len (i32.load offset=4 (local.get $b)))
           )
           (else
             (local.set $lvls_off (i32.const 0))
@@ -1200,10 +1165,10 @@
         ;; Fast syntactic identity & domain check when both are VClos
         (if (i32.and (i32.eq (local.get $t1) (i32.const 1)) (i32.eq (local.get $t2) (i32.const 1)))
           (then
-            (local.set $a1 (i32.load (i32.add (local.get $v1) (i32.const 4))))
-            (local.set $b1 (i32.load (i32.add (local.get $v1) (i32.const 8))))
-            (local.set $a2 (i32.load (i32.add (local.get $v2) (i32.const 4))))
-            (local.set $b2 (i32.load (i32.add (local.get $v2) (i32.const 8))))
+            (local.set $a1 (i32.load offset=4 (local.get $v1)))
+            (local.set $b1 (i32.load offset=8 (local.get $v1)))
+            (local.set $a2 (i32.load offset=4 (local.get $v2)))
+            (local.set $b2 (i32.load offset=8 (local.get $v2)))
             (if (i32.and (i32.eq (local.get $a1) (local.get $a2)) (i32.eq (local.get $b1) (local.get $b2)))
               (then (return (i32.const 1)))
             )
@@ -1233,12 +1198,12 @@
 
     (if (i32.ne (local.get $t1) (local.get $t2)) (then (return (i32.const 0))))
 
-    (local.set $a1 (i32.load (i32.add (local.get $v1) (i32.const 4))))
-    (local.set $b1 (i32.load (i32.add (local.get $v1) (i32.const 8))))
-    (local.set $c1 (i32.load (i32.add (local.get $v1) (i32.const 12))))
-    (local.set $a2 (i32.load (i32.add (local.get $v2) (i32.const 4))))
-    (local.set $b2 (i32.load (i32.add (local.get $v2) (i32.const 8))))
-    (local.set $c2 (i32.load (i32.add (local.get $v2) (i32.const 12))))
+    (local.set $a1 (i32.load offset=4 (local.get $v1)))
+    (local.set $b1 (i32.load offset=8 (local.get $v1)))
+    (local.set $c1 (i32.load offset=12 (local.get $v1)))
+    (local.set $a2 (i32.load offset=4 (local.get $v2)))
+    (local.set $b2 (i32.load offset=8 (local.get $v2)))
+    (local.set $c2 (i32.load offset=12 (local.get $v2)))
 
     ;; 6 = VNat
     (if (i32.eq (local.get $t1) (i32.const 6))
@@ -1314,11 +1279,11 @@
         )
         ;; Compare universe levels if present
         (if (local.get $b1)
-          (then (local.set $l1 (i32.load (i32.add (local.get $b1) (i32.const 4)))))
+          (then (local.set $l1 (i32.load offset=4 (local.get $b1))))
           (else (local.set $l1 (i32.const 0)))
         )
         (if (local.get $b2)
-          (then (local.set $l2 (i32.load (i32.add (local.get $b2) (i32.const 4)))))
+          (then (local.set $l2 (i32.load offset=4 (local.get $b2))))
           (else (local.set $l2 (i32.const 0)))
         )
         (if (i32.ne (local.get $l1) (local.get $l2)) (then (return (i32.const 0))))

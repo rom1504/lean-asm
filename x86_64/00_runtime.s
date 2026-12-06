@@ -1724,6 +1724,8 @@ par_precheck_decls_lt:
     shl     edi, 20
     or      edx, edi
     jmp     .Lpdl_store
+.Lpdl_bind:
+    add     rax, 4
 .Lpdl_app:
     mov     ecx, [r15 + rax + 0x06800000 + 4]
     lea     edx, [ecx - (0x04000000 - 23068670)]
@@ -1731,26 +1733,6 @@ par_precheck_decls_lt:
     cmovae  ecx, edx
     mov     edx, [r15 + rcx * 4 + 0x5C000000]
     mov     ecx, [r15 + rax + 0x06800000 + 8]
-    lea     esi, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, esi
-    mov     esi, [r15 + rcx * 4 + 0x5C000000]
-    mov     edi, edx
-    or      edi, esi
-    and     edi, 0xFFF00000
-    and     edx, 0x000FFFFF
-    and     esi, 0x000FFFFF
-    cmp     edx, esi
-    cmovb   edx, esi
-    or      edx, edi
-    jmp     .Lpdl_store
-.Lpdl_bind:
-    mov     ecx, [r15 + rax + 0x06800000 + 8]
-    lea     edx, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, edx
-    mov     edx, [r15 + rcx * 4 + 0x5C000000]
-    mov     ecx, [r15 + rax + 0x06800000 + 12]
     lea     esi, [ecx - (0x04000000 - 23068670)]
     cmp     ecx, 0x04000000
     cmovae  ecx, esi

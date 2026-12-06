@@ -93,81 +93,58 @@
 
   ;; ---------------------------------------------------------------------------
 
-  ;; Name string matching helpers
-  (func $vm_str_eq3 (param $s i32) (param $b0 i32) (param $b1 i32) (param $b2 i32) (result i32)
-    (if (i32.ne (i32.load (local.get $s)) (i32.const 3)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load8_u (i32.add (local.get $s) (i32.const 4))) (local.get $b0)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load8_u (i32.add (local.get $s) (i32.const 5))) (local.get $b1)) (then (return (i32.const 0))))
-    (i32.eq (i32.load8_u (i32.add (local.get $s) (i32.const 6))) (local.get $b2))
-  )
-
-  (func $vm_str_eq4 (param $s i32) (param $word i32) (result i32)
-    (if (i32.ne (i32.load (local.get $s)) (i32.const 4)) (then (return (i32.const 0))))
-    (i32.eq (i32.load (i32.add (local.get $s) (i32.const 4))) (local.get $word))
-  )
-
-  (func $vm_str_eq5 (param $s i32) (param $w0 i32) (param $b4 i32) (result i32)
-    (if (i32.ne (i32.load (local.get $s)) (i32.const 5)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load (i32.add (local.get $s) (i32.const 4))) (local.get $w0)) (then (return (i32.const 0))))
-    (i32.eq (i32.load8_u (i32.add (local.get $s) (i32.const 8))) (local.get $b4))
-  )
-
-  (func $vm_name_is_nat (param $nid i32) (result i32)
+  ;; If $nid is a 1-component Name.str(anonymous, s), return string ptr s, else 0.
+  (func $vm_name_root_str (param $nid i32) (result i32)
     (local $addr i32)
     (if (i32.eqz (local.get $nid)) (then (return (i32.const 0))))
     (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $nid) (i32.const 4))))
-    (if (i32.ne (i32.load (local.get $addr)) (i32.const 1)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load (i32.add (local.get $addr) (i32.const 4))) (i32.const 0)) (then (return (i32.const 0))))
-    ;; "Nat" = 'N'(78) 'a'(97) 't'(116)
-    (call $vm_str_eq3 (i32.load (i32.add (local.get $addr) (i32.const 8))) (i32.const 78) (i32.const 97) (i32.const 116))
-  )
-
-  (func $vm_name_is_bool (param $nid i32) (result i32)
-    (local $addr i32)
-    (if (i32.eqz (local.get $nid)) (then (return (i32.const 0))))
-    (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $nid) (i32.const 4))))
-    (if (i32.ne (i32.load (local.get $addr)) (i32.const 1)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load (i32.add (local.get $addr) (i32.const 4))) (i32.const 0)) (then (return (i32.const 0))))
-    ;; "Bool" = 0x6C6F6F42
-    (call $vm_str_eq4 (i32.load (i32.add (local.get $addr) (i32.const 8))) (i32.const 0x6C6F6F42))
+    (if (i32.or (i32.ne (i32.load (local.get $addr)) (i32.const 1))
+                (i32.ne (i32.load offset=4 (local.get $addr)) (i32.const 0)))
+      (then (return (i32.const 0)))
+    )
+    (i32.load offset=8 (local.get $addr))
   )
 
   ;; Match Nat.<op>:
   ;;   1=zero, 2=succ, 3=pred, 4=add, 5=sub, 6=mul, 7=div, 8=mod, 9=beq, 10=ble, 11=rec
-  ;;   12=pow, 13=gcd, 14=land, 15=lor, 16=xor, 17=shiftLeft, 18=shiftRight
-  ;;   0 = no match
+  ;;   12=pow, 13=gcd, 14=land, 15=lor, 16=xor, 17=shiftLeft, 18=shiftRight; 0=none
   (func $vm_match_nat_name (param $nid i32) (result i32)
     (local $addr i32)
     (local $s i32)
     (local $len i32)
     (local $w0 i32)
-    (local $w1 i32)
     (if (i32.eqz (local.get $nid)) (then (return (i32.const 0))))
     (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $nid) (i32.const 4))))
     (if (i32.ne (i32.load (local.get $addr)) (i32.const 1)) (then (return (i32.const 0))))
-    (if (i32.eqz (call $vm_name_is_nat (i32.load (i32.add (local.get $addr) (i32.const 4))))) (then (return (i32.const 0))))
-    (local.set $s (i32.load (i32.add (local.get $addr) (i32.const 8))))
+    (local.set $s (call $vm_name_root_str (i32.load offset=4 (local.get $addr))))
+    (if (i32.or (i32.eqz (local.get $s))
+                (i32.or (i32.ne (i32.load (local.get $s)) (i32.const 3))
+                        (i32.ne (i32.and (i32.load offset=4 align=1 (local.get $s)) (i32.const 0xFFFFFF)) (i32.const 0x74614E)))) ;; "Nat"
+      (then (return (i32.const 0)))
+    )
+    (local.set $s (i32.load offset=8 (local.get $addr)))
     (local.set $len (i32.load (local.get $s)))
     (if (i32.eq (local.get $len) (i32.const 3))
       (then
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 97)  (i32.const 100) (i32.const 100)) (then (return (i32.const 4))))  ;; add
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 115) (i32.const 117) (i32.const 98))  (then (return (i32.const 5))))  ;; sub
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 109) (i32.const 117) (i32.const 108)) (then (return (i32.const 6))))  ;; mul
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 100) (i32.const 105) (i32.const 118)) (then (return (i32.const 7))))  ;; div
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 109) (i32.const 111) (i32.const 100)) (then (return (i32.const 8))))  ;; mod
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 98)  (i32.const 101) (i32.const 113)) (then (return (i32.const 9))))  ;; beq
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 98)  (i32.const 108) (i32.const 101)) (then (return (i32.const 10)))) ;; ble
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 114) (i32.const 101) (i32.const 99))  (then (return (i32.const 11)))) ;; rec
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 112) (i32.const 111) (i32.const 119)) (then (return (i32.const 12)))) ;; pow
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 103) (i32.const 99)  (i32.const 100)) (then (return (i32.const 13)))) ;; gcd
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 108) (i32.const 111) (i32.const 114)) (then (return (i32.const 15)))) ;; lor
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 120) (i32.const 111) (i32.const 114)) (then (return (i32.const 16)))) ;; xor
+        (local.set $w0 (i32.and (i32.load offset=4 align=1 (local.get $s)) (i32.const 0xFFFFFF)))
+        (if (i32.eq (local.get $w0) (i32.const 0x646461)) (then (return (i32.const 4))))  ;; add
+        (if (i32.eq (local.get $w0) (i32.const 0x627573)) (then (return (i32.const 5))))  ;; sub
+        (if (i32.eq (local.get $w0) (i32.const 0x6C756D)) (then (return (i32.const 6))))  ;; mul
+        (if (i32.eq (local.get $w0) (i32.const 0x766964)) (then (return (i32.const 7))))  ;; div
+        (if (i32.eq (local.get $w0) (i32.const 0x646F6D)) (then (return (i32.const 8))))  ;; mod
+        (if (i32.eq (local.get $w0) (i32.const 0x716562)) (then (return (i32.const 9))))  ;; beq
+        (if (i32.eq (local.get $w0) (i32.const 0x656C62)) (then (return (i32.const 10)))) ;; ble
+        (if (i32.eq (local.get $w0) (i32.const 0x636572)) (then (return (i32.const 11)))) ;; rec
+        (if (i32.eq (local.get $w0) (i32.const 0x776F70)) (then (return (i32.const 12)))) ;; pow
+        (if (i32.eq (local.get $w0) (i32.const 0x646367)) (then (return (i32.const 13)))) ;; gcd
+        (if (i32.eq (local.get $w0) (i32.const 0x726F6C)) (then (return (i32.const 15)))) ;; lor
+        (if (i32.eq (local.get $w0) (i32.const 0x726F78)) (then (return (i32.const 16)))) ;; xor
         (return (i32.const 0))
       )
     )
     (if (i32.eq (local.get $len) (i32.const 4))
       (then
-        (local.set $w0 (i32.load (i32.add (local.get $s) (i32.const 4))))
+        (local.set $w0 (i32.load offset=4 (local.get $s)))
         (if (i32.eq (local.get $w0) (i32.const 0x6F72657A)) (then (return (i32.const 1))))  ;; zero
         (if (i32.eq (local.get $w0) (i32.const 0x63637573)) (then (return (i32.const 2))))  ;; succ
         (if (i32.eq (local.get $w0) (i32.const 0x64657270)) (then (return (i32.const 3))))  ;; pred
@@ -177,14 +154,8 @@
     )
     (if (i32.eq (local.get $len) (i32.const 9))
       (then
-        ;; "shiftLeft": "shif"=0x66696873, "tLef"=0x66654C74, 't'=116
-        (local.set $w0 (i32.load (i32.add (local.get $s) (i32.const 4))))
-        (local.set $w1 (i32.load (i32.add (local.get $s) (i32.const 8))))
-        (if (i32.and
-              (i32.eq (local.get $w0) (i32.const 0x66696873))
-              (i32.and
-                (i32.eq (local.get $w1) (i32.const 0x66654C74))
-                (i32.eq (i32.load8_u (i32.add (local.get $s) (i32.const 12))) (i32.const 116))))
+        (if (i32.and (i64.eq (i64.load offset=4 align=1 (local.get $s)) (i64.const 0x66654C7466696873))
+                     (i32.eq (i32.load8_u offset=12 (local.get $s)) (i32.const 116))) ;; "shiftLeft"
           (then (return (i32.const 17)))
         )
         (return (i32.const 0))
@@ -192,16 +163,8 @@
     )
     (if (i32.eq (local.get $len) (i32.const 10))
       (then
-        ;; "shiftRight": "shif"=0x66696873, "tRig"=0x67695274, 'h'=104, 't'=116
-        (local.set $w0 (i32.load (i32.add (local.get $s) (i32.const 4))))
-        (local.set $w1 (i32.load (i32.add (local.get $s) (i32.const 8))))
-        (if (i32.and
-              (i32.eq (local.get $w0) (i32.const 0x66696873))
-              (i32.and
-                (i32.eq (local.get $w1) (i32.const 0x67695274))
-                (i32.and
-                  (i32.eq (i32.load8_u (i32.add (local.get $s) (i32.const 12))) (i32.const 104))
-                  (i32.eq (i32.load8_u (i32.add (local.get $s) (i32.const 13))) (i32.const 116)))))
+        (if (i32.and (i64.eq (i64.load offset=4 align=1 (local.get $s)) (i64.const 0x6769527466696873))
+                     (i32.eq (i32.load16_u offset=12 align=1 (local.get $s)) (i32.const 0x7468))) ;; "shiftRight"
           (then (return (i32.const 18)))
         )
       )
@@ -217,32 +180,26 @@
     (if (i32.eqz (local.get $nid)) (then (return (i32.const 0))))
     (local.set $addr (i32.add (i32.const 0x02000000) (i32.shl (local.get $nid) (i32.const 4))))
     (if (i32.ne (i32.load (local.get $addr)) (i32.const 1)) (then (return (i32.const 0))))
-    (if (i32.eqz (call $vm_name_is_bool (i32.load (i32.add (local.get $addr) (i32.const 4))))) (then (return (i32.const 0))))
-    (local.set $s (i32.load (i32.add (local.get $addr) (i32.const 8))))
+    (local.set $s (call $vm_name_root_str (i32.load offset=4 (local.get $addr))))
+    (if (i32.or (i32.eqz (local.get $s))
+                (i32.or (i32.ne (i32.load (local.get $s)) (i32.const 4))
+                        (i32.ne (i32.load offset=4 (local.get $s)) (i32.const 0x6C6F6F42)))) ;; "Bool"
+      (then (return (i32.const 0)))
+    )
+    (local.set $s (i32.load offset=8 (local.get $addr)))
     (local.set $len (i32.load (local.get $s)))
-    (if (i32.eq (local.get $len) (i32.const 5))
-      (then
-        ;; "fals" = 0x736C6166, 'e' = 101
-        (if (call $vm_str_eq5 (local.get $s) (i32.const 0x736C6166) (i32.const 101))
-          (then (return (i32.const 1)))
-        )
-      )
+    (if (i32.and (i32.eq (local.get $len) (i32.const 5))
+                 (i32.and (i32.eq (i32.load offset=4 (local.get $s)) (i32.const 0x736C6166))
+                          (i32.eq (i32.load8_u offset=8 (local.get $s)) (i32.const 101))))
+      (then (return (i32.const 1))) ;; "false"
     )
-    (if (i32.eq (local.get $len) (i32.const 4))
-      (then
-        ;; "true" = 0x65757274
-        (if (call $vm_str_eq4 (local.get $s) (i32.const 0x65757274))
-          (then (return (i32.const 2)))
-        )
-      )
+    (if (i32.and (i32.eq (local.get $len) (i32.const 4))
+                 (i32.eq (i32.load offset=4 (local.get $s)) (i32.const 0x65757274)))
+      (then (return (i32.const 2))) ;; "true"
     )
-    (if (i32.eq (local.get $len) (i32.const 3))
-      (then
-        ;; "rec"
-        (if (call $vm_str_eq3 (local.get $s) (i32.const 114) (i32.const 101) (i32.const 99))
-          (then (return (i32.const 3)))
-        )
-      )
+    (if (i32.and (i32.eq (local.get $len) (i32.const 3))
+                 (i32.eq (i32.and (i32.load offset=4 align=1 (local.get $s)) (i32.const 0xFFFFFF)) (i32.const 0x636572)))
+      (then (return (i32.const 3))) ;; "rec"
     )
     (i32.const 0)
   )
@@ -310,6 +267,35 @@
     (i32.const 1)
   )
 
+  ;; Compile a closure body with given arity (1 or 2) and emit OP_MAKE_CLOS. Returns 1 on ok, 0 on fail.
+  (func $vm_compile_clos (param $body i32) (param $arity i32) (param $lam_expr i32) (param $depth i32) (result i32)
+    (local $lbr i32)
+    (local $ncap i32)
+    (local $patch i32)
+    (local $body_off i32)
+    (local.set $lbr (call $r2_expr_lbr (local.get $body)))
+    (if (i32.gt_u (local.get $lbr) (local.get $arity))
+      (then
+        (local.set $ncap (i32.sub (local.get $lbr) (local.get $arity)))
+        (if (i32.gt_u (local.get $ncap) (local.get $depth))
+          (then (local.set $ncap (local.get $depth)))
+        )
+      )
+    )
+    (drop (call $vm_emit (i32.const 23))) ;; OP_JMP <after_body>
+    (local.set $patch (call $vm_emit (i32.const 0)))
+    (local.set $body_off (global.get $vm_code_ptr))
+    (if (i32.eqz (call $vm_compile_node (local.get $body) (i32.add (local.get $ncap) (local.get $arity))))
+      (then (return (i32.const 0)))
+    )
+    (drop (call $vm_emit (i32.const 6))) ;; OP_RET
+    (i32.store (local.get $patch) (global.get $vm_code_ptr))
+    (call $vm_emit2 (i32.const 4) (local.get $body_off)) ;; OP_MAKE_CLOS <body_off> <ncap> <arity> <lam_expr>
+    (call $vm_emit2 (local.get $ncap) (local.get $arity))
+    (drop (call $vm_emit (local.get $lam_expr)))
+    (i32.eqz (global.get $vm_err))
+  )
+
   ;; ---------------------------------------------------------------------------
   ;; Compiler: Lean Expr -> flat stack-machine bytecode
   ;; ---------------------------------------------------------------------------
@@ -334,10 +320,7 @@
     (local $ntotal i32)
     (local $patch1 i32)
     (local $patch2 i32)
-    (local $body_off i32)
     (local $body i32)
-    (local $lbr i32)
-    (local $ncap i32)
     (local $nbound i32)
     (local $arg_idx i32)
     (local $false_idx i32)
@@ -415,35 +398,7 @@
     ;; 5 = Lam (name=a, dom=b, body=c, binfo=d)
     (if (i32.eq (local.get $tag) (i32.const 5))
       (then
-        (local.set $body (call $r2_expr_c (local.get $e)))
-        (local.set $lbr (call $r2_expr_lbr (local.get $body)))
-        (if (i32.gt_u (local.get $lbr) (i32.const 1))
-          (then
-            (local.set $ncap (i32.sub (local.get $lbr) (i32.const 1)))
-            (if (i32.gt_u (local.get $ncap) (local.get $depth))
-              (then (local.set $ncap (local.get $depth)))
-            )
-          )
-          (else (local.set $ncap (i32.const 0)))
-        )
-        ;; Emit OP_JMP <after_body>
-        (drop (call $vm_emit (i32.const 23)))
-        (local.set $patch1 (call $vm_emit (i32.const 0)))
-        (local.set $body_off (global.get $vm_code_ptr))
-        ;; Compile lambda body at depth = ncap + 1
-        (if (i32.eqz (call $vm_compile_node (local.get $body) (i32.add (local.get $ncap) (i32.const 1))))
-          (then (return (i32.const 0)))
-        )
-        (drop (call $vm_emit (i32.const 6))) ;; OP_RET
-        ;; Patch jump target to here
-        (i32.store (local.get $patch1) (global.get $vm_code_ptr))
-        ;; Emit OP_MAKE_CLOS <body_off> <ncap> <arity=1> <lam_expr>
-        (drop (call $vm_emit (i32.const 4)))
-        (drop (call $vm_emit (local.get $body_off)))
-        (drop (call $vm_emit (local.get $ncap)))
-        (drop (call $vm_emit (i32.const 1)))
-        (drop (call $vm_emit (local.get $e)))
-        (return (i32.eqz (global.get $vm_err)))
+        (return (call $vm_compile_clos (call $r2_expr_c (local.get $e)) (i32.const 1) (local.get $e) (local.get $depth)))
       )
     )
 
@@ -515,6 +470,7 @@
         )
 
         (block $app_fail
+        (block $app_ok
           ;; Case A: Syntactic beta-redex head == Lam (tag 5) with nargs >= 1
           (if (i32.and (i32.eq (local.get $tag) (i32.const 5)) (i32.gt_u (local.get $nargs) (i32.const 0)))
             (then
@@ -542,8 +498,7 @@
               (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (local.get $arg_idx) (local.get $nargs) (local.get $depth)))
                 (then (br $app_fail))
               )
-              (global.set $vm_comp_sp (local.get $sp_base))
-              (return (i32.eqz (global.get $vm_err)))
+              (br $app_ok)
             )
           )
 
@@ -559,8 +514,7 @@
                            (i32.and (i32.eqz (local.get $lvls_len)) (i32.eqz (local.get $nargs))))
                 (then
                   (call $vm_emit2 (i32.const 1) (i32.const 0)) ;; OP_PUSH_NAT 0
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -573,8 +527,7 @@
                   (if (i32.eqz (call $vm_compile_node (i32.load (local.get $sp_base)) (local.get $depth))) (then (br $app_fail)))
                   (drop (call $vm_emit (select (i32.const 15) (i32.const 16) (i32.eq (local.get $nat_k) (i32.const 2)))))
                   (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 1) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -591,8 +544,7 @@
                             (i32.add (local.get $nat_k) (i32.const 14))
                             (i32.le_u (local.get $nat_k) (i32.const 10)))))
                   (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 2) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -604,26 +556,9 @@
                   (if (i32.and (i32.eq (call $r2_expr_tag (local.get $arg)) (i32.const 5))
                                (i32.eq (call $r2_expr_tag (call $r2_expr_c (local.get $arg))) (i32.const 5)))
                     (then
-                      (local.set $body (call $r2_expr_c (call $r2_expr_c (local.get $arg))))
-                      (local.set $lbr (call $r2_expr_lbr (local.get $body)))
-                      (if (i32.gt_u (local.get $lbr) (i32.const 2))
-                        (then
-                          (local.set $ncap (i32.sub (local.get $lbr) (i32.const 2)))
-                          (if (i32.gt_u (local.get $ncap) (local.get $depth)) (then (local.set $ncap (local.get $depth))))
-                        )
-                        (else (local.set $ncap (i32.const 0)))
+                      (if (i32.eqz (call $vm_compile_clos (call $r2_expr_c (call $r2_expr_c (local.get $arg))) (i32.const 2) (local.get $arg) (local.get $depth)))
+                        (then (br $app_fail))
                       )
-                      (drop (call $vm_emit (i32.const 23))) ;; OP_JMP <after_step>
-                      (local.set $patch1 (call $vm_emit (i32.const 0)))
-                      (local.set $body_off (global.get $vm_code_ptr))
-                      (if (i32.eqz (call $vm_compile_node (local.get $body) (i32.add (local.get $ncap) (i32.const 2)))) (then (br $app_fail)))
-                      (drop (call $vm_emit (i32.const 6))) ;; OP_RET
-                      (i32.store (local.get $patch1) (global.get $vm_code_ptr))
-                      (drop (call $vm_emit (i32.const 4)))
-                      (drop (call $vm_emit (local.get $body_off)))
-                      (drop (call $vm_emit (local.get $ncap)))
-                      (drop (call $vm_emit (i32.const 2)))
-                      (drop (call $vm_emit (local.get $arg)))
                     )
                     (else
                       (if (i32.eqz (call $vm_compile_node (local.get $arg) (local.get $depth))) (then (br $app_fail)))
@@ -632,8 +567,7 @@
                   (if (i32.eqz (call $vm_compile_node (i32.load offset=12 (local.get $sp_base)) (local.get $depth))) (then (br $app_fail)))
                   (drop (call $vm_emit (i32.const 17))) ;; OP_NAT_REC
                   (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 4) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -644,8 +578,7 @@
                                     (i32.or (i32.eq (local.get $bool_k) (i32.const 1)) (i32.eq (local.get $bool_k) (i32.const 2)))))
                 (then
                   (call $vm_emit2 (i32.const 24) (i32.sub (local.get $bool_k) (i32.const 1))) ;; OP_PUSH_BOOL 0|1
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -671,8 +604,7 @@
                   (if (i32.eqz (call $vm_compile_node (i32.load (i32.add (local.get $sp_base) (i32.shl (local.get $false_idx) (i32.const 2)))) (local.get $depth))) (then (br $app_fail)))
                   (i32.store (local.get $patch2) (global.get $vm_code_ptr))
                   (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 4) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                  (global.set $vm_comp_sp (local.get $sp_base))
-                  (return (i32.eqz (global.get $vm_err)))
+                  (br $app_ok)
                 )
               )
 
@@ -709,8 +641,7 @@
                         )
                       )
                       (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 0) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                      (global.set $vm_comp_sp (local.get $sp_base))
-                      (return (i32.eqz (global.get $vm_err)))
+                      (br $app_ok)
                     )
                   )
 
@@ -733,12 +664,10 @@
                               (br $ct_args_lp)
                             )
                           )
-                          (drop (call $vm_emit (i32.const 19)))
-                          (drop (call $vm_emit (local.get $cur)))
+                          (call $vm_emit2 (i32.const 19) (local.get $cur))
                           (drop (call $vm_emit (i32.or (i32.shl (local.get $nparams) (i32.const 16)) (local.get $nfields))))
                           (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (local.get $arg_idx) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-                          (global.set $vm_comp_sp (local.get $sp_base))
-                          (return (i32.eqz (global.get $vm_err)))
+                          (br $app_ok)
                         )
                       )
                     )
@@ -877,8 +806,7 @@
                           (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.add (local.get $major_idx) (i32.const 1)) (local.get $nargs) (local.get $depth)))
                             (then (br $app_fail))
                           )
-                          (global.set $vm_comp_sp (local.get $sp_base))
-                          (return (i32.eqz (global.get $vm_err)))
+                          (br $app_ok)
                         )
                       )
                       (br $app_fail)
@@ -893,17 +821,17 @@
               ;; B7. Fallback Const (Axiom, Induct, Thm, Opaque, under-applied Ctor, etc.)
               (call $vm_emit2 (i32.const 2) (local.get $cur)) ;; OP_PUSH_EXPR cur
               (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 0) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-              (global.set $vm_comp_sp (local.get $sp_base))
-              (return (i32.eqz (global.get $vm_err)))
+              (br $app_ok)
             )
           )
 
           ;; Case C: General head (BVar, LetE, Proj, etc.) applied to nargs
           (if (i32.eqz (call $vm_compile_node (local.get $cur) (local.get $depth))) (then (br $app_fail)))
           (if (i32.eqz (call $vm_compile_rem_args (local.get $sp_base) (i32.const 0) (local.get $nargs) (local.get $depth))) (then (br $app_fail)))
-          (global.set $vm_comp_sp (local.get $sp_base))
-          (return (i32.eqz (global.get $vm_err)))
-        )
+        ) ;; $app_ok
+        (global.set $vm_comp_sp (local.get $sp_base))
+        (return (i32.eqz (global.get $vm_err)))
+        ) ;; $app_fail
         (global.set $vm_comp_sp (local.get $sp_base))
         (return (i32.const 0))
       )
@@ -925,7 +853,7 @@
       (then (return (i32.const 0)))
     )
     (local.set $daddr (call $chk_decl_addr (local.get $decl_id)))
-    (local.set $val (i32.load (i32.add (local.get $daddr) (i32.const 20))))
+    (local.set $val (i32.load offset=20 (local.get $daddr)))
     (if (i32.eqz (local.get $val)) (then (return (i32.const 0))))
     (local.set $saved_ptr (global.get $vm_code_ptr))
     (local.set $code_off (local.get $saved_ptr))
@@ -1024,8 +952,8 @@
     (if (i32.eq (local.get $tag) (i32.const 4))
       (then
         (local.set $res (i32.load (local.get $val)))
-        (local.set $nparams (i32.load (i32.add (local.get $val) (i32.const 4))))
-        (local.set $nfields (i32.load (i32.add (local.get $val) (i32.const 8))))
+        (local.set $nparams (i32.load offset=4 (local.get $val)))
+        (local.set $nfields (i32.load offset=8 (local.get $val)))
         (local.set $ntotal (i32.add (local.get $nparams) (local.get $nfields)))
         (local.set $i (i32.const 0))
         (block $q_done
@@ -1035,7 +963,7 @@
             (local.set $res
               (call $expr_mk_app
                 (local.get $res)
-                (call $vm_quote (i32.load (local.get $slot)) (i32.load (i32.add (local.get $slot) (i32.const 4))))))
+                (call $vm_quote (i32.load (local.get $slot)) (i32.load offset=4 (local.get $slot)))))
             (local.set $i (i32.add (local.get $i) (i32.const 1)))
             (br $q_lp)
           )
@@ -1046,8 +974,8 @@
     ;; 3 = VAL_CLOS: [code_off, arity, n_captures, lam_expr, captures...]
     (if (i32.eq (local.get $tag) (i32.const 3))
       (then
-        (local.set $ncap (i32.load (i32.add (local.get $val) (i32.const 8))))
-        (local.set $lam_e (i32.load (i32.add (local.get $val) (i32.const 12))))
+        (local.set $ncap (i32.load offset=8 (local.get $val)))
+        (local.set $lam_e (i32.load offset=12 (local.get $val)))
         (if (i32.eqz (local.get $ncap))
           (then (return (local.get $lam_e)))
         )
@@ -1060,7 +988,7 @@
             (local.set $slot (i32.add (i32.add (local.get $val) (i32.const 16)) (i32.shl (local.get $i) (i32.const 3))))
             (i32.store
               (i32.add (local.get $sp_save) (i32.shl (local.get $i) (i32.const 2)))
-              (call $vm_quote (i32.load (local.get $slot)) (i32.load (i32.add (local.get $slot) (i32.const 4)))))
+              (call $vm_quote (i32.load (local.get $slot)) (i32.load offset=4 (local.get $slot))))
             (local.set $i (i32.add (local.get $i) (i32.const 1)))
             (br $c_lp)
           )
@@ -1121,6 +1049,19 @@
   ;; ---------------------------------------------------------------------------
   ;; Tight br_table Stack VM Execution Engine (with step budget & stack guards)
   ;; ---------------------------------------------------------------------------
+  ;; Copy closure captures from $clos onto Env Stack at $ep; return updated $ep.
+  (func $vm_push_caps (param $ep i32) (param $clos i32) (result i32)
+    (local $bytes i32)
+    (local.set $bytes (i32.shl (i32.load offset=8 (local.get $clos)) (i32.const 3)))
+    (if (local.get $bytes)
+      (then
+        (memory.copy (local.get $ep) (i32.add (local.get $clos) (i32.const 16)) (local.get $bytes))
+        (local.set $ep (i32.add (local.get $ep) (local.get $bytes)))
+      )
+    )
+    (local.get $ep)
+  )
+
   (func $vm_run_code_budget (param $code_off i32) (param $budget i32) (result i32)
     (local $pc i32)
     (local $sp i32)
@@ -1168,13 +1109,6 @@
         (block $op_swap
         (block $op_ctor_bind
         (block $op_ctor_switch
-        (block $op_nat_shr
-        (block $op_nat_shl
-        (block $op_nat_xor
-        (block $op_nat_lor
-        (block $op_nat_land
-        (block $op_nat_gcd
-        (block $op_nat_pow
         (block $op_end_let
         (block $op_push_bool
         (block $op_jmp
@@ -1186,13 +1120,7 @@
         (block $op_nat_rec
         (block $op_nat_pred
         (block $op_nat_succ
-        (block $op_nat_ble
-        (block $op_nat_beq
-        (block $op_nat_mod
-        (block $op_nat_div
-        (block $op_nat_mul
-        (block $op_nat_sub
-        (block $op_nat_add
+        (block $op_nat_binop
         (block $op_call_def
         (block $op_ret
         (block $op_call
@@ -1209,13 +1137,13 @@
             $op_call        ;;  5 = OP_CALL
             $op_ret         ;;  6 = OP_RET
             $op_call_def    ;;  7 = OP_CALL_DEF
-            $op_nat_add     ;;  8 = OP_NAT_ADD
-            $op_nat_sub     ;;  9 = OP_NAT_SUB
-            $op_nat_mul     ;; 10 = OP_NAT_MUL
-            $op_nat_div     ;; 11 = OP_NAT_DIV
-            $op_nat_mod     ;; 12 = OP_NAT_MOD
-            $op_nat_beq     ;; 13 = OP_NAT_BEQ
-            $op_nat_ble     ;; 14 = OP_NAT_BLE
+            $op_nat_binop   ;;  8 = OP_NAT_ADD
+            $op_nat_binop   ;;  9 = OP_NAT_SUB
+            $op_nat_binop   ;; 10 = OP_NAT_MUL
+            $op_nat_binop   ;; 11 = OP_NAT_DIV
+            $op_nat_binop   ;; 12 = OP_NAT_MOD
+            $op_nat_binop   ;; 13 = OP_NAT_BEQ
+            $op_nat_binop   ;; 14 = OP_NAT_BLE
             $op_nat_succ    ;; 15 = OP_NAT_SUCC
             $op_nat_pred    ;; 16 = OP_NAT_PRED
             $op_nat_rec     ;; 17 = OP_NAT_REC
@@ -1227,13 +1155,13 @@
             $op_jmp         ;; 23 = OP_JMP
             $op_push_bool   ;; 24 = OP_PUSH_BOOL
             $op_end_let     ;; 25 = OP_END_LET
-            $op_nat_pow     ;; 26 = OP_NAT_POW
-            $op_nat_gcd     ;; 27 = OP_NAT_GCD
-            $op_nat_land    ;; 28 = OP_NAT_LAND
-            $op_nat_lor     ;; 29 = OP_NAT_LOR
-            $op_nat_xor     ;; 30 = OP_NAT_XOR
-            $op_nat_shl     ;; 31 = OP_NAT_SHL
-            $op_nat_shr     ;; 32 = OP_NAT_SHR
+            $op_nat_binop   ;; 26 = OP_NAT_POW
+            $op_nat_binop   ;; 27 = OP_NAT_GCD
+            $op_nat_binop   ;; 28 = OP_NAT_LAND
+            $op_nat_binop   ;; 29 = OP_NAT_LOR
+            $op_nat_binop   ;; 30 = OP_NAT_XOR
+            $op_nat_binop   ;; 31 = OP_NAT_SHL
+            $op_nat_binop   ;; 32 = OP_NAT_SHR
             $op_ctor_switch ;; 33 = OP_CTOR_SWITCH
             $op_ctor_bind   ;; 34 = OP_CTOR_BIND
             $op_swap        ;; 35 = OP_SWAP
@@ -1242,7 +1170,7 @@
           )
         ) ;; 1 = OP_PUSH_NAT <u32 val>
           (i32.store (local.get $sp) (i32.const 0))
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (i32.load (local.get $pc)))
+          (i32.store offset=4 (local.get $sp) (i32.load (local.get $pc)))
           (local.set $pc (i32.add (local.get $pc) (i32.const 4)))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
@@ -1253,7 +1181,7 @@
           ;; Tag as VAL_NAT_EXPR (1) if LitNat, else VAL_EXPR (5)
           (i32.store (local.get $sp)
             (select (i32.const 1) (i32.const 5) (i32.eq (call $r2_expr_tag (local.get $v1)) (i32.const 8))))
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (local.get $v1))
+          (i32.store offset=4 (local.get $sp) (local.get $v1))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
 
@@ -1267,64 +1195,47 @@
 
         ) ;; 4 = OP_MAKE_CLOS <code_off> <n_captures> <arity> <lam_expr>
           (local.set $tmp  (i32.load (local.get $pc)))
-          (local.set $tmp2 (i32.load (i32.add (local.get $pc) (i32.const 4)))) ;; ncap
-          (local.set $tmp3 (i32.load (i32.add (local.get $pc) (i32.const 8)))) ;; arity
-          (local.set $tmp4 (i32.load (i32.add (local.get $pc) (i32.const 12)))) ;; lam_expr
+          (local.set $tmp2 (i32.load offset=4 (local.get $pc)))  ;; ncap
+          (local.set $tmp3 (i32.load offset=8 (local.get $pc)))  ;; arity
+          (local.set $tmp4 (i32.load offset=12 (local.get $pc))) ;; lam_expr
           (local.set $pc (i32.add (local.get $pc) (i32.const 16)))
           ;; Allocate closure on VM Heap: 16 + 8*ncap bytes
           (local.set $v1 (local.get $hp))
           (local.set $hp (i32.add (local.get $hp) (i32.add (i32.const 16) (i32.shl (local.get $tmp2) (i32.const 3)))))
-          (if (i32.ge_u (local.get $hp) (i32.const 0x3BE7FFF0))
-            (then (return (i32.const 0)))
-          )
+          (if (i32.ge_u (local.get $hp) (i32.const 0x3BE7FFF0)) (then (return (i32.const 0))))
           (i32.store (local.get $v1) (local.get $tmp))
-          (i32.store (i32.add (local.get $v1) (i32.const 4)) (local.get $tmp3))
-          (i32.store (i32.add (local.get $v1) (i32.const 8)) (local.get $tmp2))
-          (i32.store (i32.add (local.get $v1) (i32.const 12)) (local.get $tmp4))
+          (i32.store offset=4 (local.get $v1) (local.get $tmp3))
+          (i32.store offset=8 (local.get $v1) (local.get $tmp2))
+          (i32.store offset=12 (local.get $v1) (local.get $tmp4))
           (if (local.get $tmp2)
             (then
               (local.set $tmp (i32.shl (local.get $tmp2) (i32.const 3)))
-              (memory.copy
-                (i32.add (local.get $v1) (i32.const 16))
-                (i32.sub (local.get $ep) (local.get $tmp))
-                (local.get $tmp))
+              (memory.copy (i32.add (local.get $v1) (i32.const 16)) (i32.sub (local.get $ep) (local.get $tmp)) (local.get $tmp))
             )
           )
           (i32.store (local.get $sp) (i32.const 3)) ;; VAL_CLOS
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (local.get $v1))
+          (i32.store offset=4 (local.get $sp) (local.get $v1))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
 
         ) ;; 5 = OP_CALL <nargs>
           (local.set $pc (i32.add (local.get $pc) (i32.const 4))) ;; skip nargs (=1)
-          ;; Pop arg (t2, v2) and fn (t1, v1)
           (local.set $sp (i32.sub (local.get $sp) (i32.const 16)))
           (local.set $t1 (i32.load (local.get $sp)))
-          (local.set $v1 (i32.load (i32.add (local.get $sp) (i32.const 4))))
-          (local.set $t2 (i32.load (i32.add (local.get $sp) (i32.const 8))))
-          (local.set $v2 (i32.load (i32.add (local.get $sp) (i32.const 12))))
+          (local.set $v1 (i32.load offset=4 (local.get $sp)))
+          (local.set $t2 (i32.load offset=8 (local.get $sp)))
+          (local.set $v2 (i32.load offset=12 (local.get $sp)))
           (if (i32.eq (local.get $t1) (i32.const 3)) ;; VAL_CLOS
             (then
-              ;; Push normal call frame (32B)
               (if (i32.ge_u (local.get $csp) (i32.const 0x3BEEFFE0)) (then (return (i32.const 0))))
               (i32.store (local.get $csp) (i32.const 0)) ;; kind = NORMAL_CALL
-              (i32.store (i32.add (local.get $csp) (i32.const 4)) (local.get $pc))
-              (i32.store (i32.add (local.get $csp) (i32.const 8)) (local.get $ep))
+              (i32.store offset=4 (local.get $csp) (local.get $pc))
+              (i32.store offset=8 (local.get $csp) (local.get $ep))
               (local.set $csp (i32.add (local.get $csp) (i32.const 32)))
-              ;; Copy closure captures onto Env Stack
-              (local.set $tmp2 (i32.load (i32.add (local.get $v1) (i32.const 8)))) ;; ncap
-              (if (local.get $tmp2)
-                (then
-                  (local.set $tmp (i32.shl (local.get $tmp2) (i32.const 3)))
-                  (memory.copy (local.get $ep) (i32.add (local.get $v1) (i32.const 16)) (local.get $tmp))
-                  (local.set $ep (i32.add (local.get $ep) (local.get $tmp)))
-                )
-              )
-              ;; Push arg onto Env Stack
+              (local.set $ep (call $vm_push_caps (local.get $ep) (local.get $v1)))
               (i32.store (local.get $ep) (local.get $t2))
-              (i32.store (i32.add (local.get $ep) (i32.const 4)) (local.get $v2))
+              (i32.store offset=4 (local.get $ep) (local.get $v2))
               (local.set $ep (i32.add (local.get $ep) (i32.const 8)))
-              ;; Jump to closure body
               (local.set $pc (i32.load (local.get $v1)))
               (br $dispatch)
             )
@@ -1333,7 +1244,7 @@
           (local.set $e1 (call $vm_quote (local.get $t1) (local.get $v1)))
           (local.set $e2 (call $vm_quote (local.get $t2) (local.get $v2)))
           (i32.store (local.get $sp) (i32.const 5))
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (call $expr_mk_app (local.get $e1) (local.get $e2)))
+          (i32.store offset=4 (local.get $sp) (call $expr_mk_app (local.get $e1) (local.get $e2)))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
 
@@ -1341,12 +1252,12 @@
           (if (i32.le_u (local.get $csp) (i32.const 0x3BE80000)) (then (br $halt)))
           (local.set $tmp (i32.sub (local.get $csp) (i32.const 32)))
           (local.set $tmp2 (i32.load (local.get $tmp))) ;; frame.kind
+          (local.set $ep (i32.load offset=8 (local.get $tmp)))
 
           ;; Fast path: kind == 0 (NORMAL_CALL)
           (if (i32.eqz (local.get $tmp2))
             (then
-              (local.set $pc  (i32.load (i32.add (local.get $tmp) (i32.const 4))))
-              (local.set $ep  (i32.load (i32.add (local.get $tmp) (i32.const 8))))
+              (local.set $pc  (i32.load offset=4 (local.get $tmp)))
               (local.set $csp (local.get $tmp))
               (br $dispatch)
             )
@@ -1355,35 +1266,24 @@
           ;; Fast path: kind == 3 (NAT_REC_FAST_NEXT — 2-arg uncurried step, ZERO alloc!)
           (if (i32.eq (local.get $tmp2) (i32.const 3))
             (then
-              (local.set $ep (i32.load (i32.add (local.get $tmp) (i32.const 8))))
-              (local.set $tmp3 (i32.add (i32.load (i32.add (local.get $tmp) (i32.const 16))) (i32.const 1))) ;; i + 1
-              (if (i32.ge_u (local.get $tmp3) (i32.load (i32.add (local.get $tmp) (i32.const 20))))
+              (local.set $tmp3 (i32.add (i32.load offset=16 (local.get $tmp)) (i32.const 1))) ;; i + 1
+              (if (i32.ge_u (local.get $tmp3) (i32.load offset=20 (local.get $tmp)))
                 (then
-                  ;; Finished all N iterations! Result is already on top of Value Stack!
-                  (local.set $pc  (i32.load (i32.add (local.get $tmp) (i32.const 4))))
+                  (local.set $pc  (i32.load offset=4 (local.get $tmp)))
                   (local.set $csp (local.get $tmp))
                   (br $dispatch)
                 )
               )
-              ;; Pop new acc from Value Stack, advance i, re-enter 2-arg step closure
               (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
               (local.set $t2 (i32.load (local.get $sp)))
-              (local.set $v2 (i32.load (i32.add (local.get $sp) (i32.const 4))))
-              (i32.store (i32.add (local.get $tmp) (i32.const 16)) (local.get $tmp3))
-              (local.set $v1 (i32.load (i32.add (local.get $tmp) (i32.const 12)))) ;; s_clos ptr
-              (local.set $tmp4 (i32.load (i32.add (local.get $v1) (i32.const 8)))) ;; ncap
-              (if (local.get $tmp4)
-                (then
-                  (local.set $tmp4 (i32.shl (local.get $tmp4) (i32.const 3)))
-                  (memory.copy (local.get $ep) (i32.add (local.get $v1) (i32.const 16)) (local.get $tmp4))
-                  (local.set $ep (i32.add (local.get $ep) (local.get $tmp4)))
-                )
-              )
-              ;; Push n = i+1 (BVar 1) and ih = new_acc (BVar 0)
+              (local.set $v2 (i32.load offset=4 (local.get $sp)))
+              (i32.store offset=16 (local.get $tmp) (local.get $tmp3))
+              (local.set $v1 (i32.load offset=12 (local.get $tmp))) ;; s_clos ptr
+              (local.set $ep (call $vm_push_caps (local.get $ep) (local.get $v1)))
               (i32.store (local.get $ep) (i32.const 0))
-              (i32.store (i32.add (local.get $ep) (i32.const 4)) (local.get $tmp3))
-              (i32.store (i32.add (local.get $ep) (i32.const 8)) (local.get $t2))
-              (i32.store (i32.add (local.get $ep) (i32.const 12)) (local.get $v2))
+              (i32.store offset=4 (local.get $ep) (local.get $tmp3))
+              (i32.store offset=8 (local.get $ep) (local.get $t2))
+              (i32.store offset=12 (local.get $ep) (local.get $v2))
               (local.set $ep (i32.add (local.get $ep) (i32.const 16)))
               (local.set $pc (i32.load (local.get $v1)))
               (br $dispatch)
@@ -1393,23 +1293,12 @@
           ;; General curried Nat.rec phase 1: kind == 1 (NAT_REC_APPLY_IH)
           (if (i32.eq (local.get $tmp2) (i32.const 1))
             (then
-              (local.set $ep (i32.load (i32.add (local.get $tmp) (i32.const 8))))
-              ;; Pop inner closure s_clos_i from Value Stack
               (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
               (if (i32.ne (i32.load (local.get $sp)) (i32.const 3)) (then (return (i32.const 0))))
-              (local.set $v1 (i32.load (i32.add (local.get $sp) (i32.const 4))))
+              (local.set $v1 (i32.load offset=4 (local.get $sp)))
               (i32.store (local.get $tmp) (i32.const 2)) ;; kind = NAT_REC_NEXT
-              (local.set $tmp4 (i32.load (i32.add (local.get $v1) (i32.const 8)))) ;; ncap
-              (if (local.get $tmp4)
-                (then
-                  (local.set $tmp4 (i32.shl (local.get $tmp4) (i32.const 3)))
-                  (memory.copy (local.get $ep) (i32.add (local.get $v1) (i32.const 16)) (local.get $tmp4))
-                  (local.set $ep (i32.add (local.get $ep) (local.get $tmp4)))
-                )
-              )
-              ;; Push acc from frame onto Env Stack
-              (i32.store (local.get $ep) (i32.load (i32.add (local.get $tmp) (i32.const 24))))
-              (i32.store (i32.add (local.get $ep) (i32.const 4)) (i32.load (i32.add (local.get $tmp) (i32.const 28))))
+              (local.set $ep (call $vm_push_caps (local.get $ep) (local.get $v1)))
+              (i64.store (local.get $ep) (i64.load offset=24 (local.get $tmp)))
               (local.set $ep (i32.add (local.get $ep) (i32.const 8)))
               (local.set $pc (i32.load (local.get $v1)))
               (br $dispatch)
@@ -1417,31 +1306,22 @@
           )
 
           ;; General curried Nat.rec phase 2: kind == 2 (NAT_REC_NEXT)
-          (local.set $ep (i32.load (i32.add (local.get $tmp) (i32.const 8))))
-          (local.set $tmp3 (i32.add (i32.load (i32.add (local.get $tmp) (i32.const 16))) (i32.const 1)))
-          (if (i32.ge_u (local.get $tmp3) (i32.load (i32.add (local.get $tmp) (i32.const 20))))
+          (local.set $tmp3 (i32.add (i32.load offset=16 (local.get $tmp)) (i32.const 1)))
+          (if (i32.ge_u (local.get $tmp3) (i32.load offset=20 (local.get $tmp)))
             (then
-              (local.set $pc  (i32.load (i32.add (local.get $tmp) (i32.const 4))))
+              (local.set $pc  (i32.load offset=4 (local.get $tmp)))
               (local.set $csp (local.get $tmp))
               (br $dispatch)
             )
           )
           (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (i32.store (i32.add (local.get $tmp) (i32.const 24)) (i32.load (local.get $sp)))
-          (i32.store (i32.add (local.get $tmp) (i32.const 28)) (i32.load (i32.add (local.get $sp) (i32.const 4))))
-          (i32.store (i32.add (local.get $tmp) (i32.const 16)) (local.get $tmp3))
+          (i64.store offset=24 (local.get $tmp) (i64.load (local.get $sp)))
+          (i32.store offset=16 (local.get $tmp) (local.get $tmp3))
           (i32.store (local.get $tmp) (i32.const 1)) ;; kind = NAT_REC_APPLY_IH
-          (local.set $v1 (i32.load (i32.add (local.get $tmp) (i32.const 12))))
-          (local.set $tmp4 (i32.load (i32.add (local.get $v1) (i32.const 8))))
-          (if (local.get $tmp4)
-            (then
-              (local.set $tmp4 (i32.shl (local.get $tmp4) (i32.const 3)))
-              (memory.copy (local.get $ep) (i32.add (local.get $v1) (i32.const 16)) (local.get $tmp4))
-              (local.set $ep (i32.add (local.get $ep) (local.get $tmp4)))
-            )
-          )
+          (local.set $v1 (i32.load offset=12 (local.get $tmp)))
+          (local.set $ep (call $vm_push_caps (local.get $ep) (local.get $v1)))
           (i32.store (local.get $ep) (i32.const 0))
-          (i32.store (i32.add (local.get $ep) (i32.const 4)) (local.get $tmp3))
+          (i32.store offset=4 (local.get $ep) (local.get $tmp3))
           (local.set $ep (i32.add (local.get $ep) (i32.const 8)))
           (local.set $pc (i32.load (local.get $v1)))
           (br $dispatch)
@@ -1449,7 +1329,6 @@
         ) ;; 7 = OP_CALL_DEF <decl_id>
           (local.set $tmp (i32.load (local.get $pc)))
           (local.set $pc (i32.add (local.get $pc) (i32.const 4)))
-          ;; Check Compiled Def Cache
           (local.set $tmp2 (i32.load (i32.add (i32.const 0x3BF00000) (i32.shl (local.get $tmp) (i32.const 2)))))
           (if (i32.eqz (local.get $tmp2))
             (then
@@ -1457,142 +1336,113 @@
               (if (i32.eqz (local.get $tmp2)) (then (return (i32.const 0))))
             )
           )
-          ;; Push normal call frame and jump to compiled Def
           (if (i32.ge_u (local.get $csp) (i32.const 0x3BEEFFE0)) (then (return (i32.const 0))))
           (i32.store (local.get $csp) (i32.const 0))
-          (i32.store (i32.add (local.get $csp) (i32.const 4)) (local.get $pc))
-          (i32.store (i32.add (local.get $csp) (i32.const 8)) (local.get $ep))
+          (i32.store offset=4 (local.get $csp) (local.get $pc))
+          (i32.store offset=8 (local.get $csp) (local.get $ep))
           (local.set $csp (i32.add (local.get $csp) (i32.const 32)))
           (local.set $pc (local.get $tmp2))
           (br $dispatch)
 
-        ) ;; 8 = OP_NAT_ADD
+        ) ;; 8..14 & 26..32 = Unified Nat binops (fast u32 path + shared $vm_nat_binop_slow)
           (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
           (local.set $t2 (i32.load (local.get $sp)))
           (local.set $v2 (i32.load offset=4 (local.get $sp)))
           (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
           (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
+          (if (i32.and (i32.eqz (i32.or (local.get $t1) (local.get $t2))) (i32.ne (local.get $op) (i32.const 26)))
             (then
-              (local.set $tmp (i32.add (local.get $v1) (local.get $v2)))
-              (if (i32.lt_u (local.get $tmp) (local.get $v1))
-                (then
-                  (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 1))
-                  (i32.store (i32.sub (local.get $sp) (i32.const 4)) (call $expr_mk_lit_nat (local.get $tmp) (i32.const 1)))
+              (block $bin_slow
+                (if (i32.eq (local.get $op) (i32.const 8)) ;; ADD
+                  (then
+                    (local.set $tmp (i32.add (local.get $v1) (local.get $v2)))
+                    (if (i32.lt_u (local.get $tmp) (local.get $v1))
+                      (then
+                        (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 1))
+                        (i32.store (i32.sub (local.get $sp) (i32.const 4)) (call $expr_mk_lit_nat (local.get $tmp) (i32.const 1)))
+                      )
+                      (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (local.get $tmp)))
+                    )
+                    (br $dispatch)
+                  )
                 )
-                (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (local.get $tmp)))
-              )
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 8) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 9 = OP_NAT_SUB
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (i32.store (i32.sub (local.get $sp) (i32.const 4))
-                (select (i32.sub (local.get $v1) (local.get $v2)) (i32.const 0) (i32.ge_u (local.get $v1) (local.get $v2))))
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 9) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 10 = OP_NAT_MUL
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (local.set $prod (i64.mul (i64.extend_i32_u (local.get $v1)) (i64.extend_i32_u (local.get $v2))))
-              (local.set $tmp (i32.wrap_i64 (i64.shr_u (local.get $prod) (i64.const 32))))
-              (if (local.get $tmp)
-                (then
-                  (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 1))
-                  (i32.store (i32.sub (local.get $sp) (i32.const 4)) (call $expr_mk_lit_nat (i32.wrap_i64 (local.get $prod)) (local.get $tmp)))
+                (if (i32.eq (local.get $op) (i32.const 9)) ;; SUB
+                  (then
+                    (i32.store (i32.sub (local.get $sp) (i32.const 4))
+                      (select (i32.sub (local.get $v1) (local.get $v2)) (i32.const 0) (i32.ge_u (local.get $v1) (local.get $v2))))
+                    (br $dispatch)
+                  )
                 )
-                (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.wrap_i64 (local.get $prod))))
+                (if (i32.or (i32.eq (local.get $op) (i32.const 10)) (i32.eq (local.get $op) (i32.const 31))) ;; MUL / SHL
+                  (then
+                    (if (i32.eq (local.get $op) (i32.const 10))
+                      (then (local.set $prod (i64.mul (i64.extend_i32_u (local.get $v1)) (i64.extend_i32_u (local.get $v2)))))
+                      (else
+                        (br_if $bin_slow (i32.ge_u (local.get $v2) (i32.const 32)))
+                        (local.set $prod (i64.shl (i64.extend_i32_u (local.get $v1)) (i64.extend_i32_u (local.get $v2))))
+                      )
+                    )
+                    (local.set $tmp (i32.wrap_i64 (i64.shr_u (local.get $prod) (i64.const 32))))
+                    (if (local.get $tmp)
+                      (then
+                        (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 1))
+                        (i32.store (i32.sub (local.get $sp) (i32.const 4)) (call $expr_mk_lit_nat (i32.wrap_i64 (local.get $prod)) (local.get $tmp)))
+                      )
+                      (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.wrap_i64 (local.get $prod))))
+                    )
+                    (br $dispatch)
+                  )
+                )
+                (if (i32.or (i32.eq (local.get $op) (i32.const 13)) (i32.eq (local.get $op) (i32.const 14))) ;; BEQ / BLE
+                  (then
+                    (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 2))
+                    (i32.store (i32.sub (local.get $sp) (i32.const 4))
+                      (if (result i32) (i32.eq (local.get $op) (i32.const 13))
+                        (then (i32.eq (local.get $v1) (local.get $v2)))
+                        (else (i32.le_u (local.get $v1) (local.get $v2)))))
+                    (br $dispatch)
+                  )
+                )
+                (if (i32.eq (local.get $op) (i32.const 11)) ;; DIV
+                  (then
+                    (i32.store (i32.sub (local.get $sp) (i32.const 4))
+                      (if (result i32) (i32.eqz (local.get $v2)) (then (i32.const 0)) (else (i32.div_u (local.get $v1) (local.get $v2)))))
+                    (br $dispatch)
+                  )
+                )
+                (if (i32.eq (local.get $op) (i32.const 12)) ;; MOD
+                  (then
+                    (i32.store (i32.sub (local.get $sp) (i32.const 4))
+                      (if (result i32) (i32.eqz (local.get $v2)) (then (local.get $v1)) (else (i32.rem_u (local.get $v1) (local.get $v2)))))
+                    (br $dispatch)
+                  )
+                )
+                (if (i32.eq (local.get $op) (i32.const 27)) ;; GCD
+                  (then
+                    (block $gcd_done
+                      (loop $gcd_lp
+                        (br_if $gcd_done (i32.eqz (local.get $v2)))
+                        (local.set $tmp (i32.rem_u (local.get $v1) (local.get $v2)))
+                        (local.set $v1 (local.get $v2))
+                        (local.set $v2 (local.get $tmp))
+                        (br $gcd_lp)
+                      )
+                    )
+                    (i32.store (i32.sub (local.get $sp) (i32.const 4)) (local.get $v1))
+                    (br $dispatch)
+                  )
+                )
+                ;; 28=LAND, 29=LOR, 30=XOR, 32=SHR
+                (i32.store (i32.sub (local.get $sp) (i32.const 4))
+                  (if (result i32) (i32.eq (local.get $op) (i32.const 28)) (then (i32.and (local.get $v1) (local.get $v2)))
+                  (else (if (result i32) (i32.eq (local.get $op) (i32.const 29)) (then (i32.or (local.get $v1) (local.get $v2)))
+                  (else (if (result i32) (i32.eq (local.get $op) (i32.const 30)) (then (i32.xor (local.get $v1) (local.get $v2)))
+                  (else (select (i32.const 0) (i32.shr_u (local.get $v1) (local.get $v2)) (i32.ge_u (local.get $v2) (i32.const 32))))))))))
+                (br $dispatch)
               )
-              (br $dispatch)
             )
           )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 10) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 11 = OP_NAT_DIV
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (if (i32.eqz (local.get $v2))
-                (then (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.const 0)))
-                (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.div_u (local.get $v1) (local.get $v2))))
-              )
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 11) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 12 = OP_NAT_MOD
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (if (i32.eqz (local.get $v2))
-                (then (i32.store (i32.sub (local.get $sp) (i32.const 4)) (local.get $v1)))
-                (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.rem_u (local.get $v1) (local.get $v2))))
-              )
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 12) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 13 = OP_NAT_BEQ
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 2))
-              (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.eq (local.get $v1) (local.get $v2)))
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 13) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 14 = OP_NAT_BLE
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 2))
-              (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.le_u (local.get $v1) (local.get $v2)))
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 14) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
+          (if (i32.eqz (call $vm_nat_binop_slow (local.get $op) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
           (br $dispatch)
 
         ) ;; 15 = OP_NAT_SUCC
@@ -1641,70 +1491,50 @@
 
         ) ;; 17 = OP_NAT_REC  (stack: [..., z_val, s_clos, major_nat])
           (local.set $sp (i32.sub (local.get $sp) (i32.const 24)))
-          (local.set $t1 (i32.load (local.get $sp)))                            ;; z_val.tag
-          (local.set $v1 (i32.load (i32.add (local.get $sp) (i32.const 4))))    ;; z_val.val
-          (local.set $t2 (i32.load (i32.add (local.get $sp) (i32.const 8))))    ;; s_clos.tag
-          (local.set $v2 (i32.load (i32.add (local.get $sp) (i32.const 12))))   ;; s_clos.ptr
-          (local.set $t3 (i32.load (i32.add (local.get $sp) (i32.const 16))))   ;; major.tag
-          (local.set $v3 (i32.load (i32.add (local.get $sp) (i32.const 20))))   ;; major.val
-          ;; Extract N (u32) from major
+          (local.set $t1 (i32.load (local.get $sp)))
+          (local.set $v1 (i32.load offset=4 (local.get $sp)))
+          (local.set $t2 (i32.load offset=8 (local.get $sp)))
+          (local.set $v2 (i32.load offset=12 (local.get $sp)))
+          (local.set $t3 (i32.load offset=16 (local.get $sp)))
+          (local.set $v3 (i32.load offset=20 (local.get $sp)))
           (if (i32.eq (local.get $t3) (i32.const 1))
             (then
-              (if (i32.or (call $r2_expr_b (local.get $v3)) (call $r2_expr_c (local.get $v3)))
-                (then (return (i32.const 0)))
-              )
+              (if (i32.or (call $r2_expr_b (local.get $v3)) (call $r2_expr_c (local.get $v3))) (then (return (i32.const 0))))
               (local.set $v3 (call $r2_expr_a (local.get $v3)))
             )
-            (else
-              (if (i32.ne (local.get $t3) (i32.const 0)) (then (return (i32.const 0))))
-            )
+            (else (if (i32.ne (local.get $t3) (i32.const 0)) (then (return (i32.const 0)))))
           )
-          ;; Base case N == 0: push z_val and continue!
           (if (i32.eqz (local.get $v3))
             (then
               (i32.store (local.get $sp) (local.get $t1))
-              (i32.store (i32.add (local.get $sp) (i32.const 4)) (local.get $v1))
+              (i32.store offset=4 (local.get $sp) (local.get $v1))
               (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
               (br $dispatch)
             )
           )
-          ;; N > 0: push NatRec frame
           (if (i32.ne (local.get $t2) (i32.const 3)) (then (return (i32.const 0))))
           (if (i32.ge_u (local.get $csp) (i32.const 0x3BEEFFE0)) (then (return (i32.const 0))))
-          (i32.store (i32.add (local.get $csp) (i32.const 4))  (local.get $pc))
-          (i32.store (i32.add (local.get $csp) (i32.const 8))  (local.get $ep))
-          (i32.store (i32.add (local.get $csp) (i32.const 12)) (local.get $v2)) ;; s_clos
-          (i32.store (i32.add (local.get $csp) (i32.const 16)) (i32.const 0))   ;; i = 0
-          (i32.store (i32.add (local.get $csp) (i32.const 20)) (local.get $v3)) ;; N
-          ;; Copy s_clos captures onto Env Stack
-          (local.set $tmp4 (i32.load (i32.add (local.get $v2) (i32.const 8)))) ;; ncap
-          (if (local.get $tmp4)
-            (then
-              (local.set $tmp4 (i32.shl (local.get $tmp4) (i32.const 3)))
-              (memory.copy (local.get $ep) (i32.add (local.get $v2) (i32.const 16)) (local.get $tmp4))
-              (local.set $ep (i32.add (local.get $ep) (local.get $tmp4)))
-            )
-          )
-          ;; Check arity: 2 = fast uncurried step, 1 = general curried step
-          (if (i32.eq (i32.load (i32.add (local.get $v2) (i32.const 4))) (i32.const 2))
+          (i32.store offset=4  (local.get $csp) (local.get $pc))
+          (i32.store offset=8  (local.get $csp) (local.get $ep))
+          (i32.store offset=12 (local.get $csp) (local.get $v2)) ;; s_clos
+          (i32.store offset=16 (local.get $csp) (i32.const 0))   ;; i = 0
+          (i32.store offset=20 (local.get $csp) (local.get $v3)) ;; N
+          (local.set $ep (call $vm_push_caps (local.get $ep) (local.get $v2)))
+          (if (i32.eq (i32.load offset=4 (local.get $v2)) (i32.const 2))
             (then
               (i32.store (local.get $csp) (i32.const 3)) ;; kind = NAT_REC_FAST_NEXT
               (local.set $csp (i32.add (local.get $csp) (i32.const 32)))
-              ;; Push n = 0 (BVar 1) and ih = z_val (BVar 0)
-              (i32.store (local.get $ep) (i32.const 0))
-              (i32.store (i32.add (local.get $ep) (i32.const 4)) (i32.const 0))
-              (i32.store (i32.add (local.get $ep) (i32.const 8)) (local.get $t1))
-              (i32.store (i32.add (local.get $ep) (i32.const 12)) (local.get $v1))
+              (i64.store (local.get $ep) (i64.const 0))
+              (i32.store offset=8 (local.get $ep) (local.get $t1))
+              (i32.store offset=12 (local.get $ep) (local.get $v1))
               (local.set $ep (i32.add (local.get $ep) (i32.const 16)))
             )
             (else
               (i32.store (local.get $csp) (i32.const 1)) ;; kind = NAT_REC_APPLY_IH
-              (i32.store (i32.add (local.get $csp) (i32.const 24)) (local.get $t1))
-              (i32.store (i32.add (local.get $csp) (i32.const 28)) (local.get $v1))
+              (i32.store offset=24 (local.get $csp) (local.get $t1))
+              (i32.store offset=28 (local.get $csp) (local.get $v1))
               (local.set $csp (i32.add (local.get $csp) (i32.const 32)))
-              ;; Push n = 0
-              (i32.store (local.get $ep) (i32.const 0))
-              (i32.store (i32.add (local.get $ep) (i32.const 4)) (i32.const 0))
+              (i64.store (local.get $ep) (i64.const 0))
               (local.set $ep (i32.add (local.get $ep) (i32.const 8)))
             )
           )
@@ -1716,33 +1546,30 @@
           (local.set $pc (i32.add (local.get $pc) (i32.const 4)))
           (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
           (local.set $t1 (i32.load (local.get $sp)))
-          (local.set $v1 (i32.load (i32.add (local.get $sp) (i32.const 4))))
+          (local.set $v1 (i32.load offset=4 (local.get $sp)))
           (if (i32.ne (local.get $t1) (i32.const 2)) (then (return (i32.const 0))))
-          (if (i32.eqz (local.get $v1))
-            (then (local.set $pc (local.get $tmp)))
-          )
+          (if (i32.eqz (local.get $v1)) (then (local.set $pc (local.get $tmp))))
           (br $dispatch)
 
         ) ;; 19 = OP_MAKE_CTOR <ctor_const_expr> <(nparams<<16)|nfields>
-          (local.set $tmp  (i32.load (local.get $pc)))                         ;; ctor_const_expr
-          (local.set $tmp2 (i32.load (i32.add (local.get $pc) (i32.const 4)))) ;; packed
+          (local.set $tmp  (i32.load (local.get $pc)))
+          (local.set $tmp2 (i32.load offset=4 (local.get $pc)))
           (local.set $pc (i32.add (local.get $pc) (i32.const 8)))
           (local.set $tmp3 (i32.shr_u (local.get $tmp2) (i32.const 16)))       ;; nparams
           (local.set $tmp4 (i32.and (local.get $tmp2) (i32.const 0xFFFF)))     ;; nfields
           (local.set $tmp2 (i32.shl (i32.add (local.get $tmp3) (local.get $tmp4)) (i32.const 3))) ;; bytes
           (local.set $sp (i32.sub (local.get $sp) (local.get $tmp2)))
-          ;; Allocate ctor on VM Heap: 12 + bytes
           (local.set $v1 (local.get $hp))
           (local.set $hp (i32.add (local.get $hp) (i32.add (i32.const 12) (local.get $tmp2))))
           (if (i32.ge_u (local.get $hp) (i32.const 0x3BE7FFF0)) (then (return (i32.const 0))))
           (i32.store (local.get $v1) (local.get $tmp))
-          (i32.store (i32.add (local.get $v1) (i32.const 4)) (local.get $tmp3))
-          (i32.store (i32.add (local.get $v1) (i32.const 8)) (local.get $tmp4))
+          (i32.store offset=4 (local.get $v1) (local.get $tmp3))
+          (i32.store offset=8 (local.get $v1) (local.get $tmp4))
           (if (local.get $tmp2)
             (then (memory.copy (i32.add (local.get $v1) (i32.const 12)) (local.get $sp) (local.get $tmp2)))
           )
           (i32.store (local.get $sp) (i32.const 4)) ;; VAL_CTOR
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (local.get $v1))
+          (i32.store offset=4 (local.get $sp) (local.get $v1))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
 
@@ -1752,7 +1579,7 @@
           (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
           (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
           (if (i32.ne (local.get $t1) (i32.const 4)) (then (return (i32.const 0))))
-          (local.set $tmp2 (i32.load (i32.add (local.get $v1) (i32.const 4)))) ;; nparams
+          (local.set $tmp2 (i32.load offset=4 (local.get $v1))) ;; nparams
           (local.set $tmp3
             (i32.add (i32.add (local.get $v1) (i32.const 12))
                      (i32.shl (i32.add (local.get $tmp2) (local.get $tmp)) (i32.const 3))))
@@ -1775,121 +1602,13 @@
 
         ) ;; 24 = OP_PUSH_BOOL <0|1>
           (i32.store (local.get $sp) (i32.const 2))
-          (i32.store (i32.add (local.get $sp) (i32.const 4)) (i32.load (local.get $pc)))
+          (i32.store offset=4 (local.get $sp) (i32.load (local.get $pc)))
           (local.set $pc (i32.add (local.get $pc) (i32.const 4)))
           (local.set $sp (i32.add (local.get $sp) (i32.const 8)))
           (br $dispatch)
 
         ) ;; 25 = OP_END_LET
           (local.set $ep (i32.sub (local.get $ep) (i32.const 8)))
-          (br $dispatch)
-
-        ) ;; 26 = OP_NAT_POW
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 26) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 27 = OP_NAT_GCD
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (block $gcd_done
-                (loop $gcd_lp
-                  (br_if $gcd_done (i32.eqz (local.get $v2)))
-                  (local.set $tmp (i32.rem_u (local.get $v1) (local.get $v2)))
-                  (local.set $v1 (local.get $v2))
-                  (local.set $v2 (local.get $tmp))
-                  (br $gcd_lp)
-                )
-              )
-              (i32.store (i32.sub (local.get $sp) (i32.const 4)) (local.get $v1))
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 27) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 28 = OP_NAT_LAND
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.and (local.get $v1) (local.get $v2))) (br $dispatch))
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 28) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 29 = OP_NAT_LOR
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.or (local.get $v1) (local.get $v2))) (br $dispatch))
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 29) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 30 = OP_NAT_XOR
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.xor (local.get $v1) (local.get $v2))) (br $dispatch))
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 30) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 31 = OP_NAT_SHL
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.and (i32.eqz (i32.or (local.get $t1) (local.get $t2))) (i32.lt_u (local.get $v2) (i32.const 32)))
-            (then
-              (local.set $prod (i64.shl (i64.extend_i32_u (local.get $v1)) (i64.extend_i32_u (local.get $v2))))
-              (local.set $tmp (i32.wrap_i64 (i64.shr_u (local.get $prod) (i64.const 32))))
-              (if (local.get $tmp)
-                (then
-                  (i32.store (i32.sub (local.get $sp) (i32.const 8)) (i32.const 1))
-                  (i32.store (i32.sub (local.get $sp) (i32.const 4)) (call $expr_mk_lit_nat (i32.wrap_i64 (local.get $prod)) (local.get $tmp)))
-                )
-                (else (i32.store (i32.sub (local.get $sp) (i32.const 4)) (i32.wrap_i64 (local.get $prod))))
-              )
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 31) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
-          (br $dispatch)
-
-        ) ;; 32 = OP_NAT_SHR
-          (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
-          (local.set $t2 (i32.load (local.get $sp)))
-          (local.set $v2 (i32.load offset=4 (local.get $sp)))
-          (local.set $t1 (i32.load (i32.sub (local.get $sp) (i32.const 8))))
-          (local.set $v1 (i32.load (i32.sub (local.get $sp) (i32.const 4))))
-          (if (i32.eqz (i32.or (local.get $t1) (local.get $t2)))
-            (then
-              (i32.store (i32.sub (local.get $sp) (i32.const 4))
-                (select (i32.const 0) (i32.shr_u (local.get $v1) (local.get $v2)) (i32.ge_u (local.get $v2) (i32.const 32))))
-              (br $dispatch)
-            )
-          )
-          (if (i32.eqz (call $vm_nat_binop_slow (i32.const 32) (local.get $sp) (local.get $t1) (local.get $v1) (local.get $t2) (local.get $v2))) (then (return (i32.const 0))))
           (br $dispatch)
 
         ) ;; 33 = OP_CTOR_SWITCH <num_rules> (<ctor_name> <branch_off>)...
@@ -1907,7 +1626,7 @@
               (local.set $tmp4 (i32.add (local.get $pc) (i32.shl (local.get $tmp3) (i32.const 3))))
               (if (i32.eq (i32.load (local.get $tmp4)) (local.get $tmp2))
                 (then
-                  (local.set $pc (i32.load (i32.add (local.get $tmp4) (i32.const 4))))
+                  (local.set $pc (i32.load offset=4 (local.get $tmp4)))
                   (br $dispatch)
                 )
               )
@@ -1922,12 +1641,12 @@
           (local.set $pc (i32.add (local.get $pc) (i32.const 4)))
           (local.set $sp (i32.sub (local.get $sp) (i32.const 8)))
           (local.set $t1 (i32.load (local.get $sp)))
-          (local.set $v1 (i32.load (i32.add (local.get $sp) (i32.const 4))))
+          (local.set $v1 (i32.load offset=4 (local.get $sp)))
           (if (i32.ne (local.get $t1) (i32.const 4)) (then (return (i32.const 0))))
-          (if (i32.ne (i32.load (i32.add (local.get $v1) (i32.const 8))) (local.get $tmp))
+          (if (i32.ne (i32.load offset=8 (local.get $v1)) (local.get $tmp))
             (then (return (i32.const 0)))
           )
-          (local.set $tmp2 (i32.load (i32.add (local.get $v1) (i32.const 4)))) ;; nparams
+          (local.set $tmp2 (i32.load offset=4 (local.get $v1))) ;; nparams
           (local.set $tmp3 (i32.shl (local.get $tmp) (i32.const 3))) ;; bytes = nfields * 8
           (if (i32.ge_u (i32.add (local.get $ep) (local.get $tmp3)) (i32.const 0x3BCFFFE0))
             (then (return (i32.const 0)))
