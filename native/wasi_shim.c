@@ -26,9 +26,12 @@
 #define WASI_EIO      29u
 #define WASI_EPIPE    32u
 
-#define LINE_BUF_BASE 0x42000000u
-#define LINE_BUF_CAP  0x01FFFFF0u
-#define BATCH_LIMIT   (256u * 1024u)
+#define LINE_BUF_BASE   0x42000000u
+#define LINE_BUF_CAP    0x01FFFFF0u
+#define READ_BUF_CAP    0x01FE0000u
+#define LP_SCRATCH_BASE 0x43FF0000u
+#define READ_CHUNK_SIZE (512u * 1024u)
+#define BATCH_LIMIT     (256u * 1024u)
 #define MAX_JOBS      16
 #define MAX_LPARAMS   256u
 
@@ -570,16 +573,15 @@ typedef struct {
   size_t cnt_opaque;
 } ParPass1;
 
-static int par_flush_batch(ParPass1* st) {
-  if (st->batch_len == 0u) {
+static int par_flush_inplace(ParPass1* st, u32 offset, u32 len) {
+  if (len == 0u) {
     return 1;
   }
   uint64_t t0 = st->prof ? monotonic_ns() : 0u;
-  u32 ok = w2c_lean__kernel__wasi_ndj_process_line(st->inst, LINE_BUF_BASE, st->batch_len);
+  u32 ok = w2c_lean__kernel__wasi_ndj_process_line(st->inst, LINE_BUF_BASE + offset, len);
   if (st->prof) {
     st->ns_batch += monotonic_ns() - t0;
   }
-  st->batch_len = 0u;
   if (!ok) {
     st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
                        ? w2c_lean__kernel__wasi_get_error(st->inst)
@@ -592,140 +594,79 @@ static int par_flush_batch(ParPass1* st) {
   return 1;
 }
 
-static int par_process_one_line(ParPass1* st, const uint8_t* line, size_t len) {
-  /* Fast reject for non-decl lines: >95% of lines are {"in":...}, {"il":...}, {"ie":...} */
-  int maybe_decl = 0;
-  if (len >= 12u) {
-    if (line[0] == '{' && line[1] == '"') {
-      uint8_t c2 = line[2];
-      if ((c2 == 't' && line[3] == 'h' && line[4] == 'm') ||
-          (c2 == 'd' && line[3] == 'e' && line[4] == 'f') ||
-          (c2 == 'o' && line[3] == 'p' && line[4] == 'a')) {
-        maybe_decl = 1;
-      }
-    } else if (is_json_ws(line[0]) || (line[0] == '{' && is_json_ws(line[1]))) {
-      maybe_decl = 1;
+static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
+  if (parsed->lp_len > 0u) {
+    uint8_t* dst = st->mem->data + LP_SCRATCH_BASE;
+    for (u32 i = 0u; i < parsed->lp_len; ++i) {
+      write_u32_le(dst + (size_t)i * 4u, parsed->lparams[i]);
     }
   }
-
-  ParsedSimpleDecl parsed;
-  if (maybe_decl && try_extract_simple_decl(line, len, &parsed)) {
-    if (!par_flush_batch(st)) {
-      return 0;
-    }
-    if (parsed.lp_len > 0u) {
-      uint8_t* dst = st->mem->data + LINE_BUF_BASE;
-      for (u32 i = 0u; i < parsed.lp_len; ++i) {
-        write_u32_le(dst + (size_t)i * 4u, parsed.lparams[i]);
-      }
-    }
-    uint64_t t0 = st->prof ? monotonic_ns() : 0u;
-    u32 decl_id = w2c_lean__kernel__wasi_par_register_decl(
-        st->inst,
-        parsed.kind,
-        parsed.name_in,
-        parsed.type_ie,
-        parsed.val_ie,
-        parsed.hints,
-        LINE_BUF_BASE,
-        parsed.lp_len);
-    if (st->prof) {
-      st->ns_reg += monotonic_ns() - t0;
-      if (parsed.kind == 2u) st->cnt_def++;
-      else if (parsed.kind == 3u) st->cnt_thm++;
-      else st->cnt_opaque++;
-    }
-    if (!decl_id) {
-      st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
-                         ? w2c_lean__kernel__wasi_get_error(st->inst)
-                         : 99u;
-      if (st->err_code == 0u) {
-        st->err_code = 1u;
-      }
-      return 0;
-    }
-    if (!decl_vec_push(&st->deferred, decl_id)) {
+  uint64_t t0 = st->prof ? monotonic_ns() : 0u;
+  u32 decl_id = w2c_lean__kernel__wasi_par_register_decl(
+      st->inst,
+      parsed->kind,
+      parsed->name_in,
+      parsed->type_ie,
+      parsed->val_ie,
+      parsed->hints,
+      LP_SCRATCH_BASE,
+      parsed->lp_len);
+  if (st->prof) {
+    st->ns_reg += monotonic_ns() - t0;
+    if (parsed->kind == 2u) st->cnt_def++;
+    else if (parsed->kind == 3u) st->cnt_thm++;
+    else st->cnt_opaque++;
+  }
+  if (!decl_id) {
+    st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
+                       ? w2c_lean__kernel__wasi_get_error(st->inst)
+                       : 99u;
+    if (st->err_code == 0u) {
       st->err_code = 1u;
-      return 0;
     }
-    return 1;
-  }
-
-  /* Non-deferred line (in/il/ie/inductive/quot/axiom or fallback): batch into LINE_BUF_BASE */
-  if (len + 1u > LINE_BUF_CAP) {
-    st->err_code = 1u;
     return 0;
   }
-  if (st->batch_len > 0u &&
-      (st->batch_len + (u32)len + 1u > BATCH_LIMIT ||
-       st->batch_len + (u32)len + 1u > LINE_BUF_CAP)) {
-    if (!par_flush_batch(st)) {
-      return 0;
-    }
-  }
-  uint8_t* dst = st->mem->data + LINE_BUF_BASE + st->batch_len;
-  if (len > 0u) {
-    memcpy(dst, line, len);
-  }
-  dst[len] = '\n';
-  st->batch_len += (u32)len + 1u;
-  if (st->batch_len >= BATCH_LIMIT) {
-    return par_flush_batch(st);
+  if (!decl_vec_push(&st->deferred, decl_id)) {
+    st->err_code = 1u;
+    return 0;
   }
   return 1;
 }
 
-static int par_pass1_buffer(ParPass1* st, const uint8_t* data, size_t size) {
-  size_t pos = 0;
-  while (pos < size) {
-    const uint8_t* nl = (const uint8_t*)memchr(data + pos, '\n', size - pos);
-    size_t line_len = nl ? (size_t)(nl - (data + pos)) : (size - pos);
-    if (!par_process_one_line(st, data + pos, line_len)) {
-      return 0;
-    }
-    pos += line_len + (nl ? 1u : 0u);
-  }
-  return par_flush_batch(st);
-}
-
-static int par_pass1_stream(ParPass1* st) {
-  size_t cap = 512u * 1024u;
-  uint8_t* buf = (uint8_t*)malloc(cap);
-  if (!buf) {
-    st->err_code = 1u;
+static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
+  if (line_len < 12u) {
     return 0;
   }
+  if (line[0] == '{' && line[1] == '"') {
+    uint8_t c2 = line[2];
+    return (c2 == 't' && line[3] == 'h' && line[4] == 'm') ||
+           (c2 == 'd' && line[3] == 'e' && line[4] == 'f') ||
+           (c2 == 'o' && line[3] == 'p' && line[4] == 'a');
+  }
+  return is_json_ws(line[0]) || (line[0] == '{' && is_json_ws(line[1]));
+}
+
+/*
+ * Zero-copy in-place Pass 1 reader: reads 512 KiB chunks directly into Wasm
+ * linear memory at LINE_BUF_BASE (zero mmap page faults, zero 640 MiB memcpy),
+ * passing contiguous non-deferred line slices directly to ndj_process_line.
+ */
+static int par_pass1_direct(ParPass1* st) {
+  uint8_t* wbuf = st->mem->data + LINE_BUF_BASE;
   size_t valid = 0;
+
   for (;;) {
-    if (valid == cap) {
-      if (cap >= LINE_BUF_CAP) {
-        free(buf);
-        st->err_code = 1u;
-        return 0;
-      }
-      size_t ncap = cap * 2u;
-      if (ncap > LINE_BUF_CAP) {
-        ncap = LINE_BUF_CAP;
-      }
-      uint8_t* nbuf = (uint8_t*)realloc(buf, ncap);
-      if (!nbuf) {
-        free(buf);
-        st->err_code = 1u;
-        return 0;
-      }
-      buf = nbuf;
-      cap = ncap;
+    size_t avail = (size_t)(READ_BUF_CAP - 1u) - valid;
+    if (avail == 0u) {
+      st->err_code = 1u;
+      return 0;
     }
-    size_t want = cap - valid;
-    if (want > 262144u) {
-      want = 262144u;
-    }
+    size_t want = avail < READ_CHUNK_SIZE ? avail : READ_CHUNK_SIZE;
     ssize_t r;
     do {
-      r = read(STDIN_FILENO, buf + valid, want);
+      r = read(STDIN_FILENO, wbuf + valid, want);
     } while (r < 0 && errno == EINTR);
     if (r < 0) {
-      free(buf);
       st->err_code = 98u;
       return 0;
     }
@@ -733,36 +674,63 @@ static int par_pass1_stream(ParPass1* st) {
       break;
     }
     size_t end = valid + (size_t)r;
-    size_t line_start = 0;
+    size_t pos = 0;
+    size_t run_start = 0;
     size_t scan = valid;
+
     while (scan < end) {
-      const uint8_t* nl = (const uint8_t*)memchr(buf + scan, '\n', end - scan);
+      const uint8_t* nl = (const uint8_t*)memchr(wbuf + scan, '\n', end - scan);
       if (!nl) {
         break;
       }
-      size_t nl_pos = (size_t)(nl - buf);
-      if (!par_process_one_line(st, buf + line_start, nl_pos - line_start)) {
-        free(buf);
+      size_t nl_pos = (size_t)(nl - wbuf);
+      size_t line_len = nl_pos - pos;
+      size_t next_pos = nl_pos + 1u;
+
+      ParsedSimpleDecl parsed;
+      if (is_maybe_decl_line(wbuf + pos, line_len) &&
+          try_extract_simple_decl(wbuf + pos, line_len, &parsed)) {
+        if (pos > run_start) {
+          if (!par_flush_inplace(st, (u32)run_start, (u32)(pos - run_start))) {
+            return 0;
+          }
+        }
+        if (!par_register_parsed(st, &parsed)) {
+          return 0;
+        }
+        run_start = next_pos;
+      }
+      pos = next_pos;
+      scan = next_pos;
+    }
+
+    if (pos > run_start) {
+      if (!par_flush_inplace(st, (u32)run_start, (u32)(pos - run_start))) {
         return 0;
       }
-      line_start = nl_pos + 1u;
-      scan = line_start;
     }
-    size_t tail = end - line_start;
-    if (tail > 0u && line_start > 0u) {
-      memmove(buf, buf + line_start, tail);
+    size_t tail = end - pos;
+    if (tail > 0u && pos > 0u) {
+      memmove(wbuf, wbuf + pos, tail);
     }
     valid = tail;
   }
 
   if (valid > 0u) {
-    if (!par_process_one_line(st, buf, valid)) {
-      free(buf);
-      return 0;
+    ParsedSimpleDecl parsed;
+    if (is_maybe_decl_line(wbuf, valid) &&
+        try_extract_simple_decl(wbuf, valid, &parsed)) {
+      if (!par_register_parsed(st, &parsed)) {
+        return 0;
+      }
+    } else {
+      wbuf[valid] = '\n';
+      if (!par_flush_inplace(st, 0u, (u32)(valid + 1u))) {
+        return 0;
+      }
     }
   }
-  free(buf);
-  return par_flush_batch(st);
+  return 1;
 }
 
 static inline size_t claim_guided_chunk(
@@ -882,10 +850,11 @@ static u32 run_worker(
     struct rusage ru1;
     getrusage(RUSAGE_SELF, &ru1);
     fprintf(stderr,
-            "  worker[%d]: wall=%llums cpu=%llums decls=%zu max_decl=%llums(id=%u) minflt=%ld\n",
+            "  worker[%d]: wall=%llums cpu=%llums decls=%zu max_decl=%llums(id=%u) minflt=%ld exprs=%u\n",
             rank, (unsigned long long)w_wall, (unsigned long long)w_cpu, done,
             (unsigned long long)(max_decl_ns / 1000000ULL), max_decl_id,
-            ru1.ru_minflt - ru0.ru_minflt);
+            ru1.ru_minflt - ru0.ru_minflt,
+            w2c_lean__kernel__wasi_expr_mark(inst));
   }
   return 0u;
 }
@@ -904,21 +873,8 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
   st.mem = mem;
   st.prof = prof;
 
-  /* Pass 1: zero-copy mmap if stdin is a regular file, else streaming read */
-  int ok = 0;
-  struct stat sb;
-  if (fstat(STDIN_FILENO, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0) {
-    size_t fsize = (size_t)sb.st_size;
-    void* mapped = mmap(NULL, fsize, PROT_READ, MAP_PRIVATE, STDIN_FILENO, 0);
-    if (mapped != MAP_FAILED) {
-      ok = par_pass1_buffer(&st, (const uint8_t*)mapped, fsize);
-      munmap(mapped, fsize);
-    } else {
-      ok = par_pass1_stream(&st);
-    }
-  } else {
-    ok = par_pass1_stream(&st);
-  }
+  /* Pass 1: zero-copy in-place read directly into Wasm LINE_BUF_BASE */
+  int ok = par_pass1_direct(&st);
 
   if (!ok) {
     fprintf(stderr, "ERR %u\n", st.err_code ? st.err_code : 1u);
@@ -929,6 +885,8 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
   uint64_t p1_end_ns = monotonic_ns();
 
   /* Record Expr arena high-water mark so Phase 2 workers reclaim cleanly without thrashing caches */
+  u32 p1_exprs = w2c_lean__kernel__wasi_expr_mark(inst);
+  u32 p1_aux = w2c_lean__kernel__wasi_aux_mark(inst);
   w2c_lean__kernel__wasi_par_set_phase2_base(inst);
 
   /* Pass 2: verify all deferred Def/Thm/Opaque declarations in parallel across fork() COW workers */
@@ -1021,11 +979,11 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
     uint64_t p1_ms = (p1_end_ns - start_ns) / 1000000ULL;
     uint64_t p2_ms = (end_ns - p1_end_ns) / 1000000ULL;
     fprintf(stderr,
-            "PROF total=%ums p1=%llums (batch=%llums reg=%llums [def=%zu thm=%zu opaque=%zu]) p2=%llums\n",
+            "PROF total=%ums p1=%llums (batch=%llums reg=%llums [def=%zu thm=%zu opaque=%zu] p1_exprs=%u p1_aux=0x%x) p2=%llums\n",
             elapsed_ms, (unsigned long long)p1_ms,
             (unsigned long long)(st.ns_batch / 1000000ULL),
             (unsigned long long)(st.ns_reg / 1000000ULL),
-            st.cnt_def, st.cnt_thm, st.cnt_opaque,
+            st.cnt_def, st.cnt_thm, st.cnt_opaque, p1_exprs, p1_aux,
             (unsigned long long)p2_ms);
   }
   u32 decls = w2c_lean__kernel__wasi_get_ndjson_decls_checked(inst);

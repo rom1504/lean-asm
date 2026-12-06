@@ -164,7 +164,7 @@
       )
     )
 
-    ;; Single-hash L2 Subst Cache lookup (4,096 entries x 16B = 64 KiB at 0x38000000)
+    ;; Single-hash L2/L3 Subst Cache lookup (32,768 entries x 16B = 512 KiB at 0x38000000)
     (local.set $caddr
       (i32.add (i32.const 0x38000000)
         (i32.shl
@@ -172,7 +172,7 @@
             (i32.xor
               (i32.mul (local.get $e) (i32.const 0x9E3779B1))
               (i32.mul (local.get $depth) (i32.const 0x85EBCA6B)))
-            (i32.const 20))
+            (i32.const 17))
           (i32.const 4))))
     (if (i32.and
           (i32.eq (i32.load offset=12 (local.get $caddr)) (local.get $epoch))
@@ -439,6 +439,158 @@
     )
     (call $r2_inst_rev_closed_rec
       (local.get $e) (local.get $args_ptr) (local.get $n) (local.get $depth) (call $subst_next_epoch))
+  )
+
+  ;; Zero-allocation syntactic check: returns 1 ONLY IF inst(e, args_ptr[0..n-1], depth)
+  ;; is syntactically alpha-equal to $target (guaranteed is_def_eq_types == 1).
+  ;; Returns 0 on mismatch or budget exhaustion (caller falls back to $r2_inst_rev_closed + $is_def_eq_types).
+  (global $g_r2_inst_eq_budget (mut i32) (i32.const 0))
+
+  (func $r2_inst_eq_closed_rec (param $e i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (param $target i32) (result i32)
+    (local $eaddr i32)
+    (local $taddr i32)
+    (local $tag i32)
+    (local $idx i32)
+    (local $k i32)
+    (local $rem i32)
+
+    (local.set $eaddr (i32.add (i32.const 0x06800000) (i32.shl (local.get $e) (i32.const 5))))
+    (if (i32.le_u (i32.load offset=24 (local.get $eaddr)) (local.get $depth))
+      (then (return (i32.eq (local.get $e) (local.get $target))))
+    )
+    (local.set $tag (i32.load (local.get $eaddr)))
+
+    ;; BVar (0)
+    (if (i32.eqz (local.get $tag))
+      (then
+        (local.set $idx (i32.load offset=4 (local.get $eaddr)))
+        (if (i32.lt_u (local.get $idx) (local.get $depth))
+          (then (return (i32.eq (local.get $e) (local.get $target))))
+        )
+        (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
+        (if (i32.lt_u (local.get $k) (local.get $n))
+          (then
+            (return
+              (i32.eq
+                (i32.load
+                  (i32.add
+                    (local.get $args_ptr)
+                    (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2))))
+                (local.get $target)))
+          )
+        )
+        (local.set $taddr (i32.add (i32.const 0x06800000) (i32.shl (local.get $target) (i32.const 5))))
+        (return
+          (i32.and
+            (i32.eqz (i32.load (local.get $taddr)))
+            (i32.eq (i32.load offset=4 (local.get $taddr)) (i32.sub (local.get $idx) (local.get $n)))))
+      )
+    )
+
+    ;; Step budget to avoid exponential blowup on DAGs
+    (local.set $rem (i32.sub (global.get $g_r2_inst_eq_budget) (i32.const 1)))
+    (if (i32.le_s (local.get $rem) (i32.const 0)) (then (return (i32.const 0))))
+    (global.set $g_r2_inst_eq_budget (local.get $rem))
+
+    (local.set $taddr (i32.add (i32.const 0x06800000) (i32.shl (local.get $target) (i32.const 5))))
+    (if (i32.ne (i32.load (local.get $taddr)) (local.get $tag))
+      (then (return (i32.const 0)))
+    )
+
+    ;; App (4): check fn (a) first so head mismatches fail immediately, then arg (b)
+    (if (i32.eq (local.get $tag) (i32.const 4))
+      (then
+        (if (i32.eqz
+              (call $r2_inst_eq_closed_rec
+                (i32.load offset=4 (local.get $eaddr))
+                (local.get $args_ptr) (local.get $n) (local.get $depth)
+                (i32.load offset=4 (local.get $taddr))))
+          (then (return (i32.const 0)))
+        )
+        (return
+          (call $r2_inst_eq_closed_rec
+            (i32.load offset=8 (local.get $eaddr))
+            (local.get $args_ptr) (local.get $n) (local.get $depth)
+            (i32.load offset=8 (local.get $taddr))))
+      )
+    )
+
+    ;; Lam (5) / ForallE (6): alpha-equivalence ignores binder name and binfo
+    (if (i32.or (i32.eq (local.get $tag) (i32.const 5)) (i32.eq (local.get $tag) (i32.const 6)))
+      (then
+        (if (i32.eqz
+              (call $r2_inst_eq_closed_rec
+                (i32.load offset=8 (local.get $eaddr))
+                (local.get $args_ptr) (local.get $n) (local.get $depth)
+                (i32.load offset=8 (local.get $taddr))))
+          (then (return (i32.const 0)))
+        )
+        (return
+          (call $r2_inst_eq_closed_rec
+            (i32.load offset=12 (local.get $eaddr))
+            (local.get $args_ptr) (local.get $n) (i32.add (local.get $depth) (i32.const 1))
+            (i32.load offset=12 (local.get $taddr))))
+      )
+    )
+
+    ;; LetE (7)
+    (if (i32.eq (local.get $tag) (i32.const 7))
+      (then
+        (if (i32.eqz
+              (call $r2_inst_eq_closed_rec
+                (i32.load offset=8 (local.get $eaddr))
+                (local.get $args_ptr) (local.get $n) (local.get $depth)
+                (i32.load offset=8 (local.get $taddr))))
+          (then (return (i32.const 0)))
+        )
+        (if (i32.eqz
+              (call $r2_inst_eq_closed_rec
+                (i32.load offset=12 (local.get $eaddr))
+                (local.get $args_ptr) (local.get $n) (local.get $depth)
+                (i32.load offset=12 (local.get $taddr))))
+          (then (return (i32.const 0)))
+        )
+        (return
+          (call $r2_inst_eq_closed_rec
+            (i32.load offset=16 (local.get $eaddr))
+            (local.get $args_ptr) (local.get $n) (i32.add (local.get $depth) (i32.const 1))
+            (i32.load offset=16 (local.get $taddr))))
+      )
+    )
+
+    ;; Proj (10)
+    (if (i32.eq (local.get $tag) (i32.const 10))
+      (then
+        (if (i32.or
+              (i32.ne (i32.load offset=4 (local.get $eaddr)) (i32.load offset=4 (local.get $taddr)))
+              (i32.ne (i32.load offset=8 (local.get $eaddr)) (i32.load offset=8 (local.get $taddr))))
+          (then (return (i32.const 0)))
+        )
+        (return
+          (call $r2_inst_eq_closed_rec
+            (i32.load offset=12 (local.get $eaddr))
+            (local.get $args_ptr) (local.get $n) (local.get $depth)
+            (i32.load offset=12 (local.get $taddr))))
+      )
+    )
+
+    ;; MData (11)
+    (if (i32.eq (local.get $tag) (i32.const 11))
+      (then
+        (return
+          (call $r2_inst_eq_closed_rec
+            (i32.load offset=4 (local.get $eaddr))
+            (local.get $args_ptr) (local.get $n) (local.get $depth)
+            (i32.load offset=4 (local.get $taddr))))
+      )
+    )
+
+    (i32.eq (local.get $e) (local.get $target))
+  )
+
+  (func $r2_inst_eq_closed (param $e i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (param $target i32) (result i32)
+    (global.set $g_r2_inst_eq_budget (i32.const 128))
+    (call $r2_inst_eq_closed_rec (local.get $e) (local.get $args_ptr) (local.get $n) (local.get $depth) (local.get $target))
   )
 
   ;; Recursive memoized range abstraction for contiguous FVars (fvar_base+1 .. fvar_base+n)
@@ -3374,10 +3526,7 @@
         )
         (if (local.get $k)
           (then
-            (if (i32.eq (local.get $k) (i32.const 1))
-              (then (local.set $val (call $expr_instantiate1 (local.get $val) (i32.load (local.get $sp_b0)))))
-              (else (local.set $val (call $r2_inst_rev_closed (local.get $val) (local.get $sp_b0) (local.get $k) (i32.const 0))))
-            )
+            (local.set $val (call $r2_inst_rev_closed (local.get $val) (local.get $sp_b0) (local.get $k) (i32.const 0)))
             (global.set $g_sp_b (local.get $sp_b0))
             (br $beta_lp)
           )

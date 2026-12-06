@@ -41,9 +41,7 @@
     (local $str_d i32)
     (if (i32.eqz (local.get $root)) (then (return (i32.const 1))))
     (local.set $sp_base (global.get $g_sp_b))
-    (local.set $epoch (i32.add (global.get $g_par_decl_epoch) (i32.const 1)))
-    (if (i32.eqz (local.get $epoch)) (then (local.set $epoch (i32.const 1))))
-    (global.set $g_par_decl_epoch (local.get $epoch))
+    (local.set $epoch (global.get $g_par_decl_epoch))
     (local.set $nat_d (i32.const -1))
     (local.set $str_d (i32.const -1))
     (if (i32.eqz (call $chk_spb_push (local.get $root)))
@@ -56,26 +54,24 @@
           (global.set $g_sp_b (i32.sub (global.get $g_sp_b) (i32.const 4)))
           (local.set $e (i32.load (global.get $g_sp_b)))
           (br_if $lp (i32.eqz (local.get $e)))
-          ;; DAG memoization in 0x38000000 with sentinel 0xFFFFFFFE
+          ;; Dedicated 4 MiB monotonic DAG cache at 0x38400000..0x387FFFF0 (524,288 x 8B: [e, max_decl]).
+          ;; Completely isolated from $r2_inst_rev_closed_rec (0x38000000..0x3800FFFF).
+          ;; Valid for any future max_decl' >= cached max_decl; zeroed via memory.fill only on $fail.
           (local.set $caddr
             (i32.add
-              (i32.const 0x38000000)
+              (i32.const 0x38400000)
               (i32.shl
                 (i32.and
-                  (i32.xor (local.get $e) (i32.shr_u (local.get $e) (i32.const 16)))
-                  (i32.const 0xFFFF))
-                (i32.const 4))))
+                  (i32.mul (local.get $e) (i32.const 0x9E3779B1))
+                  (i32.const 0x7FFFF))
+                (i32.const 3))))
           (if (i32.and
-                (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 12))) (local.get $epoch))
-                (i32.and
-                  (i32.eq (i32.load (local.get $caddr)) (local.get $e))
-                  (i32.eq (i32.load (i32.add (local.get $caddr) (i32.const 4))) (i32.const 0xFFFFFFFE))))
+                (i32.eq (i32.load (local.get $caddr)) (local.get $e))
+                (i32.le_u (i32.load offset=4 (local.get $caddr)) (local.get $max_decl)))
             (then (br $lp))
           )
           (i32.store (local.get $caddr) (local.get $e))
-          (i32.store (i32.add (local.get $caddr) (i32.const 4)) (i32.const 0xFFFFFFFE))
-          (i32.store (i32.add (local.get $caddr) (i32.const 8)) (i32.const 1))
-          (i32.store (i32.add (local.get $caddr) (i32.const 12)) (local.get $epoch))
+          (i32.store offset=4 (local.get $caddr) (local.get $max_decl))
           (local.set $tag (call $chk_expr_tag (local.get $e)))
           ;; Const (tag 3): a = name
           (if (i32.eq (local.get $tag) (i32.const 3))
@@ -180,6 +176,8 @@
       (global.set $g_sp_b (local.get $sp_base))
       (return (i32.const 1))
     )
+    ;; Invalidate monotonic cache entries written during failed traversal
+    (memory.fill (i32.const 0x38400000) (i32.const 0) (i32.const 0x00400000))
     (global.set $g_sp_b (local.get $sp_base))
     (i32.const 0)
   )
@@ -245,12 +243,10 @@
         (return (i32.const 0))
       )
     )
-    ;; Structural & universe-parameter scope checks (identical to $add_def/$add_thm/$add_opaque)
+    ;; Structural checks (closedness & lparam uniqueness are O(1); lparam scope deferred to Phase 2)
     (if (i32.eqz (call $chk_is_closed (local.get $type))) (then (return (i32.const 0))))
     (if (i32.eqz (call $chk_is_closed (local.get $val))) (then (return (i32.const 0))))
     (if (i32.eqz (call $chk_lparams_unique (local.get $lp_off) (local.get $lp_len))) (then (return (i32.const 0))))
-    (if (i32.eqz (call $chk_expr_lparams_ok (local.get $type) (local.get $lp_off) (local.get $lp_len))) (then (return (i32.const 0))))
-    (if (i32.eqz (call $chk_expr_lparams_ok (local.get $val) (local.get $lp_off) (local.get $lp_len))) (then (return (i32.const 0))))
 
     ;; For Def (kind=2), verify strict declaration-order acyclicity BEFORE env_insert
     ;; so no subsequent Phase-1 inductive can unfold a circular or forward-ref Def.
@@ -298,9 +294,10 @@
     (local $val i32)
     (local $ty_ty i32)
     (local $lvl i32)
-    (local $val_ty i32)
     (local $base i32)
     (local $base_aux i32)
+    (local $reclaim_lim i32)
+    (local $aux_lim i32)
 
     (if (i32.or (i32.eqz (local.get $decl_id)) (i32.ge_u (local.get $decl_id) (global.get $g_decl_cnt)))
       (then
@@ -312,6 +309,20 @@
     (local.set $kind (i32.load (local.get $addr)))
     (local.set $type (i32.load (i32.add (local.get $addr) (i32.const 16))))
     (local.set $val  (i32.load (i32.add (local.get $addr) (i32.const 20))))
+
+    ;; Universe-parameter scope check (deferred from Phase 1 for parallel execution)
+    (if (i32.eqz (call $chk_expr_lparams_ok
+                   (local.get $type)
+                   (i32.load offset=8 (local.get $addr))
+                   (i32.load offset=12 (local.get $addr))))
+      (then (return (i32.const 0)))
+    )
+    (if (i32.eqz (call $chk_expr_lparams_ok
+                   (local.get $val)
+                   (i32.load offset=8 (local.get $addr))
+                   (i32.load offset=12 (local.get $addr))))
+      (then (return (i32.const 0)))
+    )
 
     ;; For Thm (3) and Opaque (4), verify strict declaration-order acyclicity here
     ;; (Def (2) was already verified in Phase 1 before env_insert).
@@ -326,50 +337,53 @@
       )
     )
 
-    ;; Type must be a valid Sort (and Sort 0 / Prop for Thm)
-    (local.set $ty_ty (call $infer_type (local.get $type)))
-    (if (i32.eqz (local.get $ty_ty)) (then (return (i32.const 0))))
-    (local.set $lvl (call $ensure_sort (local.get $ty_ty)))
-    (if (i32.lt_s (local.get $lvl) (i32.const 0)) (then (return (i32.const 0))))
-    (if (i32.eq (local.get $kind) (i32.const 3))
-      (then
-        (if (i32.eqz (call $level_is_zero (local.get $lvl)))
-          (then
-            (call $set_error (i32.const 3) (local.get $type) (local.get $lvl))
-            (return (i32.const 0))
-          )
-        )
-      )
+    ;; Fused type + value verification (peels matching Lam/ForallE prefix ONCE!)
+    (if (i32.eqz (call $chk_verify_decl_pair
+                   (local.get $val)
+                   (local.get $type)
+                   (i32.eq (local.get $kind) (i32.const 3))))
+      (then (return (i32.const 0)))
     )
 
-    ;; Value/proof must have type def-eq to declared type
-    (local.set $val_ty (call $infer_type (local.get $val)))
-    (if (i32.eqz (local.get $val_ty)) (then (return (i32.const 0))))
-    (if (i32.eqz (call $is_def_eq_types (local.get $val_ty) (local.get $type)))
-      (then
-        (call $set_error (i32.const 3) (local.get $val_ty) (local.get $type))
-        (return (i32.const 0))
-      )
-    )
-
-    ;; Lazy O(1)-invalidation expr + aux reclaim: keep WHNF/DefEq/Infer caches hot
-    ;; across the entire Phase 2 run, reclaiming only when approaching the 16.77M
-    ;; Expr arena limit (>12.5M, leaving >4.27M headroom) or 64 MiB Aux limit.
+    ;; Lazy O(1)-invalidation expr + aux reclaim:
+    ;; Reclaim at 16.2M (safely below the 16.77M 128->256 MiB HT rehash threshold
+    ;; and 20.97M arena cap) so Init, HashMap, and Group.Defs NEVER reclaim in Phase 2,
+    ;; and CategoryTheory gets >4.1M headroom without triggering a 256 MiB HT rehash.
     (local.set $base (global.get $g_par_base_expr_cnt))
     (local.set $base_aux (global.get $g_par_base_aux_ptr))
-    (if (i32.and
-          (i32.ne (local.get $base) (i32.const 0))
-          (i32.or
-            (i32.and
-              (i32.gt_u (global.get $g_expr_cnt) (i32.const 12500000))
-              (i32.gt_u (global.get $g_expr_cnt) (local.get $base)))
-            (i32.and
-              (i32.gt_u (global.get $g_aux_ptr) (i32.const 0x31800000))
-              (i32.gt_u (global.get $g_aux_ptr) (local.get $base_aux)))))
+    (if (i32.ne (local.get $base) (i32.const 0))
       (then
-        (call $expr_reclaim_fast (local.get $base))
-        (if (local.get $base_aux)
-          (then (call $aux_reclaim (local.get $base_aux)))
+        (local.set $reclaim_lim (i32.const 16200000))
+        (if (i32.ge_u (local.get $base) (i32.const 15700000))
+          (then
+            (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 1000000)))
+            (if (i32.gt_u (local.get $reclaim_lim) (i32.const 19500000))
+              (then (local.set $reclaim_lim (i32.const 19500000)))
+            )
+          )
+        )
+        (local.set $aux_lim (i32.const 0x32000000))
+        (if (i32.ge_u (local.get $base_aux) (i32.const 0x31E00000))
+          (then
+            (local.set $aux_lim (i32.add (local.get $base_aux) (i32.const 0x00200000)))
+            (if (i32.gt_u (local.get $aux_lim) (i32.const 0x32600000))
+              (then (local.set $aux_lim (i32.const 0x32600000)))
+            )
+          )
+        )
+        (if (i32.or
+              (i32.and
+                (i32.gt_u (global.get $g_expr_cnt) (local.get $reclaim_lim))
+                (i32.gt_u (global.get $g_expr_cnt) (local.get $base)))
+              (i32.and
+                (i32.gt_u (global.get $g_aux_ptr) (local.get $aux_lim))
+                (i32.gt_u (global.get $g_aux_ptr) (local.get $base_aux))))
+          (then
+            (call $expr_reclaim_fast (local.get $base))
+            (if (local.get $base_aux)
+              (then (call $aux_reclaim (local.get $base_aux)))
+            )
+          )
         )
       )
     )
