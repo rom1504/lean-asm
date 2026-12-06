@@ -997,12 +997,16 @@ whnf_impl:
     shl     r8, 5
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
     jne     .Lw_proj_stuck
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]   # cached decl_id
+    test    eax, eax
+    jnz     .Lw_proj_have_d
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]    # ctor_name
     push    rdx
     call    env_find
     pop     rdx
     test    eax, eax
     jz      .Lw_proj_stuck
+.Lw_proj_have_d:
     mov     r9, rax
     shl     r9, 6
     cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_CTOR
@@ -1021,12 +1025,16 @@ whnf_impl:
     jmp     .Lw_rebuild
 
 .Lw_const:
-    # Const(name=a, lvls_off=b, lvls_len=c)
+    # Const(name=a, lvls_off=b, lvls_len=c, cached_decl=d)
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]    # name
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]   # cached decl_id
+    test    eax, eax
+    jnz     .Lw_const_have_d
     mov     edi, ebx
     call    env_find
     test    eax, eax
     jz      .Lw_rebuild
+.Lw_const_have_d:
     mov     r13d, eax                           # decl_id
     mov     r9, r13
     shl     r9, 6
@@ -1688,10 +1696,14 @@ get_delta_info:
     je      .Lgdi_app
     cmp     ecx, EXPR_CONST
     jne     .Lgdi_no
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    eax, eax
+    jnz     .Lgdi_have_d
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     call    env_find
     test    eax, eax
     jz      .Lgdi_no
+.Lgdi_have_d:
     mov     r9, rax
     shl     r9, 6
     cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_DEF
@@ -1726,10 +1738,14 @@ unfold_delta_step:
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
     jne     .Luds_fail
     mov     r12d, eax                                   # head
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    eax, eax
+    jnz     .Luds_have_d
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     call    env_find
     test    eax, eax
     jz      .Luds_fail
+.Luds_have_d:
     mov     r9, rax
     shl     r9, 6
     mov     r8, r12
@@ -1852,24 +1868,33 @@ is_def_eq_binding:
     cmp     [r15 + r9 + EXPR_ARENA], eax
     jne     .Ldeb_body
 
-    # Instantiate dom1 and dom2 with fvars[0..k-1]
+    # Instantiate dom1 and dom2 with fvars[0..k-1] (fast-skip if dom1 == dom2!)
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom1
+    mov     ebx, [r15 + r9 + EXPR_ARENA + 8]            # dom2
+    cmp     edi, ebx
+    je      .Ldeb_same_dom
+    mov     [rsp + 264], ebx                            # save dom2
     mov     rsi, rsp
     mov     edx, r14d
     call    expr_instantiate_rev
     mov     ebx, eax                                    # dom1_inst
     mov     [rsp + 260], ebx
-    mov     r9, r13
-    shl     r9, 5
-    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom2
+    mov     edi, [rsp + 264]                            # dom2
     mov     rsi, rsp
     mov     edx, r14d
     call    expr_instantiate_rev
     mov     edi, ebx
     mov     esi, eax
-    call    is_def_eq
+    call    is_def_eq_types
     test    eax, eax
     jz      .Ldeb_fail_pop
+    jmp     .Ldeb_dom_ok
+.Ldeb_same_dom:
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     [rsp + 260], eax                            # dom1_inst
+.Ldeb_dom_ok:
 
     mov     r8, r12
     shl     r8, 5
@@ -1904,7 +1929,13 @@ is_def_eq_binding:
     call    expr_instantiate_rev
     mov     edi, ebx
     mov     esi, eax
+    cmp     dword ptr [rsp + 256], EXPR_FORALL
+    je      .Ldeb_body_ty
     call    is_def_eq
+    jmp     .Ldeb_body_res
+.Ldeb_body_ty:
+    call    is_def_eq_types
+.Ldeb_body_res:
     mov     ebp, eax
     jmp     .Ldeb_pop_all
 
@@ -1913,9 +1944,8 @@ is_def_eq_binding:
 .Ldeb_pop_all:
     test    r14d, r14d
     jz      .Ldeb_done
-    call    lctx_pop
-    dec     r14d
-    jmp     .Ldeb_pop_all
+    sub     [rip + g_lctx_sp], r14d
+    inc     dword ptr [rip + g_lctx_gen]
 .Ldeb_done:
     mov     eax, ebp
     add     rsp, 272
@@ -1977,9 +2007,12 @@ is_def_eq_same_const_app:
     jae     .Lsca_yes
     mov     edi, [rsp + r14 * 4]
     mov     esi, [rsp + 256 + r14 * 4]
+    cmp     edi, esi
+    je      .Lsca_next
     call    is_def_eq
     test    eax, eax
     jz      .Lsca_no
+.Lsca_next:
     inc     r14d
     jmp     .Lsca_loop
 .Lsca_yes:
@@ -1999,7 +2032,13 @@ is_def_eq_same_const_app:
 # is_def_eq(edi=e1, esi=e2) -> eax (0/1)
 # -----------------------------------------------------------------------------
 .globl is_def_eq
+.globl is_def_eq_types
 is_def_eq:
+    xor     edx, edx                                    # is_type = 0
+    jmp     is_def_eq_core
+is_def_eq_types:
+    mov     edx, 1                                      # is_type = 1
+is_def_eq_core:
     cmp     edi, esi
     je      .Lde_fast_yes
 
@@ -2029,9 +2068,10 @@ is_def_eq:
     push    r13
     push    r14
     sub     rsp, 32
-    # [rbp-40] = orig_e1, [rbp-44] = orig_e2, [rbp-48] = cacheable
+    # [rbp-40] = orig_e1, [rbp-44] = orig_e2, [rbp-48] = cacheable, [rbp-52] = is_type
     mov     [rbp - 40], edi
     mov     [rbp - 44], esi
+    mov     [rbp - 52], edx
     mov     r12d, edi
     mov     r13d, esi
 
@@ -2174,12 +2214,36 @@ is_def_eq:
     jnz     .Lde_yes
 
 .Lde_pi_tag_chk:
+    # Skip proof irrelevance for known Type comparisons (is_type != 0)!
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lde_lazy_delta
     # Skip Sort(2), Forall(6), LitNat(8), LitStr(9) (mask 0x344) on EITHER side — never Prop!
     mov     eax, 0x344
     bt      eax, ecx
     jc      .Lde_lazy_delta
     bt      eax, edx
     jc      .Lde_lazy_delta
+    # Fast check: if e1's head is a DECL_IND (inductive type constructor), it is ALWAYS a Type (never Prop)!
+    mov     eax, r12d
+.Lde_pi_hd:
+    mov     r8, rax
+    shl     r8, 5
+    mov     r9d, [r15 + r8 + EXPR_ARENA]
+    cmp     r9d, EXPR_APP
+    je      .Lde_pi_hd_a
+    cmp     r9d, EXPR_CONST
+    jne     .Lde_pi_run
+    mov     r9d, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    r9d, r9d
+    jz      .Lde_pi_run
+    shl     r9, 6
+    cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_IND
+    je      .Lde_lazy_delta
+    jmp     .Lde_pi_run
+.Lde_pi_hd_a:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    jmp     .Lde_pi_hd
+.Lde_pi_run:
     push    qword ptr [r15]
     push    qword ptr [r15 + 8]
     mov     edi, r12d
@@ -2210,7 +2274,7 @@ is_def_eq:
     pop     qword ptr [r15]
     mov     edi, ebx
     mov     esi, eax
-    call    is_def_eq
+    call    is_def_eq_types
     jmp     .Lde_ret
 .Lde_pi_skip:
     pop     qword ptr [r15 + 8]
@@ -2422,9 +2486,12 @@ is_def_eq:
     jae     .Lde_s_app_ok
     mov     edi, [rsp + rbx * 4]
     mov     esi, [rsp + 256 + rbx * 4]
+    cmp     edi, esi
+    je      .Lde_s_app_next
     call    is_def_eq
     test    eax, eax
     jz      .Lde_s_app_fail
+.Lde_s_app_next:
     inc     ebx
     jmp     .Lde_s_app_lp
 .Lde_s_app_ok:
@@ -2472,6 +2539,9 @@ is_def_eq:
     jmp     .Lde_ret
 
 .Lde_unit_eta:
+    # Known Type comparisons can never be 1-ctor structure values!
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lde_no
     # Structure / Unit-like eta (for 1-ctor non-recursive structures like PUnit, Prod, Sigma)
     mov     edi, r12d
     mov     esi, r13d

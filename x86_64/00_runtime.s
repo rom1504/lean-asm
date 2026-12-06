@@ -7,18 +7,24 @@
 
 .equ SYS_READ,          0
 .equ SYS_WRITE,         1
+.equ SYS_FSTAT,         5
 .equ SYS_MMAP,          9
+.equ SYS_MUNMAP,        11
 .equ SYS_FORK,          57
 .equ SYS_WAIT4,         61
 .equ SYS_CLOCK_GETTIME, 228
 .equ SYS_EXIT_GROUP,    231
 
 .equ CLOCK_MONOTONIC,   1
+.equ PROT_READ,         1
 .equ PROT_RW,           3
+.equ MAP_PRIVATE,       2
 .equ MAP_PRIV_ANON_NR,  0x4022      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
 .equ MAP_SHARED_ANON,   0x21        # MAP_SHARED | MAP_ANONYMOUS
+.equ MAP_SHARED_ANON_NR, 0x4021     # MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE
 .equ ARENA_SIZE,        0x80000000  # 2 GiB virtual reservation (demand-paged)
 .equ PAR_SHM_SIZE,      0x00201000  # 4 KiB header + 2 MiB deferred decl_ids (524,288)
+.equ P1_MIN_FILE_SIZE,  0x01000000  # 16 MiB threshold for parallel SSE2 Phase 1
 
 .equ STREAM_BUF_OFF,    0x42000000
 .equ STREAM_BUF_CAP,    0x01FFFFC0  # ~32 MiB max single line (64B guard slack)
@@ -27,9 +33,10 @@
 .section .bss
 .align 8
 
-.globl g_arena_base, g_par_shm
+.globl g_arena_base, g_par_shm, g_stdin_size
 g_arena_base:       .quad 0
 g_par_shm:          .quad 0
+g_stdin_size:       .quad 0
 g_start_ts:         .quad 0, 0      # tv_sec, tv_nsec
 g_end_ts:           .quad 0, 0
 
@@ -370,7 +377,6 @@ lctx_push:
     cmp     eax, 1048574
     ja      .Llp_oom
     mov     [rip + g_lctx_sp], eax
-    inc     dword ptr [rip + g_lctx_gen]
     mov     r8d, eax
     shl     r8d, 4
     add     r8d, 0x39000000
@@ -411,6 +417,20 @@ intern_name_lit:
     mov     esi, eax                    # str_off
     call    name_mk_str
     pop     rbx
+    ret
+
+# Helper: presize_mask(rdi=target_slots, esi=min_mask, edx=max_mask) -> eax (mask)
+presize_mask:
+    mov     eax, esi
+.Lpm_lp:
+    cmp     eax, edx
+    jae     .Lpm_done
+    lea     rcx, [rax + 1]
+    cmp     rcx, rdi
+    jae     .Lpm_done
+    lea     eax, [eax * 2 + 1]
+    jmp     .Lpm_lp
+.Lpm_done:
     ret
 
 # -----------------------------------------------------------------------------
@@ -459,6 +479,42 @@ kernel_init:
     mov     dword ptr [rip + g_level_ht_mask], 0xFFFF
     mov     dword ptr [rip + g_expr_ht_mask],  0x3FFFF
     mov     dword ptr [rip + g_env_ht_mask],   0xFFFF
+
+    # Pre-size EXPR_HT / NAME_HT / ENV_HT from stdin file size (>= 1 MiB) to eliminate
+    # all Phase 1 hash-table rehashes (arenas are already zero-initialized by mmap).
+    mov     rax, [rip + g_stdin_size]
+    cmp     rax, 1048576
+    jb      .Lki_presize_done
+    # EXPR_HT: target_slots = file_size / 20, clamped to [0x3FFFF, 0x3FFFFFF]
+    xor     edx, edx
+    mov     rcx, 20
+    div     rcx
+    mov     rdi, rax
+    mov     esi, 0x3FFFF
+    mov     edx, 0x3FFFFFF
+    call    presize_mask
+    mov     [rip + g_expr_ht_mask], eax
+    # NAME_HT: target_slots = file_size / 200, clamped to [0xFFFF, 0x3FFFFF]
+    mov     rax, [rip + g_stdin_size]
+    xor     edx, edx
+    mov     rcx, 200
+    div     rcx
+    mov     rdi, rax
+    mov     esi, 0xFFFF
+    mov     edx, 0x3FFFFF
+    call    presize_mask
+    mov     [rip + g_name_ht_mask], eax
+    # ENV_HT: target_slots = file_size / 1500, clamped to [0xFFFF, 0x1FFFFF]
+    mov     rax, [rip + g_stdin_size]
+    xor     edx, edx
+    mov     rcx, 1500
+    div     rcx
+    mov     rdi, rax
+    mov     esi, 0xFFFF
+    mov     edx, 0x1FFFFF
+    call    presize_mask
+    mov     [rip + g_env_ht_mask], eax
+.Lki_presize_done:
     mov     dword ptr [rip + g_decl_checked],  0
     mov     dword ptr [rip + g_par_base_expr_cnt], 0
     mov     dword ptr [rip + g_par_base_aux_ptr],  0
@@ -911,10 +967,44 @@ _start:
     mov     [rip + g_par_shm], rax
 .Lstart_no_shm:
 
+    # 2c. Probe stdin with fstat(0) to detect regular file size for HT pre-sizing
+    #     and parallel mmap SSE2 Phase 1 chunk parsing.
+    mov     qword ptr [rip + g_stdin_size], 0
+    sub     rsp, 160
+    mov     eax, SYS_FSTAT
+    xor     edi, edi                    # fd = 0 (stdin)
+    mov     rsi, rsp
+    syscall
+    test    rax, rax
+    jnz     .Lstart_fstat_done
+    mov     eax, [rsp + 24]             # st_mode
+    and     eax, 0xF000
+    cmp     eax, 0x8000                 # S_IFREG
+    jne     .Lstart_fstat_done
+    mov     rax, [rsp + 48]             # st_size
+    test    rax, rax
+    jle     .Lstart_fstat_done
+    mov     [rip + g_stdin_size], rax
+.Lstart_fstat_done:
+    add     rsp, 160
+
     # 3. Initialize kernel and NDJSON streaming state
     call    kernel_init
     call    ndj_stream_init
 
+    # 3b. If -j N > 1 and stdin is a regular file >= 16 MiB, run parallel SSE2 Phase 1!
+    cmp     dword ptr [rip + g_num_jobs], 1
+    jbe     .Lstart_stream
+    cmp     qword ptr [rip + g_stdin_size], P1_MIN_FILE_SIZE
+    jb      .Lstart_stream
+    call    p1_run_parallel
+    cmp     eax, 1
+    je      .Lall_done
+    test    eax, eax
+    jz      .Lprocess_fail
+    # eax == -1 -> graceful fallback to streaming read()
+
+.Lstart_stream:
     # 4. Stream stdin in 256 KiB chunks into r15 + STREAM_BUF_OFF
     # Callee-saved locals:
     #   rbx = valid_len (u64)
@@ -1165,6 +1255,26 @@ par_run_phase2:
     mov     [rip + g_decl_mark], eax
     mov     eax, [rip + g_aux_ptr]
     mov     [rip + g_par_base_aux_ptr], eax
+
+    # Pre-resolve EXPR_CONST.d = env_find(name) once in parent before fork (zero COW in Phase 2!)
+    mov     ebx, 1
+    mov     r13d, [rip + g_expr_cnt]
+.Lpp2_res_lp:
+    cmp     ebx, r13d
+    jae     .Lpp2_res_done
+    mov     rax, rbx
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + 0x06800000], 3       # EXPR_CONST
+    jne     .Lpp2_res_next
+    mov     edi, [r15 + rax + 0x06800000 + 4]
+    call    env_find
+    mov     rcx, rbx
+    shl     rcx, 5
+    mov     [r15 + rcx + 0x06800000 + 16], eax
+.Lpp2_res_next:
+    inc     ebx
+    jmp     .Lpp2_res_lp
+.Lpp2_res_done:
 
     # nworkers = min(g_num_jobs, total_work)
     mov     ebx, [rip + g_num_jobs]

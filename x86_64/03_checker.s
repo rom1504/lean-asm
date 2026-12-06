@@ -368,10 +368,14 @@ infer_type_core:
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # name
     mov     r13d, [r15 + r8 + EXPR_ARENA + 8]           # lvls_off
     mov     r14d, [r15 + r8 + EXPR_ARENA + 12]          # lvls_len
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    eax, eax
+    jnz     .Lit_const_have_d
     mov     edi, ebx
     call    env_find
     test    eax, eax
     jz      .Lit_unk_const
+.Lit_const_have_d:
     mov     r9, rax
     shl     r9, 6
     cmp     [r15 + r9 + DECL_ARENA + 12], r14d
@@ -462,7 +466,7 @@ infer_type_core:
     jz      .Lit_app_fail0
     mov     edi, eax                                    # arg_ty
     mov     esi, [rsp + 264]                            # dom_inst
-    call    is_def_eq
+    call    is_def_eq_types
     test    eax, eax
     jz      .Lit_app_mismatch
     mov     r9, r14
@@ -727,7 +731,7 @@ infer_type_core:
     jz      .Lit_ret_nocache
     mov     edi, eax
     mov     esi, ebx
-    call    is_def_eq
+    call    is_def_eq_types
     test    eax, eax
     jz      .Lit_type_mismatch
 .Lit_let_push:
@@ -1081,6 +1085,296 @@ add_axiom:
     mov     eax, 1
     jmp     .Lchk_done
 
+# chk_verify_decl_pair(edi=val, esi=type, edx=require_prop) -> eax (1=ok, 0=err)
+# Bidirectional declaration verification: peels matching leading (Lam, ForallE)
+# telescopes ONCE, shares the live lctx (and all FVar-keyed Infer/WHNF/DefEq
+# cache hits) between type and val, skips domain re-checking when v_dom == t_dom,
+# and eliminates top-level expr_abstract1 + expr_mk_forall + is_def_eq_binding!
+chk_verify_decl_pair:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    # [rbp - 40] = val
+    # [rbp - 44] = type
+    # [rbp - 48] = require_prop
+    # [rbp - 52] = n (peel count)
+    # [rbp - 56] = sp_base
+    # [rbp - 60] = lctx_base
+    # [rbp - 64] = orig_v_dom (temp)
+    # [rbp - 68] = orig_t_dom (temp)
+    mov     [rbp - 40], edi
+    mov     [rbp - 44], esi
+    mov     [rbp - 48], edx
+
+    # Count matching leading (Lam, ForallE) pairs
+    mov     eax, edi                                    # cur_v
+    mov     ecx, esi                                    # cur_t
+    xor     r8d, r8d                                    # n = 0
+.Lvdp_cnt:
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_LAM
+    jne     .Lvdp_cnt_done
+    mov     r10, rcx
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
+    jne     .Lvdp_cnt_done
+    mov     eax, [r15 + r9 + EXPR_ARENA + 12]           # cur_v = cur_v.body
+    mov     ecx, [r15 + r10 + EXPR_ARENA + 12]          # cur_t = cur_t.body
+    inc     r8d
+    jmp     .Lvdp_cnt
+
+.Lvdp_cnt_done:
+    test    r8d, r8d
+    jnz     .Lvdp_peel
+
+    # Fast fallback when n == 0 (not Lam/ForallE)
+    mov     edi, [rbp - 44]                             # type
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_ret0
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lvdp_ret0
+    cmp     dword ptr [rbp - 48], 0
+    je      .Lvdp_n0_val
+    mov     edi, eax
+    call    level_is_zero
+    test    eax, eax
+    jz      .Lvdp_n0_tm
+.Lvdp_n0_val:
+    mov     edi, [rbp - 40]                             # val
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_ret0
+    mov     edi, eax
+    mov     esi, [rbp - 44]                             # type
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lvdp_n0_tm
+    mov     eax, 1
+    jmp     .Lvdp_done
+.Lvdp_n0_tm:
+    mov     edi, 3                                      # ERR_TYPE_MISMATCH
+    mov     esi, [rbp - 40]
+    mov     edx, [rbp - 44]
+    call    set_error
+.Lvdp_ret0:
+    xor     eax, eax
+    jmp     .Lvdp_done
+
+.Lvdp_peel:
+    mov     [rbp - 52], r8d                             # n
+    mov     eax, [rip + g_sp_b]
+    mov     [rbp - 56], eax                             # sp_base
+    mov     ecx, r8d
+    shl     ecx, 2
+    add     ecx, eax
+    cmp     ecx, 0x3BFFFFF0
+    ja      .Lvdp_stack_oom
+    mov     [rip + g_sp_b], ecx
+    mov     eax, [rip + g_lctx_sp]
+    mov     [rbp - 60], eax                             # lctx_base
+
+    mov     r12d, [rbp - 40]                            # cur_v
+    mov     r13d, [rbp - 44]                            # cur_t
+    xor     r14d, r14d                                  # i = 0
+
+.Lvdp_loop:
+    cmp     r14d, [rbp - 52]
+    jae     .Lvdp_bodies
+
+    mov     r8, r12
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # orig_v_dom
+    mov     [rbp - 64], eax
+    mov     r9, r13
+    shl     r9, 5
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 8]            # orig_t_dom
+    mov     [rbp - 68], ecx
+
+    # t_dom = inst_if_loose(orig_t_dom, sp_base, i)
+    mov     ebx, ecx
+    test    r14d, r14d
+    jz      .Lvdp_tdom_ok
+    mov     rax, rbx
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    je      .Lvdp_tdom_ok
+    mov     edi, ebx
+    mov     eax, [rbp - 56]
+    lea     rsi, [r15 + rax]
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     ebx, eax
+    test    ebx, ebx
+    jz      .Lvdp_cleanup_fail
+.Lvdp_tdom_ok:
+    # Verify t_dom is a Sort
+    mov     edi, ebx
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lvdp_cleanup_fail
+
+    # If orig_v_dom != orig_t_dom, instantiate & check v_dom == t_dom
+    mov     eax, [rbp - 64]                             # orig_v_dom
+    cmp     eax, [rbp - 68]                             # orig_t_dom
+    je      .Lvdp_push_fvar
+    test    r14d, r14d
+    jz      .Lvdp_vdom_ok
+    mov     rcx, rax
+    shl     rcx, 5
+    cmp     dword ptr [r15 + rcx + EXPR_ARENA + 24], 0
+    je      .Lvdp_vdom_ok
+    mov     edi, eax
+    mov     ecx, [rbp - 56]
+    lea     rsi, [r15 + rcx]
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+.Lvdp_vdom_ok:
+    mov     [rbp - 64], eax                             # v_dom_inst
+    mov     edi, eax
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lvdp_cleanup_fail
+    mov     edi, [rbp - 64]                             # v_dom_inst
+    mov     esi, ebx                                    # t_dom
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lvdp_cleanup_tm
+
+.Lvdp_push_fvar:
+    mov     r9, r13
+    shl     r9, 5
+    mov     edi, [r15 + r9 + EXPR_ARENA + 4]            # cur_t.name
+    mov     esi, ebx                                    # t_dom
+    xor     edx, edx                                    # val = 0
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 16]           # cur_t.binfo
+    call    lctx_push
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+    mov     edi, eax
+    call    expr_mk_fvar
+    mov     ecx, [rbp - 56]
+    lea     ecx, [ecx + r14d * 4]
+    mov     [r15 + rcx], eax
+
+    mov     r8, r12
+    shl     r8, 5
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 12]          # cur_v = cur_v.body
+    mov     r9, r13
+    shl     r9, 5
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 12]          # cur_t = cur_t.body
+    inc     r14d
+    jmp     .Lvdp_loop
+
+.Lvdp_bodies:
+    # Instantiate cur_t with all n fvars
+    mov     rax, r13
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    je      .Lvdp_t_inst_ok
+    mov     edi, r13d
+    mov     eax, [rbp - 56]
+    lea     rsi, [r15 + rax]
+    mov     edx, [rbp - 52]
+    call    expr_instantiate_rev
+    mov     r13d, eax
+    test    r13d, r13d
+    jz      .Lvdp_cleanup_fail
+.Lvdp_t_inst_ok:
+    mov     edi, r13d
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lvdp_cleanup_fail
+    cmp     dword ptr [rbp - 48], 0
+    je      .Lvdp_v_inst
+    mov     edi, eax
+    call    level_is_zero
+    test    eax, eax
+    jz      .Lvdp_cleanup_tm
+
+.Lvdp_v_inst:
+    mov     rax, r12
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    je      .Lvdp_v_inst_ok
+    mov     edi, r12d
+    mov     eax, [rbp - 56]
+    lea     rsi, [r15 + rax]
+    mov     edx, [rbp - 52]
+    call    expr_instantiate_rev
+    mov     r12d, eax
+    test    r12d, r12d
+    jz      .Lvdp_cleanup_fail
+.Lvdp_v_inst_ok:
+    mov     edi, r12d
+    call    infer_type
+    test    eax, eax
+    jz      .Lvdp_cleanup_fail
+    mov     edi, eax
+    mov     esi, r13d
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lvdp_cleanup_tm
+
+    # Success: restore lctx_sp (bump g_lctx_gen once on pop) and sp_b
+    mov     eax, [rbp - 60]
+    mov     [rip + g_lctx_sp], eax
+    inc     dword ptr [rip + g_lctx_gen]
+    mov     eax, [rbp - 56]
+    mov     [rip + g_sp_b], eax
+    mov     eax, 1
+    jmp     .Lvdp_done
+
+.Lvdp_stack_oom:
+    mov     edi, 13
+    mov     esi, [rbp - 40]
+    mov     edx, r8d
+    call    set_error
+    xor     eax, eax
+    jmp     .Lvdp_done
+
+.Lvdp_cleanup_tm:
+    mov     edi, 3                                      # ERR_TYPE_MISMATCH
+    mov     esi, [rbp - 40]
+    mov     edx, [rbp - 44]
+    call    set_error
+.Lvdp_cleanup_fail:
+    mov     eax, [rbp - 60]
+    mov     [rip + g_lctx_sp], eax
+    inc     dword ptr [rip + g_lctx_gen]
+    mov     eax, [rbp - 56]
+    mov     [rip + g_sp_b], eax
+    xor     eax, eax
+.Lvdp_done:
+    add     rsp, 48
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
 # add_def(edi=name, esi=lparams_off, edx=lparams_len, ecx=type, r8d=val, r9d=hints) -> eax
 .globl add_def
 add_def:
@@ -1098,24 +1392,12 @@ add_def:
     mov     r13d, r8d                                   # val
     mov     r14d, r9d                                   # hints
 
-    mov     edi, r12d
-    call    infer_type
+    mov     edi, r13d                                   # val
+    mov     esi, r12d                                   # type
+    xor     edx, edx                                    # require_prop = 0
+    call    chk_verify_decl_pair
     test    eax, eax
     jz      .Ldef_fail
-    mov     edi, eax
-    call    ensure_sort
-    cmp     eax, 0
-    jl      .Ldef_fail
-
-    mov     edi, r13d
-    call    infer_type
-    test    eax, eax
-    jz      .Ldef_fail
-    mov     edi, eax
-    mov     esi, r12d
-    call    is_def_eq
-    test    eax, eax
-    jz      .Ldef_tm
 
     call    decl_alloc
     test    eax, eax
@@ -1171,28 +1453,12 @@ add_thm:
     mov     r12d, ecx                                   # type
     mov     r13d, r8d                                   # val
 
-    mov     edi, r12d
-    call    infer_type
+    mov     edi, r13d                                   # val
+    mov     esi, r12d                                   # type
+    mov     edx, 1                                      # require_prop = 1
+    call    chk_verify_decl_pair
     test    eax, eax
     jz      .Ldef_fail
-    mov     edi, eax
-    call    ensure_sort
-    cmp     eax, 0
-    jl      .Ldef_fail
-    mov     edi, eax
-    call    level_is_zero
-    test    eax, eax
-    jz      .Ldef_tm                                    # theorem type must be Prop
-
-    mov     edi, r13d
-    call    infer_type
-    test    eax, eax
-    jz      .Ldef_fail
-    mov     edi, eax
-    mov     esi, r12d
-    call    is_def_eq
-    test    eax, eax
-    jz      .Ldef_tm
 
     call    decl_alloc
     test    eax, eax
@@ -1233,24 +1499,12 @@ add_opaque:
     mov     r12d, ecx                                   # type
     mov     r13d, r8d                                   # val
 
-    mov     edi, r12d
-    call    infer_type
+    mov     edi, r13d                                   # val
+    mov     esi, r12d                                   # type
+    xor     edx, edx                                    # require_prop = 0
+    call    chk_verify_decl_pair
     test    eax, eax
     jz      .Ldef_fail
-    mov     edi, eax
-    call    ensure_sort
-    cmp     eax, 0
-    jl      .Ldef_fail
-
-    mov     edi, r13d
-    call    infer_type
-    test    eax, eax
-    jz      .Ldef_fail
-    mov     edi, eax
-    mov     esi, r12d
-    call    is_def_eq
-    test    eax, eax
-    jz      .Ldef_tm
 
     call    decl_alloc
     test    eax, eax
@@ -1455,61 +1709,117 @@ level_check_lparams:
     ret
 
 expr_check_lparams:
+    test    edi, edi
+    jz      .Lecl_ret1
     mov     rax, rdi
     shl     rax, 5
     test    dword ptr [r15 + rax + EXPR_ARENA + 28], 2  # has_level_param?
     jnz     .Lecl_slow
+.Lecl_ret1:
     mov     eax, 1
     ret
 .Lecl_slow:
+    # Iterative DAG-memoized level-param scope check (O(DAG), zero exponential walk)
+    push    rbp
+    mov     rbp, rsp
     push    rbx
     push    r12
     push    r13
     push    r14
-    mov     ebx, edi
-    mov     r12d, esi
-    mov     r13d, edx
-    mov     rax, rbx
-    shl     rax, 5
-    mov     r14d, [r15 + rax + EXPR_ARENA]              # tag
-    cmp     r14d, EXPR_SORT
-    je      .Lecl_sort
-    cmp     r14d, EXPR_CONST
-    je      .Lecl_const
-    cmp     r14d, EXPR_APP
+    sub     rsp, 16
+    # [rbp - 40] = sp_base, [rbp - 44] = epoch
+    mov     r12d, esi                                   # lp_off
+    mov     r13d, edx                                   # lp_len
+    mov     eax, [rip + g_sp_b]
+    mov     [rbp - 40], eax                             # sp_base
+    mov     r14d, [rip + g_par_decl_epoch]
+    inc     r14d
+    test    r14d, r14d
+    jnz     .Lecl_ep_ok
+    mov     r14d, 0xC0000001
+.Lecl_ep_ok:
+    mov     [rip + g_par_decl_epoch], r14d
+    mov     [rbp - 44], r14d
+
+    call    par_spb_push                                # edi = root
+    test    eax, eax
+    jz      .Lecl_fail
+
+.Lecl_lp:
+    mov     ecx, [rip + g_sp_b]
+    cmp     ecx, [rbp - 40]
+    jbe     .Lecl_ok
+    sub     ecx, 4
+    mov     [rip + g_sp_b], ecx
+    mov     ebx, [r15 + rcx]                            # e
+    test    ebx, ebx
+    jz      .Lecl_lp
+
+    mov     r8, rbx
+    shl     r8, 5
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
+    jz      .Lecl_lp
+
+    # DAG memoization in SUBST_CACHE (0x38000000) with epoch r14d & sentinel 0xFFFFFFFD
+    mov     eax, ebx
+    shr     eax, 16
+    xor     eax, ebx
+    and     eax, 0xFFFF
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r14d
+    jne     .Lecl_memo_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], ebx
+    jne     .Lecl_memo_miss
+    cmp     dword ptr [r15 + rax + SUBST_CACHE + 8], 0xFFFFFFFD
+    je      .Lecl_lp
+.Lecl_memo_miss:
+    mov     [r15 + rax + SUBST_CACHE], r14d
+    mov     [r15 + rax + SUBST_CACHE + 4], ebx
+    mov     dword ptr [r15 + rax + SUBST_CACHE + 8], 0xFFFFFFFD
+    mov     dword ptr [r15 + rax + SUBST_CACHE + 12], 1
+
+    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag
+    cmp     eax, EXPR_APP
     je      .Lecl_ab
-    cmp     r14d, EXPR_LAM
+    cmp     eax, EXPR_LAM
     je      .Lecl_bc
-    cmp     r14d, EXPR_FORALL
+    cmp     eax, EXPR_FORALL
     je      .Lecl_bc
-    cmp     r14d, EXPR_LET
+    cmp     eax, EXPR_CONST
+    je      .Lecl_const
+    cmp     eax, EXPR_SORT
+    je      .Lecl_sort
+    cmp     eax, EXPR_LET
     je      .Lecl_let
-    cmp     r14d, EXPR_PROJ
+    cmp     eax, EXPR_PROJ
     je      .Lecl_c
-    cmp     r14d, EXPR_MDATA
+    cmp     eax, EXPR_MDATA
     je      .Lecl_a
-    jmp     .Lecl_ok
+    jmp     .Lecl_lp
+
 .Lecl_a:
-    mov     edi, [r15 + rax + EXPR_ARENA + 4]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
-    jmp     .Lecl_ret
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_sort:
-    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     mov     esi, r12d
     mov     edx, r13d
     call    level_check_lparams
-    jmp     .Lecl_ret
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_const:
-    mov     r14d, [r15 + rax + EXPR_ARENA + 8]          # lvls_off
-    mov     ebx, [r15 + rax + EXPR_ARENA + 12]          # lvls_len
+    mov     r14d, [r15 + r8 + EXPR_ARENA + 8]           # lvls_off
+    mov     ebx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
     xor     ecx, ecx
 .Lecl_cloop:
     cmp     ecx, ebx
-    jae     .Lecl_ok
-    lea     r8d, [r14d + ecx * 4]
-    mov     edi, [r15 + r8]
+    jae     .Lecl_cdone
+    lea     r9d, [r14d + ecx * 4]
+    mov     edi, [r15 + r9]
     mov     esi, r12d
     mov     edx, r13d
     push    rcx
@@ -1519,68 +1829,73 @@ expr_check_lparams:
     jz      .Lecl_fail
     inc     ecx
     jmp     .Lecl_cloop
+.Lecl_cdone:
+    mov     r14d, [rbp - 44]                            # restore epoch
+    jmp     .Lecl_lp
 .Lecl_ab:
-    mov     edi, [r15 + rax + EXPR_ARENA + 4]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
-    mov     rax, rbx
-    shl     rax, 5
-.Lecl_b:
-    mov     edi, [r15 + rax + EXPR_ARENA + 8]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
-    jmp     .Lecl_ret
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_bc:
-    mov     edi, [r15 + rax + EXPR_ARENA + 8]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
-    mov     rax, rbx
-    shl     rax, 5
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_c:
-    mov     edi, [r15 + rax + EXPR_ARENA + 12]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
-    jmp     .Lecl_ret
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_let:
-    mov     edi, [r15 + rax + EXPR_ARENA + 8]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
+    mov     edi, [r15 + r8 + EXPR_ARENA + 16]
+    call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
-    mov     rax, rbx
-    shl     rax, 5
-    mov     edi, [r15 + rax + EXPR_ARENA + 12]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
-    mov     rax, rbx
-    shl     rax, 5
-    mov     edi, [r15 + rax + EXPR_ARENA + 16]
-    mov     esi, r12d
-    mov     edx, r13d
-    call    expr_check_lparams
-    jmp     .Lecl_ret
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lecl_fail
+    jmp     .Lecl_lp
 .Lecl_ok:
+    mov     eax, [rbp - 40]
+    mov     [rip + g_sp_b], eax
     mov     eax, 1
     jmp     .Lecl_ret
 .Lecl_fail:
+    mov     eax, [rbp - 40]
+    mov     [rip + g_sp_b], eax
     xor     eax, eax
 .Lecl_ret:
+    add     rsp, 16
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    pop     rbp
     ret
 
 # expr_check_consts_exist(edi=expr) -> eax (1=all Consts exist in env, 0=missing)
@@ -2209,11 +2524,15 @@ par_expr_decls_lt:
     jmp     .Lped_lp
 
 .Lped_const:
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     ebx, edi
+    mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # name
+    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    eax, eax
+    jnz     .Lped_const_chk
+    mov     edi, ebx
     call    env_find
     test    eax, eax
     jz      .Lped_unk
+.Lped_const_chk:
     cmp     eax, r12d
     jae     .Lped_unk
     jmp     .Lped_lp
@@ -2414,19 +2733,7 @@ par_register_common:
     jmp     .Lprc_lpu_i
 .Lprc_lp_uniq_ok:
 
-    # 4. Level-parameter scope check on type & val
-    mov     edi, r12d
-    mov     esi, [rbp - 48]
-    mov     edx, [rbp - 52]
-    call    expr_check_lparams
-    test    eax, eax
-    jz      .Lprc_lvl_err
-    mov     edi, r13d
-    mov     esi, [rbp - 48]
-    mov     edx, [rbp - 52]
-    call    expr_check_lparams
-    test    eax, eax
-    jz      .Lprc_lvl_err
+    # 4. Level-parameter scope check is deferred to parallel Phase 2 (par_verify_decl)
 
     # 5. For Def (kind == 2), enforce strict declaration-order acyclicity BEFORE
     #    env_insert so no Phase-1 inductive can ever unfold a circular/forward Def.
@@ -2552,33 +2859,33 @@ par_verify_decl:
     jz      .Lpvd_fail
 
 .Lpvd_chk_ty:
-    # Type must be a valid Sort (and Sort 0 / Prop for Thm)
-    mov     edi, r12d
-    call    infer_type
+    # Deferred level-parameter scope check (O(DAG), parallelized in Phase 2)
+    mov     rax, rbx
+    shl     rax, 6
+    mov     esi, [r15 + rax + DECL_ARENA + 8]           # lp_off
+    mov     edx, [r15 + rax + DECL_ARENA + 12]          # lp_len
+    mov     edi, r12d                                   # type
+    call    expr_check_lparams
     test    eax, eax
-    jz      .Lpvd_fail
-    mov     edi, eax
-    call    ensure_sort
-    cmp     eax, 0
-    jl      .Lpvd_fail
-    cmp     r14d, DECL_THM
-    jne     .Lpvd_chk_val
-    mov     edi, eax
-    call    level_is_zero
+    jz      .Lpvd_lvl_err
+    mov     rax, rbx
+    shl     rax, 6
+    mov     esi, [r15 + rax + DECL_ARENA + 8]           # lp_off
+    mov     edx, [r15 + rax + DECL_ARENA + 12]          # lp_len
+    mov     edi, r13d                                   # val
+    call    expr_check_lparams
     test    eax, eax
-    jz      .Lpvd_tm
+    jz      .Lpvd_lvl_err
 
-.Lpvd_chk_val:
-    # Value/proof must have type def-eq to declared type
-    mov     edi, r13d
-    call    infer_type
+    # Bidirectional fused (Lam, ForallE) declaration verification
+    mov     edi, r13d                                   # val
+    mov     esi, r12d                                   # type
+    xor     edx, edx
+    cmp     r14d, DECL_THM
+    sete    dl                                          # require_prop = (kind == DECL_THM)
+    call    chk_verify_decl_pair
     test    eax, eax
     jz      .Lpvd_fail
-    mov     edi, eax
-    mov     esi, r12d
-    call    is_def_eq
-    test    eax, eax
-    jz      .Lpvd_tm
 
     # Lazy O(1)-invalidation expr + aux reclaim to bound COW RSS while keeping
     # persistent WHNF/DefEq/Infer caches hot across Phase 2.
@@ -2588,14 +2895,14 @@ par_verify_decl:
     mov     eax, [rip + g_expr_cnt]
     cmp     eax, 22000000
     ja      .Lpvd_reclaim
-    lea     edx, [ecx + 65536]
+    lea     edx, [ecx + 262144]
     cmp     eax, edx
     ja      .Lpvd_reclaim
     mov     eax, [rip + g_aux_ptr]
     cmp     eax, 0x5B000000
     ja      .Lpvd_reclaim
     mov     edx, [rip + g_par_base_aux_ptr]
-    add     edx, 0x00400000
+    add     edx, 0x01000000
     cmp     eax, edx
     jbe     .Lpvd_ok
 .Lpvd_reclaim:
@@ -2613,6 +2920,12 @@ par_verify_decl:
     mov     edi, 12
     mov     esi, 295
     mov     edx, ebx
+    call    set_error
+    jmp     .Lpvd_fail
+.Lpvd_lvl_err:
+    mov     edi, 6                                      # ERR_LEVEL_MISMATCH
+    mov     esi, ebx
+    xor     edx, edx
     call    set_error
     jmp     .Lpvd_fail
 .Lpvd_tm:
