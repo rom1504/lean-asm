@@ -35,41 +35,6 @@ def maxU32 : Nat := 0xFFFFFFFF
 -- 1. Memory-Safety Specification
 -- =============================================================================
 
-/-- A 4-byte `i32.store` at `addr` does not overlap any 4-byte word `[c, c + 4)` in `forbidden`. -/
-def wordDisjoint (forbidden : List UInt32) (addr : UInt32) : Prop :=
-  ∀ c ∈ forbidden, addr.toNat + 4 ≤ c.toNat ∨ c.toNat + 4 ≤ addr.toNat
-
-/-- A byte-range write `[start, start + len)` does not overlap any 4-byte word in `forbidden`. -/
-def rangeDisjoint (forbidden : List UInt32) (start len : Nat) : Prop :=
-  ∀ c ∈ forbidden, start + len ≤ c.toNat ∨ c.toNat + 4 ≤ start
-
-/-- Every new 32-bit or byte-range write from `m0` to `m` is disjoint from `forbidden`,
-    and every 32-bit word in `forbidden` is preserved in `read32`. -/
-def MemSafeTransition (forbidden : List UInt32) (m0 m : Mem) : Prop :=
-  m0.NewWritesSatisfy m (wordDisjoint forbidden) ∧
-  m0.NewByteWritesSatisfy m (rangeDisjoint forbidden) ∧
-  (∀ c ∈ forbidden, m.read32 c = m0.read32 c)
-
-theorem MemSafeTransition.refl (forbidden : List UInt32) (m : Mem) :
-    MemSafeTransition forbidden m m :=
-  ⟨fun _ h => Or.inl h, fun _ h => Or.inl h, fun _ _ => rfl⟩
-
-theorem MemSafeTransition.trans {forbidden : List UInt32} {m0 m1 m2 : Mem}
-    (h01 : MemSafeTransition forbidden m0 m1)
-    (h12 : MemSafeTransition forbidden m1 m2) :
-    MemSafeTransition forbidden m0 m2 := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro a ha
-    rcases h12.1 a ha with h1 | hp
-    · exact h01.1 a h1
-    · exact Or.inr hp
-  · intro r hr
-    rcases h12.2.1 r hr with h1 | hp
-    · exact h01.2.1 r h1
-    · exact Or.inr hp
-  · intro c hc
-    rw [h12.2.2 c hc, h01.2.2 c hc]
-
 /-- Global-variable interval invariant: every `(g, lo, hi)` in `gb` satisfies `lo ≤ globals g ≤ hi`. -/
 def GlobalsSat (gb : List (Nat × Nat × Nat)) (globals : Nat → UInt32) : Prop :=
   ∀ p ∈ gb, p.2.1 ≤ (globals p.1).toNat ∧ (globals p.1).toNat ≤ p.2.2
@@ -274,13 +239,13 @@ def joinOpt : Option AState → Option AState → Option AState
   | some a, some b => some (AState.join a b)
 
 /-- Concretization of `AState`: every bound in `as.locals` holds, and stack matches if known. -/
-def AState.sat (as : AState) (st : State) : Prop :=
+def AState.sat (as : AState) (st : ByteState) : Prop :=
   (∀ p ∈ as.locals, p.2.1 ≤ (st.locals p.1).toNat ∧ (st.locals p.1).toNat ≤ p.2.2) ∧
   (match as.stack with
    | none => True
    | some astk => StackSat st.locals astk st.stack)
 
-theorem AState.sat_top (st : State) : AState.top.sat st := by
+theorem AState.sat_top (st : ByteState) : AState.top.sat st := by
   refine ⟨?_, trivial⟩
   intro _ h; cases h
 
@@ -307,7 +272,7 @@ private theorem StackSat.forgetLocal {locals : Nat → UInt32} {idx : Nat} {v : 
   | nil => exact StackSat.nil
   | cons ha _ ih => exact StackSat.cons (AVal.sat_forgetLocal ha) ih
 
-theorem AState.sat_getLocal {as : AState} {st : State} (h : as.sat st) (idx : Nat) :
+theorem AState.sat_getLocal {as : AState} {st : ByteState} (h : as.sat st) (idx : Nat) :
     (as.getLocal idx).1 ≤ (st.locals idx).toNat ∧ (st.locals idx).toNat ≤ (as.getLocal idx).2 := by
   unfold AState.getLocal
   cases hfind : as.locals.find? (fun p => p.1 == idx) with
@@ -321,7 +286,7 @@ theorem AState.sat_getLocal {as : AState} {st : State} (h : as.sat st) (idx : Na
     rw [hidx] at hb
     exact hb
 
-theorem AState.sat_setLocal {as : AState} {st : State} {idx : Nat} {v : UInt32} {lo hi : Nat}
+theorem AState.sat_setLocal {as : AState} {st : ByteState} {idx : Nat} {v : UInt32} {lo hi : Nat}
     (h : as.sat st) (hv : lo ≤ v.toNat ∧ v.toNat ≤ hi) :
     (as.setLocal idx (lo, hi)).sat { st with locals := setAt st.locals idx v } := by
   refine ⟨?_, ?_⟩
@@ -340,7 +305,7 @@ theorem AState.sat_setLocal {as : AState} {st : State} {idx : Nat} {v : UInt32} 
       rw [hstk] at h2
       exact StackSat.forgetLocal h2
 
-theorem AState.sat_refineLocal {as : AState} {st : State} {idx lo hi : Nat}
+theorem AState.sat_refineLocal {as : AState} {st : ByteState} {idx lo hi : Nat}
     (h : as.sat st) (hlo : lo ≤ (st.locals idx).toNat) (hhi : (st.locals idx).toNat ≤ hi) :
     (as.refineLocal idx lo hi).sat st := by
   refine ⟨?_, h.2⟩
@@ -351,7 +316,7 @@ theorem AState.sat_refineLocal {as : AState} {st : State} {idx lo hi : Nat}
     exact ⟨Nat.max_le.mpr ⟨hcur.1, hlo⟩, Nat.le_min.mpr ⟨hcur.2, hhi⟩⟩
   · exact h.1 p hmem
 
-theorem AState.sat_push {as : AState} {st : State} {av : AVal} {v : UInt32}
+theorem AState.sat_push {as : AState} {st : ByteState} {av : AVal} {v : UInt32}
     (h : as.sat st) (hv : AVal.sat st.locals av v) :
     (as.push av).sat { st with stack := v :: st.stack } := by
   refine ⟨h.1, ?_⟩
@@ -362,7 +327,7 @@ theorem AState.sat_push {as : AState} {st : State} {av : AVal} {v : UInt32}
     have h2 := h.2; rw [hstk] at h2
     exact StackSat.cons hv h2
 
-theorem AState.sat_pop {as : AState} {st : State} {v : UInt32} {rest : List UInt32}
+theorem AState.sat_pop {as : AState} {st : ByteState} {v : UInt32} {rest : List UInt32}
     (h : as.sat { st with stack := v :: rest }) :
     AVal.sat st.locals as.pop.1 v ∧ as.pop.2.sat { st with stack := rest } := by
   cases hstk : as.stack with
@@ -381,7 +346,7 @@ theorem AState.sat_pop {as : AState} {st : State} {v : UInt32} {rest : List UInt
         exact ⟨hav, ⟨h.1, hrest⟩⟩
 
 theorem AState.sat_popN :
-    ∀ {n : Nat} {as : AState} {st : State} {args rest : List UInt32},
+    ∀ {n : Nat} {as : AState} {st : ByteState} {args rest : List UInt32},
       as.sat st → popArgs n st.stack = some (args, rest) →
       (as.popN n).sat { st with stack := rest } := by
   intro n
@@ -407,7 +372,7 @@ theorem AState.sat_popN :
         have ⟨_, hpop1⟩ := AState.sat_pop h'
         exact ih (st := { st with stack := vs }) hpop1 hpop2
 
-theorem AState.sat_pushManyAny {as : AState} {st : State} :
+theorem AState.sat_pushManyAny {as : AState} {st : ByteState} :
     ∀ {n : Nat} {vs : List UInt32},
       as.sat st → vs.length = n →
       (as.pushManyAny n).sat { st with stack := vs ++ st.stack }
@@ -432,14 +397,14 @@ theorem takeResults_length :
       subst h
       simp [takeResults_length h2]
 
-theorem AState.sat_havocLocals {as : AState} {st : State} (W : List Nat) (h : as.sat st) :
+theorem AState.sat_havocLocals {as : AState} {st : ByteState} (W : List Nat) (h : as.sat st) :
     (as.havocLocals W).sat st := by
   refine ⟨?_, trivial⟩
   intro p hp
   simp only [AState.havocLocals, List.mem_filter] at hp
   exact h.1 p hp.1
 
-theorem AState.sat_havocLocals_step {as : AState} {st st' : State} {W : List Nat}
+theorem AState.sat_havocLocals_step {as : AState} {st st' : ByteState} {W : List Nat}
     (h : (as.havocLocals W).sat st)
     (hpres : ∀ idx, !W.contains idx → st'.locals idx = st.locals idx) :
     (as.havocLocals W).sat st' := by
@@ -471,7 +436,7 @@ theorem forall2_zipWith_join_right {locals : Nat → UInt32} :
     simp only [List.length_cons, Nat.succ.injEq] at hlen
     exact .cons (AVal.sat_join_right hb) (forall2_zipWith_join_right hlen hrest)
 
-theorem AState.sat_join_left {a b : AState} {st : State} (h : a.sat st) :
+theorem AState.sat_join_left {a b : AState} {st : ByteState} (h : a.sat st) :
     (AState.join a b).sat st := by
   refine ⟨?_, ?_⟩
   · intro p hp
@@ -499,7 +464,7 @@ theorem AState.sat_join_left {a b : AState} {st : State} (h : a.sat st) :
         | false =>
           simp only [Bool.false_eq_true, ite_false]
 
-theorem AState.sat_join_right {a b : AState} {st : State} (h : b.sat st) :
+theorem AState.sat_join_right {a b : AState} {st : ByteState} (h : b.sat st) :
     (AState.join a b).sat st := by
   refine ⟨?_, ?_⟩
   · intro p hp
@@ -530,7 +495,7 @@ theorem AState.sat_join_right {a b : AState} {st : State} (h : b.sat st) :
         | false =>
           simp only [Bool.false_eq_true, ite_false]
 
-theorem joinOpt_sat_left {o1 o2 : Option AState} {a : AState} {st : State}
+theorem joinOpt_sat_left {o1 o2 : Option AState} {a : AState} {st : ByteState}
     (ho1 : o1 = some a) (h : a.sat st) :
     ∃ c, joinOpt o1 o2 = some c ∧ c.sat st := by
   subst ho1
@@ -538,7 +503,7 @@ theorem joinOpt_sat_left {o1 o2 : Option AState} {a : AState} {st : State}
   | none => exact ⟨a, rfl, h⟩
   | some b => exact ⟨AState.join a b, rfl, AState.sat_join_left h⟩
 
-theorem joinOpt_sat_right {o1 o2 : Option AState} {b : AState} {st : State}
+theorem joinOpt_sat_right {o1 o2 : Option AState} {b : AState} {st : ByteState}
     (ho2 : o2 = some b) (h : b.sat st) :
     ∃ c, joinOpt o1 o2 = some c ∧ c.sat st := by
   subst ho2
@@ -803,7 +768,7 @@ theorem aCmpLeU_sound {locals : Nat → UInt32} {a b : AVal} {va vb : UInt32}
       simp [hcmp, hnat, boolToU32]
   · exact boolToU32_sat_01 _ _
 
-theorem refineTrue_sound {as : AState} {st : State} {av : AVal} {c : UInt32}
+theorem refineTrue_sound {as : AState} {st : ByteState} {av : AVal} {c : UInt32}
     (has : as.sat st) (hc : AVal.sat st.locals av c) (hnz : (c != 0) = true) :
     (refineTrue as av).sat st := by
   cases av with
@@ -830,7 +795,7 @@ theorem refineTrue_sound {as : AState} {st : State} {av : AVal} {c : UInt32}
     have hk : (st.locals idx).toNat ≤ k := of_decide_eq_true (hc.2.symm.trans hnz)
     exact AState.sat_refineLocal has (Nat.zero_le _) hk
 
-theorem refineFalse_sound {as : AState} {st : State} {av : AVal} {c : UInt32}
+theorem refineFalse_sound {as : AState} {st : ByteState} {av : AVal} {c : UInt32}
     (has : as.sat st) (hc : AVal.sat st.locals av c) (hz : (c != 0) = false) :
     (refineFalse as av).sat st := by
   cases av with
@@ -861,25 +826,6 @@ theorem refineFalse_sound {as : AState} {st : State} {av : AVal} {c : UInt32}
 -- 4. Store Safety Checks + Soundness Lemmas
 -- =============================================================================
 
-def wordRangeDisjointB (forbidden : List UInt32) (base : AVal) (offset : UInt32) : Bool :=
-  if base.bounds.1 + offset.toNat ≥ 2 ^ 32 then true
-  else
-    forbidden.all (fun c =>
-      decide (min (base.bounds.2 + offset.toNat) maxU32 + 4 ≤ c.toNat) ||
-      decide (c.toNat + 4 ≤ base.bounds.1 + offset.toNat))
-
-def byteRangeDisjointB (forbidden : List UInt32) (base : AVal) (offset : UInt32) : Bool :=
-  if base.bounds.1 + offset.toNat ≥ 2 ^ 32 then true
-  else
-    forbidden.all (fun c =>
-      decide (min (base.bounds.2 + offset.toNat) maxU32 + 1 ≤ c.toNat) ||
-      decide (c.toNat + 4 ≤ base.bounds.1 + offset.toNat))
-
-def copyRangeDisjointB (forbidden : List UInt32) (dst len : AVal) : Bool :=
-  forbidden.all (fun c =>
-    decide (dst.bounds.2 + len.bounds.2 ≤ c.toNat) ||
-    decide (c.toNat + 4 ≤ dst.bounds.1))
-
 def lookupGlobalBound (gb : List (Nat × Nat × Nat)) (idx : Nat) : Option (Nat × Nat) :=
   match gb.find? (fun p => p.1 == idx) with
   | some (_, lo, hi) => some (lo, hi)
@@ -897,131 +843,6 @@ private theorem effectiveAddr_toNat {base offset ea : UInt32}
     exact ⟨rfl, hlt⟩
   · cases h
 
-theorem wordRangeDisjointB_sound {locals : Nat → UInt32} {forbidden : List UInt32}
-    {base : AVal} {vbase offset ea : UInt32}
-    (hb : AVal.sat locals base vbase)
-    (hea : effectiveAddr vbase offset = some ea)
-    (hchk : wordRangeDisjointB forbidden base offset = true) :
-    wordDisjoint forbidden ea := by
-  have ⟨heaNat, heaLt⟩ := effectiveAddr_toNat hea
-  have hbd := AVal.sat_bounds hb
-  unfold wordRangeDisjointB at hchk
-  split at hchk
-  · omega
-  · intro c hc
-    have hall := List.all_eq_true.mp hchk c hc
-    simp only [Bool.or_eq_true, decide_eq_true_eq, maxU32] at hall
-    rw [heaNat]
-    rcases hall with h1 | h2
-    · left
-      have hmin : offset.toNat + vbase.toNat ≤ min (base.bounds.2 + offset.toNat) 4294967295 :=
-        Nat.le_min.mpr ⟨by omega, by omega⟩
-      exact Nat.le_trans (Nat.add_le_add_right hmin 4) (of_decide_eq_true h1)
-    · right; omega
-
-theorem byteRangeDisjointB_sound {locals : Nat → UInt32} {forbidden : List UInt32}
-    {base : AVal} {vbase offset ea : UInt32}
-    (hb : AVal.sat locals base vbase)
-    (hea : effectiveAddr vbase offset = some ea)
-    (hchk : byteRangeDisjointB forbidden base offset = true) :
-    rangeDisjoint forbidden ea.toNat 1 := by
-  have ⟨heaNat, heaLt⟩ := effectiveAddr_toNat hea
-  have hbd := AVal.sat_bounds hb
-  unfold byteRangeDisjointB at hchk
-  split at hchk
-  · omega
-  · intro c hc
-    have hall := List.all_eq_true.mp hchk c hc
-    simp only [Bool.or_eq_true, decide_eq_true_eq, maxU32] at hall
-    rw [heaNat]
-    rcases hall with h1 | h2
-    · left
-      have hmin : offset.toNat + vbase.toNat ≤ min (base.bounds.2 + offset.toNat) 4294967295 :=
-        Nat.le_min.mpr ⟨by omega, by omega⟩
-      exact Nat.le_trans (Nat.add_le_add_right hmin 1) (of_decide_eq_true h1)
-    · right; omega
-
-theorem copyRangeDisjointB_sound {locals : Nat → UInt32} {forbidden : List UInt32}
-    {dst len : AVal} {vdst vlen : UInt32}
-    (hd : AVal.sat locals dst vdst) (hl : AVal.sat locals len vlen)
-    (hchk : copyRangeDisjointB forbidden dst len = true) :
-    rangeDisjoint forbidden vdst.toNat vlen.toNat := by
-  have hbd := AVal.sat_bounds hd
-  have hbl := AVal.sat_bounds hl
-  intro c hc
-  have hall := List.all_eq_true.mp hchk c hc
-  simp only [Bool.or_eq_true, decide_eq_true_eq] at hall
-  omega
-
-theorem store32_memSafe {forbidden : List UInt32} {m m' : Mem} {ea val : UInt32}
-    (hdisj : wordDisjoint forbidden ea) (hs : m.store32 ea val = some m') :
-    MemSafeTransition forbidden m m' := by
-  unfold Mem.store32 at hs
-  split at hs
-  · simp only [Option.some.injEq] at hs
-    subst hs
-    refine ⟨?_, fun _ h => Or.inl h, ?_⟩
-    · intro a ha
-      simp only [List.mem_cons] at ha
-      rcases ha with rfl | hmem
-      · exact Or.inr hdisj
-      · exact Or.inl hmem
-    · intro c hc
-      have hne : (c == ea) = false := by
-        have hd := hdisj c hc
-        cases hceq : (c == ea)
-        · rfl
-        · have : c = ea := eq_of_beq hceq
-          subst this; omega
-      simp only [hne, Bool.false_eq_true, ite_false]
-  · cases hs
-
-theorem store8_memSafe {forbidden : List UInt32} {m m' : Mem} {ea val : UInt32}
-    (hdisj : rangeDisjoint forbidden ea.toNat 1) (hs : m.store8 ea val = some m') :
-    MemSafeTransition forbidden m m' := by
-  unfold Mem.store8 at hs
-  split at hs
-  · simp only [Option.some.injEq] at hs
-    subst hs
-    refine ⟨fun _ h => Or.inl h, ?_, fun _ _ => rfl⟩
-    intro r hr
-    simp only [List.mem_cons] at hr
-    rcases hr with rfl | hmem
-    · exact Or.inr hdisj
-    · exact Or.inl hmem
-  · cases hs
-
-theorem copyBytes_memSafe {forbidden : List UInt32} {m m' : Mem} {dst src len : UInt32}
-    (hdisj : rangeDisjoint forbidden dst.toNat len.toNat)
-    (hs : m.copyBytes dst src len = some m') :
-    MemSafeTransition forbidden m m' := by
-  unfold Mem.copyBytes at hs
-  split at hs
-  · simp only [Option.some.injEq] at hs
-    subst hs
-    refine ⟨fun _ h => Or.inl h, ?_, fun _ _ => rfl⟩
-    intro r hr
-    simp only [List.mem_cons] at hr
-    rcases hr with rfl | hmem
-    · exact Or.inr hdisj
-    · exact Or.inl hmem
-  · cases hs
-
-theorem fillBytes_memSafe {forbidden : List UInt32} {m m' : Mem} {dst val len : UInt32}
-    (hdisj : rangeDisjoint forbidden dst.toNat len.toNat)
-    (hs : m.fillBytes dst val len = some m') :
-    MemSafeTransition forbidden m m' := by
-  unfold Mem.fillBytes at hs
-  split at hs
-  · simp only [Option.some.injEq] at hs
-    subst hs
-    refine ⟨fun _ h => Or.inl h, ?_, fun _ _ => rfl⟩
-    intro r hr
-    simp only [List.mem_cons] at hr
-    rcases hr with rfl | hmem
-    · exact Or.inr hdisj
-    · exact Or.inl hmem
-  · cases hs
 
 -- =============================================================================
 -- 5. Syntactic Written-Locals Collector + Preservation Lemma
@@ -1039,157 +860,6 @@ mutual
     | i :: is => writtenLocalsInstr i ++ writtenLocalsInstrs is
 end
 
-theorem eval_preserves_unwritten (env : ModuleEnv) (idx : Nat) :
-    ∀ fuel,
-      (∀ i st ctrl st', !((writtenLocalsInstr i).contains idx) →
-        evalInstr env fuel i st = .ok ctrl st' → st'.locals idx = st.locals idx) ∧
-      (∀ is st ctrl st', !((writtenLocalsInstrs is).contains idx) →
-        evalInstrs env fuel is st = .ok ctrl st' → st'.locals idx = st.locals idx) := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    constructor
-    · intro _ _ _ _ _ h; simp [evalInstr] at h
-    · intro _ _ _ _ _ h; simp [evalInstrs] at h
-  | succ fuel ih =>
-    have hInstr : ∀ i st ctrl st', !((writtenLocalsInstr i).contains idx) →
-        evalInstr env (fuel + 1) i st = .ok ctrl st' → st'.locals idx = st.locals idx := by
-      intro i st ctrl st' hnot hev
-      cases i with
-      | nop | unreachable | ret | br _ | localGet _ | globalGet _ | i32Const _ =>
-        simp only [evalInstr] at hev
-        first | (cases hev; rfl) | cases hev
-      | drop | brIf _ | globalSet _ | i32Load _ _ | i32Load8U _ _
-      | i32Store _ _ | i32Store8 _ _ | memoryCopy | i32Eqz | i32Eq | i32Ne
-      | i32LtS | i32LtU | i32GtS | i32GtU | i32LeS | i32LeU | i32GeS | i32GeU
-      | i32Add | i32Sub | i32Mul | i32And
-      | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU | select =>
-        simp only [evalInstr] at hev
-        repeat (first | (cases hev; rfl) | cases hev | split at hev)
-      | localSet lidx | localTee lidx =>
-        simp only [writtenLocalsInstr, List.contains_cons, List.contains_nil, Bool.or_false,
-          Bool.not_eq_true'] at hnot
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons v rest =>
-          simp only [hstk, EvalResult.ok.injEq] at hev
-          rcases hev with ⟨_, rfl⟩
-          have hne : (idx == lidx) = false := by
-            cases h : (idx == lidx)
-            · rfl
-            · have : idx = lidx := eq_of_beq h
-              subst this; simp at hnot
-          simp [setAt, hne]
-      | block _ body =>
-        simp only [writtenLocalsInstr] at hnot
-        simp only [evalInstr] at hev
-        cases hbody : evalInstrs env fuel body st with
-        | trap _ => simp [hbody] at hev
-        | ok c s =>
-          cases c with
-          | normal => simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩; exact ih.2 body st .normal s hnot hbody
-          | ret => simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩; exact ih.2 body st .ret s hnot hbody
-          | br d =>
-            cases d <;> (simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩; exact ih.2 body st _ s hnot hbody)
-      | loop bt body =>
-        simp only [writtenLocalsInstr] at hnot
-        simp only [evalInstr] at hev
-        cases hbody : evalInstrs env fuel body st with
-        | trap _ => simp [hbody] at hev
-        | ok c s =>
-          cases c with
-          | normal => simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩; exact ih.2 body st .normal s hnot hbody
-          | ret => simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩; exact ih.2 body st .ret s hnot hbody
-          | br d =>
-            cases d with
-            | zero =>
-              simp only [hbody] at hev
-              have h1 := ih.2 body st (.br 0) s hnot hbody
-              have h2 := ih.1 (.loop bt body) s ctrl st' hnot hev
-              rw [h2, h1]
-            | succ d' =>
-              simp only [hbody, EvalResult.ok.injEq] at hev
-              rcases hev with ⟨_, rfl⟩
-              exact ih.2 body st (.br (d' + 1)) s hnot hbody
-      | ifElse _ t e =>
-        simp only [writtenLocalsInstr, List.contains_append, Bool.not_or, Bool.and_eq_true] at hnot
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons c rest =>
-          simp only [hstk] at hev
-          cases hcz : (c != 0) with
-          | true =>
-            simp only [hcz, ite_true] at hev
-            cases hbody : evalInstrs env fuel t { st with stack := rest } with
-            | trap _ => simp [hbody] at hev
-            | ok ctr s =>
-              cases ctr with
-              | normal =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                exact ih.2 t { st with stack := rest } .normal s hnot.1 hbody
-              | ret =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                exact ih.2 t { st with stack := rest } .ret s hnot.1 hbody
-              | br d =>
-                cases d with
-                | zero =>
-                  simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                  exact ih.2 t { st with stack := rest } (.br 0) s hnot.1 hbody
-                | succ d' =>
-                  simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                  exact ih.2 t { st with stack := rest } (.br (d' + 1)) s hnot.1 hbody
-          | false =>
-            simp only [hcz, Bool.false_eq_true, ite_false] at hev
-            cases hbody : evalInstrs env fuel e { st with stack := rest } with
-            | trap _ => simp [hbody] at hev
-            | ok ctr s =>
-              cases ctr with
-              | normal =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                exact ih.2 e { st with stack := rest } .normal s hnot.2 hbody
-              | ret =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                exact ih.2 e { st with stack := rest } .ret s hnot.2 hbody
-              | br d =>
-                cases d with
-                | zero =>
-                  simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                  exact ih.2 e { st with stack := rest } (.br 0) s hnot.2 hbody
-                | succ d' =>
-                  simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨_, rfl⟩
-                  exact ih.2 e { st with stack := rest } (.br (d' + 1)) s hnot.2 hbody
-      | call funcIdx =>
-        simp only [evalInstr] at hev
-        repeat (first | (cases hev; rfl) | cases hev | split at hev)
-    refine ⟨hInstr, ?_⟩
-    intro is st ctrl st' hnot hev
-    cases is with
-    | nil =>
-      simp only [evalInstrs, EvalResult.ok.injEq] at hev
-      rcases hev with ⟨_, rfl⟩; rfl
-    | cons i is =>
-      simp only [writtenLocalsInstrs, List.contains_append, Bool.not_or, Bool.and_eq_true] at hnot
-      simp only [evalInstrs] at hev
-      cases h1 : evalInstr env fuel i st with
-      | trap _ => simp [h1] at hev
-      | ok c1 s1 =>
-        cases c1 with
-        | normal =>
-          simp only [h1] at hev
-          have hi := ih.1 i st .normal s1 hnot.1 h1
-          have his := ih.2 is s1 ctrl st' hnot.2 hev
-          rw [his, hi]
-        | br d =>
-          simp only [h1, EvalResult.ok.injEq] at hev
-          rcases hev with ⟨_, rfl⟩
-          exact ih.1 i st (.br d) s1 hnot.1 h1
-        | ret =>
-          simp only [h1, EvalResult.ok.injEq] at hev
-          rcases hev with ⟨_, rfl⟩
-          exact ih.1 i st .ret s1 hnot.1 h1
-
 -- =============================================================================
 -- 6. Abstract Interpreter (`checkInstr` / `checkInstrs`)
 -- =============================================================================
@@ -1203,207 +873,12 @@ structure AOutcome where
   deriving Repr, DecidableEq
 
 /-- Concretization of `AOutcome`. -/
-def OutcomeSat (out : AOutcome) (ctrl : Control) (st' : State) : Prop :=
+def OutcomeSat (out : AOutcome) (ctrl : Control) (st' : ByteState) : Prop :=
   match ctrl with
   | .normal => ∃ as', out.norm = some as' ∧ as'.sat st'
   | .br d   => (out.brMask >>> d) &&& 1 = 1
   | .ret    => True
 
-mutual
-  def checkInstr (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-      (env : ModuleEnv) (safePred : Nat → Bool) :
-      Instr → AState → Option AOutcome
-    | .nop, as => some ⟨some as, 0⟩
-    | .unreachable, _ => some ⟨none, 0⟩
-    | .ret, _ => some ⟨none, 0⟩
-    | .br d, _ => some ⟨none, 1 <<< d⟩
-    | .brIf d, as =>
-      let (_, as') := as.pop
-      some ⟨some as', 1 <<< d⟩
-    | .drop, as =>
-      let (_, as') := as.pop
-      some ⟨some as', 0⟩
-    | .select, as =>
-      let (_, as1) := as.pop
-      let (v2, as2) := as1.pop
-      let (v1, as3) := as2.pop
-      some ⟨some (as3.push (AVal.join v1 v2)), 0⟩
-    | .localGet idx, as =>
-      let (lo, hi) := as.getLocal idx
-      some ⟨some (as.push (.localRef idx lo hi)), 0⟩
-    | .localSet idx, as =>
-      let (v, as1) := as.pop
-      some ⟨some (as1.setLocal idx v.bounds), 0⟩
-    | .localTee idx, as =>
-      let (v, as1) := as.pop
-      let (lo, hi) := v.bounds
-      let as2 := as1.setLocal idx (lo, hi)
-      some ⟨some (as2.push (.localRef idx lo hi)), 0⟩
-    | .globalGet idx, as =>
-      let av := match lookupGlobalBound gb idx with
-        | some (lo, hi) => AVal.range lo hi
-        | none => AVal.any
-      some ⟨some (as.push av), 0⟩
-    | .globalSet idx, as =>
-      let (v, as1) := as.pop
-      let (vlo, vhi) := v.bounds
-      if gb.all (fun p => !(p.1 == idx) || (decide (p.2.1 ≤ vlo) && decide (vhi ≤ p.2.2))) then
-        some ⟨some as1, 0⟩
-      else
-        none
-    | .i32Const v, as =>
-      some ⟨some (as.push (AVal.const v)), 0⟩
-    | .i32Load _ _, as =>
-      let (_, as1) := as.pop
-      some ⟨some (as1.push AVal.any), 0⟩
-    | .i32Load8U _ _, as =>
-      let (_, as1) := as.pop
-      some ⟨some (as1.push (.range 0 255)), 0⟩
-    | .i32Store _ offset, as =>
-      let (_, as1) := as.pop
-      let (base, as2) := as1.pop
-      if wordRangeDisjointB forbidden base offset then
-        some ⟨some as2, 0⟩
-      else
-        none
-    | .i32Store8 _ offset, as =>
-      let (_, as1) := as.pop
-      let (base, as2) := as1.pop
-      if byteRangeDisjointB forbidden base offset then
-        some ⟨some as2, 0⟩
-      else
-        none
-    | .memoryCopy, as =>
-      let (len, as1) := as.pop
-      let (_, as2) := as1.pop
-      let (dst, as3) := as2.pop
-      if copyRangeDisjointB forbidden dst len then
-        some ⟨some as3, 0⟩
-      else
-        none
-    | .i32Eqz, as =>
-      let (_, as1) := as.pop
-      some ⟨some (as1.push (.range 0 1)), 0⟩
-    | .i32Eq, as | .i32Ne, as | .i32LtS, as | .i32GtS, as | .i32LeS, as | .i32GeS, as =>
-      let (_, as1) := as.pop
-      let (_, as2) := as1.pop
-      some ⟨some (as2.push (.range 0 1)), 0⟩
-    | .i32LtU, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aCmpLtU a b)), 0⟩
-    | .i32GtU, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aCmpGtU a b)), 0⟩
-    | .i32LeU, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aCmpLeU a b)), 0⟩
-    | .i32GeU, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aCmpGeU a b)), 0⟩
-    | .i32Add, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aAdd a b)), 0⟩
-    | .i32Sub, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aSub a b)), 0⟩
-    | .i32Mul, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aMul a b)), 0⟩
-    | .i32And, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aAnd a b)), 0⟩
-    | .i32Or, as | .i32Xor, as | .i32ShrS, as =>
-      let (_, as1) := as.pop
-      let (_, as2) := as1.pop
-      some ⟨some (as2.push AVal.any), 0⟩
-    | .i32Shl, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aShl a b)), 0⟩
-    | .i32ShrU, as =>
-      let (b, as1) := as.pop
-      let (a, as2) := as1.pop
-      some ⟨some (as2.push (aShrU a b)), 0⟩
-    | .block _ body, as =>
-      match checkInstrs forbidden gb env safePred body as with
-      | none => none
-      | some out =>
-        let norm' := if (out.brMask &&& 1) != 0 then some AState.top else out.norm
-        some ⟨norm', out.brMask >>> 1⟩
-    | .loop _ body, as =>
-      let w := writtenLocalsInstrs body
-      let asLoop := as.havocLocals w
-      match checkInstrs forbidden gb env safePred body asLoop with
-      | none => none
-      | some out =>
-        some ⟨out.norm, out.brMask >>> 1⟩
-    | .ifElse _ thenBody elseBody, as =>
-      let (c, as1) := as.pop
-      let asT := refineTrue as1 c
-      let asE := refineFalse as1 c
-      match checkInstrs forbidden gb env safePred thenBody asT,
-            checkInstrs forbidden gb env safePred elseBody asE with
-      | some outT, some outE =>
-        let brAll := outT.brMask ||| outE.brMask
-        let norm' := if (brAll &&& 1) != 0 then some AState.top else joinOpt outT.norm outE.norm
-        some ⟨norm', brAll >>> 1⟩
-      | _, _ => none
-    | .call funcIdx, as =>
-      if safePred funcIdx then
-        match env funcIdx with
-        | some spec =>
-          let as1 := as.popN spec.numParams
-          let as2 := as1.pushManyAny spec.numResults
-          some ⟨some as2, 0⟩
-        | none => none
-      else
-        none
-
-  def checkInstrs (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-      (env : ModuleEnv) (safePred : Nat → Bool) :
-      List Instr → AState → Option AOutcome
-    | [], as => some ⟨some as, 0⟩
-    | i :: is, as =>
-      match checkInstr forbidden gb env safePred i as with
-      | none => none
-      | some out1 =>
-        match out1.norm with
-        | none => some out1
-        | some as1 =>
-          match checkInstrs forbidden gb env safePred is as1 with
-          | none => none
-          | some out2 => some ⟨out2.norm, out1.brMask ||| out2.brMask⟩
-end
-
-/-- Check a single function `fidx` in `env` against `forbidden`, `gb`, and `safePred`. -/
-def checkFunc (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-    (env : ModuleEnv) (safePred : Nat → Bool) (fidx : Nat) : Bool :=
-  match env fidx with
-  | none => false
-  | some spec =>
-    match Decode.decodeBody spec.rawBytes with
-    | none => false
-    | some body =>
-      let initState : AState := { locals := [], stack := some [] }
-      (checkInstrs forbidden gb env safePred body.instrs initState).isSome
-
-/-- Check an entire list of function indices `safeList` simultaneously (handles mutual recursion!). -/
-def checkSafeList (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-    (env : ModuleEnv) (safeList : List Nat) : Bool :=
-  let safePred := fun f => safeList.contains f
-  safeList.all (checkFunc forbidden gb env safePred)
-
--- =============================================================================
--- 7. Bitmask Helper Lemmas for `OutcomeSat`
--- =============================================================================
 
 private theorem bit_one_shl (d : Nat) : ((1 <<< d) >>> d) &&& 1 = 1 := by
   rw [Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow, Nat.one_mul,
@@ -1506,767 +981,9 @@ private theorem globalSet_sound {gb : List (Nat × Nat × Nat)} {globals : Nat �
     exact hgb p hp
 
 /-- Helper for stack state update equality. -/
-private theorem sat_with_stack {as : AState} {st : State} {s : List UInt32}
+private theorem sat_with_stack {as : AState} {st : ByteState} {s : List UInt32}
     (hst : st.stack = s) (h : as.sat st) : as.sat { st with stack := s } := by
   cases st; simp only at hst; subst hst; exact h
-
-/-- Main inductive soundness theorem for `checkInstr` and `checkInstrs` over `Wasm.Eval`. -/
-theorem eval_sound
-    (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-    (env : ModuleEnv) (safePred : Nat → Bool)
-    (hSafe : ∀ fidx, safePred fidx = true → checkFunc forbidden gb env safePred fidx = true) :
-    ∀ fuel,
-      (∀ i as out st ctrl st',
-        as.sat st → GlobalsSat gb st.globals →
-        checkInstr forbidden gb env safePred i as = some out →
-        evalInstr env fuel i st = .ok ctrl st' →
-        MemSafeTransition forbidden st.mem st'.mem ∧ GlobalsSat gb st'.globals ∧ OutcomeSat out ctrl st') ∧
-      (∀ is as out st ctrl st',
-        as.sat st → GlobalsSat gb st.globals →
-        checkInstrs forbidden gb env safePred is as = some out →
-        evalInstrs env fuel is st = .ok ctrl st' →
-        MemSafeTransition forbidden st.mem st'.mem ∧ GlobalsSat gb st'.globals ∧ OutcomeSat out ctrl st') := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    constructor
-    · intro _ _ _ _ _ _ _ _ _ hev; simp [evalInstr] at hev
-    · intro _ _ _ _ _ _ _ _ _ hev; simp [evalInstrs] at hev
-  | succ fuel ih =>
-    have hInstr : ∀ i as out st ctrl st',
-        as.sat st → GlobalsSat gb st.globals →
-        checkInstr forbidden gb env safePred i as = some out →
-        evalInstr env (fuel + 1) i st = .ok ctrl st' →
-        MemSafeTransition forbidden st.mem st'.mem ∧ GlobalsSat gb st'.globals ∧ OutcomeSat out ctrl st' := by
-      intro i as out st ctrl st' has hgb hchk hev
-      cases i with
-      | nop =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, ⟨as, rfl, has⟩⟩
-      | unreachable =>
-        simp [evalInstr] at hev
-      | ret =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, trivial⟩
-      | br d =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, bit_one_shl d⟩
-      | brIf d =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons c rest =>
-          simp only [hstk] at hev
-          have ⟨_, hpop⟩ := AState.sat_pop (sat_with_stack hstk has)
-          split at hev
-          · simp only [EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            exact ⟨MemSafeTransition.refl _ _, hgb, bit_one_shl d⟩
-          · simp only [EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨as.pop.2, rfl, hpop⟩⟩
-      | drop =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons v rest =>
-          simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-          have ⟨_, hpop⟩ := AState.sat_pop (sat_with_stack hstk has)
-          exact ⟨MemSafeTransition.refl _ _, hgb, ⟨as.pop.2, rfl, hpop⟩⟩
-      | select =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons c rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons v2 rest2 =>
-            cases rest2 with
-            | nil => simp [hstk] at hev
-            | cons v1 rest =>
-              simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              have ⟨_, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-              have ⟨hv2, hp2⟩ := AState.sat_pop hp1
-              have ⟨hv1, hp3⟩ := AState.sat_pop hp2
-              have hres : AVal.sat st.locals (AVal.join as.pop.2.pop.2.pop.1 as.pop.2.pop.1)
-                  (if (c != 0) = true then v1 else v2) := by
-                split
-                · exact AVal.sat_join_left hv1
-                · exact AVal.sat_join_right hv2
-              exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp3 hres⟩⟩
-      | localGet idx =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        have hb := AState.sat_getLocal has idx
-        have hv : AVal.sat st.locals (.localRef idx (as.getLocal idx).1 (as.getLocal idx).2) (st.locals idx) :=
-          ⟨rfl, hb.1, hb.2⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push has hv⟩⟩
-      | localSet idx =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons v rest =>
-          simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-          have ⟨hv, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-          exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_setLocal hp (AVal.sat_bounds hv)⟩⟩
-      | localTee idx =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons v rest =>
-          simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-          have ⟨hv, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-          have hbd := AVal.sat_bounds hv
-          have hset := AState.sat_setLocal (idx := idx) hp hbd
-          have hvref : AVal.sat (setAt st.locals idx v)
-              (.localRef idx as.pop.1.bounds.1 as.pop.1.bounds.2) v := by
-            simp only [AVal.sat, setAt, beq_self_eq_true, ite_true]
-            exact ⟨trivial, hbd.1, hbd.2⟩
-          exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hset hvref⟩⟩
-      | globalGet idx =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push has (globalGet_sound hgb idx)⟩⟩
-      | globalSet idx =>
-        simp only [checkInstr] at hchk
-        split at hchk
-        · rename_i hball
-          simp only [Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          cases hstk : st.stack with
-          | nil => simp [hstk] at hev
-          | cons v rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hv, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have hgb' := globalSet_sound hgb (AVal.sat_bounds hv) hball
-            exact ⟨MemSafeTransition.refl _ _, hgb', ⟨_, rfl, hp⟩⟩
-        · cases hchk
-      | i32Const v =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-        exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push has (AVal.sat_const _ _)⟩⟩
-      | i32Load _ offset =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons base rest =>
-          simp only [hstk] at hev
-          cases hea : effectiveAddr base offset with
-          | none => simp [hea] at hev
-          | some ea =>
-            simp only [hea] at hev
-            cases hld : st.mem.load32 ea with
-            | none => simp [hld] at hev
-            | some v =>
-              simp only [hld, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              have ⟨_, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-              exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp (AVal.sat_any _ _)⟩⟩
-      | i32Load8U _ offset =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons base rest =>
-          simp only [hstk] at hev
-          cases hea : effectiveAddr base offset with
-          | none => simp [hea] at hev
-          | some ea =>
-            simp only [hea] at hev
-            cases hld : st.mem.load8U ea with
-            | none => simp [hld] at hev
-            | some v =>
-              simp only [hld, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              have ⟨_, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-              have hv8 : AVal.sat st.locals (.range 0 255) v := by
-                unfold Mem.load8U at hld
-                split at hld
-                · simp only [Option.some.injEq] at hld; subst hld
-                  have hlt := (st.mem.read8 ea).toNat_lt
-                  simp only [AVal.sat, UInt8.toNat_toUInt32]
-                  omega
-                · cases hld
-              exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp hv8⟩⟩
-      | i32Store _ offset =>
-        simp only [checkInstr] at hchk
-        split at hchk
-        · rename_i hdisjB
-          simp only [Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          cases hstk : st.stack with
-          | nil => simp [hstk] at hev
-          | cons val rest1 =>
-            cases rest1 with
-            | nil => simp [hstk] at hev
-            | cons base rest =>
-              simp only [hstk] at hev
-              cases hea : effectiveAddr base offset with
-              | none => simp [hea] at hev
-              | some ea =>
-                simp only [hea] at hev
-                cases hst32 : st.mem.store32 ea val with
-                | none => simp [hst32] at hev
-                | some mem' =>
-                  simp only [hst32, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                  have ⟨_, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-                  have ⟨hbase, hp2⟩ := AState.sat_pop hp1
-                  have hdisj := wordRangeDisjointB_sound hbase hea hdisjB
-                  exact ⟨store32_memSafe hdisj hst32, hgb, ⟨_, rfl, hp2⟩⟩
-        · cases hchk
-      | i32Store8 _ offset =>
-        simp only [checkInstr] at hchk
-        split at hchk
-        · rename_i hdisjB
-          simp only [Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          cases hstk : st.stack with
-          | nil => simp [hstk] at hev
-          | cons val rest1 =>
-            cases rest1 with
-            | nil => simp [hstk] at hev
-            | cons base rest =>
-              simp only [hstk] at hev
-              cases hea : effectiveAddr base offset with
-              | none => simp [hea] at hev
-              | some ea =>
-                simp only [hea] at hev
-                cases hst8 : st.mem.store8 ea val with
-                | none => simp [hst8] at hev
-                | some mem' =>
-                  simp only [hst8, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                  have ⟨_, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-                  have ⟨hbase, hp2⟩ := AState.sat_pop hp1
-                  have hdisj := byteRangeDisjointB_sound hbase hea hdisjB
-                  exact ⟨store8_memSafe hdisj hst8, hgb, ⟨_, rfl, hp2⟩⟩
-        · cases hchk
-      | memoryCopy =>
-        simp only [checkInstr] at hchk
-        split at hchk
-        · rename_i hdisjB
-          simp only [Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          cases hstk : st.stack with
-          | nil => simp [hstk] at hev
-          | cons len rest1 =>
-            cases rest1 with
-            | nil => simp [hstk] at hev
-            | cons src rest2 =>
-              cases rest2 with
-              | nil => simp [hstk] at hev
-              | cons dst rest =>
-                simp only [hstk] at hev
-                cases hcp : st.mem.copyBytes dst src len with
-                | none => simp [hcp] at hev
-                | some mem' =>
-                  simp only [hcp, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                  have ⟨hlen, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-                  have ⟨_, hp2⟩ := AState.sat_pop hp1
-                  have ⟨hdst, hp3⟩ := AState.sat_pop hp2
-                  have hdisj := copyRangeDisjointB_sound hdst hlen hdisjB
-                  exact ⟨copyBytes_memSafe hdisj hcp, hgb, ⟨_, rfl, hp3⟩⟩
-        · cases hchk
-      | i32Eqz =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons a rest =>
-          simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-          have ⟨_, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-          exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp (boolToU32_sat_01 _ _)⟩⟩
-      | i32Eq | i32Ne | i32LtS | i32GtS | i32LeS | i32GeS =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨_, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨_, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (boolToU32_sat_01 _ _)⟩⟩
-      | i32LtU =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aCmpLtU_sound ha hb)⟩⟩
-      | i32GtU =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aCmpGtU_sound ha hb)⟩⟩
-      | i32LeU =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aCmpLeU_sound ha hb)⟩⟩
-      | i32GeU =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aCmpGeU_sound ha hb)⟩⟩
-      | i32Add =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aAdd_sound ha hb)⟩⟩
-      | i32Sub =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aSub_sound ha hb)⟩⟩
-      | i32Mul =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aMul_sound ha hb)⟩⟩
-      | i32And =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aAnd_sound ha hb)⟩⟩
-      | i32Or | i32Xor | i32ShrS =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨_, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨_, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (AVal.sat_any _ _)⟩⟩
-      | i32Shl =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aShl_sound ha hb)⟩⟩
-      | i32ShrU =>
-        simp only [checkInstr, Option.some.injEq] at hchk; subst hchk
-        simp only [evalInstr] at hev
-        cases hstk : st.stack with
-        | nil => simp [hstk] at hev
-        | cons b rest1 =>
-          cases rest1 with
-          | nil => simp [hstk] at hev
-          | cons a rest =>
-            simp only [hstk, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-            have ⟨hb, hp1⟩ := AState.sat_pop (sat_with_stack hstk has)
-            have ⟨ha, hp2⟩ := AState.sat_pop hp1
-            exact ⟨MemSafeTransition.refl _ _, hgb, ⟨_, rfl, AState.sat_push hp2 (aShrU_sound ha hb)⟩⟩
-      | block _ body =>
-        simp only [checkInstr] at hchk
-        cases hcb : checkInstrs forbidden gb env safePred body as with
-        | none => simp [hcb] at hchk
-        | some outB =>
-          simp only [hcb, Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          cases hbody : evalInstrs env fuel body st with
-          | trap _ => simp [hbody] at hev
-          | ok c s =>
-            have ⟨hm, hgb', hout⟩ := ih.2 body as outB st c s has hgb hcb hbody
-            cases c with
-            | normal =>
-              simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              refine ⟨hm, hgb', ?_⟩
-              simp only [OutcomeSat] at hout ⊢
-              split
-              · exact ⟨AState.top, rfl, AState.sat_top _⟩
-              · exact hout
-            | ret =>
-              simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              exact ⟨hm, hgb', trivial⟩
-            | br d =>
-              cases d with
-              | zero =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                refine ⟨hm, hgb', ?_⟩
-                simp only [OutcomeSat] at hout ⊢
-                rw [bit0_ne_zero hout]; simp only [ite_true]
-                exact ⟨AState.top, rfl, AState.sat_top _⟩
-              | succ d' =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                exact ⟨hm, hgb', bit_shr_succ hout⟩
-      | loop bt body =>
-        simp only [checkInstr] at hchk
-        cases hcb : checkInstrs forbidden gb env safePred body (as.havocLocals (writtenLocalsInstrs body)) with
-        | none => simp [hcb] at hchk
-        | some outB =>
-          simp only [hcb, Option.some.injEq] at hchk; subst hchk
-          simp only [evalInstr] at hev
-          have hasLoop : (as.havocLocals (writtenLocalsInstrs body)).sat st :=
-            AState.sat_havocLocals (writtenLocalsInstrs body) has
-          cases hbody : evalInstrs env fuel body st with
-          | trap _ => simp [hbody] at hev
-          | ok c s =>
-            have ⟨hm, hgb', hout⟩ :=
-              ih.2 body (as.havocLocals (writtenLocalsInstrs body)) outB st c s hasLoop hgb hcb hbody
-            cases c with
-            | normal =>
-              simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              exact ⟨hm, hgb', hout⟩
-            | ret =>
-              simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              exact ⟨hm, hgb', trivial⟩
-            | br d =>
-              cases d with
-              | zero =>
-                simp only [hbody] at hev
-                have hasLoop' : (as.havocLocals (writtenLocalsInstrs body)).sat s :=
-                  AState.sat_havocLocals_step hasLoop (fun idx hnot =>
-                    (eval_preserves_unwritten env idx fuel).2 body st (.br 0) s hnot hbody)
-                have hchkLoop : checkInstr forbidden gb env safePred (.loop bt body)
-                    (as.havocLocals (writtenLocalsInstrs body)) =
-                    some ⟨outB.norm, outB.brMask >>> 1⟩ := by
-                  have hhavocIdem : (as.havocLocals (writtenLocalsInstrs body)).havocLocals (writtenLocalsInstrs body) =
-                      as.havocLocals (writtenLocalsInstrs body) := by
-                    simp only [AState.havocLocals, List.filter_filter, Bool.and_self]
-                  simp only [checkInstr, hhavocIdem, hcb]
-                have ⟨hm2, hgb2, hout2⟩ :=
-                  ih.1 (.loop bt body) (as.havocLocals (writtenLocalsInstrs body))
-                    ⟨outB.norm, outB.brMask >>> 1⟩ s ctrl st'
-                    hasLoop' hgb' hchkLoop hev
-                exact ⟨MemSafeTransition.trans hm hm2, hgb2, hout2⟩
-              | succ d' =>
-                simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                exact ⟨hm, hgb', bit_shr_succ hout⟩
-      | ifElse _ thenBody elseBody =>
-        simp only [checkInstr] at hchk
-        cases hct : checkInstrs forbidden gb env safePred thenBody (refineTrue as.pop.2 as.pop.1) with
-        | none => simp [hct] at hchk
-        | some outT =>
-          cases hce : checkInstrs forbidden gb env safePred elseBody (refineFalse as.pop.2 as.pop.1) with
-          | none => simp [hct, hce] at hchk
-          | some outE =>
-            simp only [hct, hce, Option.some.injEq] at hchk; subst hchk
-            simp only [evalInstr] at hev
-            cases hstk : st.stack with
-            | nil => simp [hstk] at hev
-            | cons c rest =>
-              simp only [hstk] at hev
-              have ⟨hc, hp⟩ := AState.sat_pop (sat_with_stack hstk has)
-              cases hcz : (c != 0) with
-              | true =>
-                simp only [hcz, ite_true] at hev
-                have hasT := refineTrue_sound hp hc hcz
-                cases hbody : evalInstrs env fuel thenBody { st with stack := rest } with
-                | trap _ => simp [hbody] at hev
-                | ok ctr s =>
-                  have ⟨hm, hgb', hout⟩ := ih.2 thenBody _ outT { st with stack := rest } ctr s hasT hgb hct hbody
-                  cases ctr with
-                  | normal =>
-                    simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                    refine ⟨hm, hgb', ?_⟩
-                    simp only [OutcomeSat] at hout ⊢
-                    rcases hout with ⟨a, ha, hsa⟩
-                    split
-                    · exact ⟨AState.top, rfl, AState.sat_top _⟩
-                    · exact joinOpt_sat_left ha hsa
-                  | ret =>
-                    simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                    exact ⟨hm, hgb', trivial⟩
-                  | br d =>
-                    cases d with
-                    | zero =>
-                      simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                      refine ⟨hm, hgb', ?_⟩
-                      simp only [OutcomeSat] at hout ⊢
-                      rw [bit0_ne_zero (bit_or_left hout)]; simp only [ite_true]
-                      exact ⟨AState.top, rfl, AState.sat_top _⟩
-                    | succ d' =>
-                      simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                      exact ⟨hm, hgb', bit_shr_succ (bit_or_left hout)⟩
-              | false =>
-                simp only [hcz, Bool.false_eq_true, ite_false] at hev
-                have hasE := refineFalse_sound hp hc hcz
-                cases hbody : evalInstrs env fuel elseBody { st with stack := rest } with
-                | trap _ => simp [hbody] at hev
-                | ok ctr s =>
-                  have ⟨hm, hgb', hout⟩ := ih.2 elseBody _ outE { st with stack := rest } ctr s hasE hgb hce hbody
-                  cases ctr with
-                  | normal =>
-                    simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                    refine ⟨hm, hgb', ?_⟩
-                    simp only [OutcomeSat] at hout ⊢
-                    rcases hout with ⟨b, hb, hsb⟩
-                    split
-                    · exact ⟨AState.top, rfl, AState.sat_top _⟩
-                    · exact joinOpt_sat_right hb hsb
-                  | ret =>
-                    simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                    exact ⟨hm, hgb', trivial⟩
-                  | br d =>
-                    cases d with
-                    | zero =>
-                      simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                      refine ⟨hm, hgb', ?_⟩
-                      simp only [OutcomeSat] at hout ⊢
-                      rw [bit0_ne_zero (bit_or_right hout)]; simp only [ite_true]
-                      exact ⟨AState.top, rfl, AState.sat_top _⟩
-                    | succ d' =>
-                      simp only [hbody, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                      exact ⟨hm, hgb', bit_shr_succ (bit_or_right hout)⟩
-      | call funcIdx =>
-        simp only [checkInstr] at hchk
-        cases hsp : safePred funcIdx with
-        | false => simp [hsp] at hchk
-        | true =>
-          simp only [hsp, ite_true] at hchk
-          cases henv : env funcIdx with
-          | none => simp [henv] at hchk
-          | some spec =>
-            simp only [henv, Option.some.injEq] at hchk; subst hchk
-            simp only [evalInstr, henv] at hev
-            cases hdec : Decode.decodeBody spec.rawBytes with
-            | none => simp [hdec] at hev
-            | some body =>
-              simp only [hdec] at hev
-              cases hpop : popArgs spec.numParams st.stack with
-              | none => simp [hpop] at hev
-              | some p =>
-                rcases p with ⟨args, callerStack⟩
-                simp only [hpop] at hev
-                have hcf := hSafe funcIdx hsp
-                simp only [checkFunc, henv, hdec, Option.isSome_iff_exists] at hcf
-                rcases hcf with ⟨outCallee, hchkCallee⟩
-                have hCalleeInit : ({ locals := [], stack := some [] } : AState).sat
-                    { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } :=
-                  ⟨fun _ h => (by cases h), StackSat.nil⟩
-                cases hevC : evalInstrs env fuel body.instrs
-                    { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } with
-                | trap _ => simp [hevC] at hev
-                | ok ctr resSt =>
-                  cases ctr with
-                  | br _ => simp [hevC] at hev
-                  | normal | ret =>
-                    simp only [hevC] at hev
-                    cases htake : takeResults spec.numResults resSt.stack with
-                    | none => simp [htake] at hev
-                    | some retVals =>
-                      simp only [htake, EvalResult.ok.injEq] at hev
-                      rcases hev with ⟨rfl, rfl⟩
-                      have ⟨hm, hgb', _⟩ :=
-                        ih.2 body.instrs { locals := [], stack := some [] } outCallee
-                          { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] }
-                          _ resSt hCalleeInit hgb hchkCallee hevC
-                      have hpopSat := AState.sat_popN has hpop
-                      have hpushSat := AState.sat_pushManyAny hpopSat (takeResults_length htake)
-                      exact ⟨hm, hgb', ⟨_, rfl, hpushSat⟩⟩
-    refine ⟨hInstr, ?_⟩
-    intro is as out st ctrl st' has hgb hchk hev
-    cases is with
-    | nil =>
-      simp only [checkInstrs, Option.some.injEq] at hchk; subst hchk
-      simp only [evalInstrs, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-      exact ⟨MemSafeTransition.refl _ _, hgb, ⟨as, rfl, has⟩⟩
-    | cons i is =>
-      simp only [checkInstrs] at hchk
-      cases hc1 : checkInstr forbidden gb env safePred i as with
-      | none => simp [hc1] at hchk
-      | some out1 =>
-        simp only [hc1] at hchk
-        simp only [evalInstrs] at hev
-        cases hev1 : evalInstr env fuel i st with
-        | trap _ => simp [hev1] at hev
-        | ok c1 s1 =>
-          have ⟨hm1, hgb1, hout1⟩ := ih.1 i as out1 st c1 s1 has hgb hc1 hev1
-          cases hn1 : out1.norm with
-          | none =>
-            simp only [hn1, Option.some.injEq] at hchk; subst hchk
-            cases c1 with
-            | normal =>
-              simp only [OutcomeSat, hn1] at hout1
-              rcases hout1 with ⟨_, hcontra, _⟩; cases hcontra
-            | br d =>
-              simp only [hev1, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              exact ⟨hm1, hgb1, hout1⟩
-            | ret =>
-              simp only [hev1, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-              exact ⟨hm1, hgb1, trivial⟩
-          | some as1 =>
-            simp only [hn1] at hchk
-            cases hc2 : checkInstrs forbidden gb env safePred is as1 with
-            | none => simp [hc2] at hchk
-            | some out2 =>
-              simp only [hc2, Option.some.injEq] at hchk; subst hchk
-              cases c1 with
-              | normal =>
-                simp only [hev1] at hev
-                simp only [OutcomeSat, hn1] at hout1
-                rcases hout1 with ⟨as1', heq, has1⟩
-                simp only [Option.some.injEq] at heq; subst heq
-                have ⟨hm2, hgb2, hout2⟩ := ih.2 is as1 out2 s1 ctrl st' has1 hgb1 hc2 hev
-                refine ⟨MemSafeTransition.trans hm1 hm2, hgb2, ?_⟩
-                cases ctrl with
-                | normal => exact hout2
-                | ret => trivial
-                | br d => exact bit_or_right hout2
-              | br d =>
-                simp only [hev1, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                exact ⟨hm1, hgb1, bit_or_left hout1⟩
-              | ret =>
-                simp only [hev1, EvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
-                exact ⟨hm1, hgb1, trivial⟩
-
--- =============================================================================
--- 9. Top-Level Master Soundness Theorems
--- =============================================================================
-
-/--
-  **Master Soundness Theorem (`safeList_sound`)**:
-  If `checkSafeList forbidden gb env safeList = true`, then for EVERY function
-  `fidx ∈ safeList` (looked up in `env`), EVERY fuel bound, EVERY argument list,
-  EVERY `globals` satisfying `GlobalsSat gb`, and EVERY initial memory `mem`:
-  whenever `execRaw env fuel spec.rawBytes args globals mem = some (retVals, globals', mem')`,
-  the transition `mem → mem'` is `MemSafeTransition forbidden` (never writes to or
-  overlaps any forbidden word via `i32.store`, `i32.store8`, or `memory.copy`, and
-  preserves `read32` at every forbidden address) AND preserves `GlobalsSat gb`!
--/
-theorem safeList_sound
-    (forbidden : List UInt32) (gb : List (Nat × Nat × Nat))
-    (env : ModuleEnv) (safeList : List Nat)
-    (hCheck : checkSafeList forbidden gb env safeList = true) :
-    ∀ fidx ∈ safeList, ∃ spec, env fidx = some spec ∧
-      ∀ fuel args globals mem retVals globals' mem',
-        GlobalsSat gb globals →
-        execRaw env fuel spec.rawBytes args globals mem = some (retVals, globals', mem') →
-        MemSafeTransition forbidden mem mem' ∧ GlobalsSat gb globals' := by
-  have hSafe : ∀ fidx, safeList.contains fidx = true →
-      checkFunc forbidden gb env (fun f => safeList.contains f) fidx = true := by
-    intro fidx hcont
-    have hmem : fidx ∈ safeList := List.contains_iff_mem.mp hcont
-    exact List.all_eq_true.mp hCheck fidx hmem
-  intro fidx hmem
-  have hcf := List.all_eq_true.mp hCheck fidx hmem
-  unfold checkFunc at hcf
-  cases henv : env fidx with
-  | none => simp [henv] at hcf
-  | some spec =>
-    refine ⟨spec, rfl, ?_⟩
-    simp only [henv] at hcf
-    cases hdec : Decode.decodeBody spec.rawBytes with
-    | none => simp [hdec] at hcf
-    | some body =>
-      simp only [hdec, Option.isSome_iff_exists] at hcf
-      rcases hcf with ⟨out, hchk⟩
-      intro fuel args globals mem retVals globals' mem' hgb hexec
-      simp only [execRaw, hdec] at hexec
-      have hInit : ({ locals := [], stack := some [] } : AState).sat
-          { locals := initLocals args, globals := globals, mem := mem, stack := [] } :=
-        ⟨fun _ h => (by cases h), StackSat.nil⟩
-      cases hev : evalInstrs env fuel body.instrs
-          { locals := initLocals args, globals := globals, mem := mem, stack := [] } with
-      | trap _ => simp [hev] at hexec
-      | ok ctr st' =>
-        cases ctr with
-        | br _ => simp [hev] at hexec
-        | normal | ret =>
-          simp only [hev, Option.some.injEq, Prod.mk.injEq] at hexec
-          rcases hexec with ⟨_, rfl, rfl⟩
-          have ⟨hm, hgb', _⟩ :=
-            (eval_sound forbidden gb env (fun f => safeList.contains f) hSafe fuel).2
-              body.instrs { locals := [], stack := some [] } out
-              { locals := initLocals args, globals := globals, mem := mem, stack := [] }
-              _ st' hInit hgb hchk hev
-          exact ⟨hm, hgb'⟩
-
-/--
-  **Unconditional Canary-Safety Specialization (`safeList_uncond_sound`)**:
-  When `gb = []`, NO preconditions on `globals`, `args`, `mem`, or `fuel` are required!
--/
-theorem safeList_uncond_sound
-    (forbidden : List UInt32) (env : ModuleEnv) (safeList : List Nat)
-    (hCheck : checkSafeList forbidden [] env safeList = true) :
-    ∀ fidx ∈ safeList, ∃ spec, env fidx = some spec ∧
-      ∀ fuel args globals mem retVals globals' mem',
-        execRaw env fuel spec.rawBytes args globals mem = some (retVals, globals', mem') →
-        MemSafeTransition forbidden mem mem' := by
-  intro fidx hmem
-  rcases safeList_sound forbidden [] env safeList hCheck fidx hmem with ⟨spec, henv, hrun⟩
-  exact ⟨spec, henv, fun fuel args globals mem retVals globals' mem' hexec =>
-    (hrun fuel args globals mem retVals globals' mem' (GlobalsSat.nil globals) hexec).1⟩
 
 -- =============================================================================
 -- 10. Unified Byte-Addressed Region Frame-Preservation (`ByteMem` / `byteExecRaw`)
@@ -2480,19 +1197,13 @@ theorem byteFillBytes_safe {regions : List (Nat × Nat)} {m m' : ByteMem} {dst v
     have hd := hdisj r hr
     exact ByteMem.read8_fillBytes_disjoint hs (by omega)
 
-/-- Lift a `ByteState` to a dummy `State` sharing `locals`, `globals`, `stack` (for `AState.sat`). -/
-private def byteToDummyState (st : ByteState) : State :=
-  { locals := st.locals, globals := st.globals,
-    mem := { sizeBytes := st.mem.sizeBytes, read32 := st.mem.read32, writeLog := [] },
-    stack := st.stack }
+/-- Concretization of `AState` for `ByteState` (alias for `AState.sat`). -/
+abbrev AState.satByte (as : AState) (st : ByteState) : Prop :=
+  as.sat st
 
-/-- Concretization of `AState` for `ByteState`. -/
-def AState.satByte (as : AState) (st : ByteState) : Prop :=
-  as.sat (byteToDummyState st)
-
-/-- Concretization of `AOutcome` for `ByteState`. -/
-def OutcomeSatByte (out : AOutcome) (ctrl : Control) (st' : ByteState) : Prop :=
-  OutcomeSat out ctrl (byteToDummyState st')
+/-- Concretization of `AOutcome` for `ByteState` (alias for `OutcomeSat`). -/
+abbrev OutcomeSatByte (out : AOutcome) (ctrl : Control) (st' : ByteState) : Prop :=
+  OutcomeSat out ctrl st'
 
 theorem byteEval_preserves_unwritten (env : ModuleEnv) (idx : Nat) :
     ∀ fuel,
@@ -2817,10 +1528,8 @@ def checkRegionSafeList (regions : List (Nat × Nat)) (gb : List (Nat × Nat × 
   safeList.all (checkRegionFunc regions gb env safePred)
 
 private theorem satByte_with_stack {as : AState} {st : ByteState} {s : List UInt32}
-    (hst : st.stack = s) (h : as.satByte st) : as.sat { byteToDummyState st with stack := s } := by
-  unfold AState.satByte at h
-  unfold byteToDummyState at h ⊢
-  rw [hst] at h; exact h
+    (hst : st.stack = s) (h : as.satByte st) : as.sat { st with stack := s } :=
+  sat_with_stack hst h
 
 /-- Master inductive soundness proof for `checkRegionInstr` / `checkRegionInstrs` over `ByteMem`. -/
 theorem regionEval_sound
@@ -3263,7 +1972,7 @@ theorem regionEval_sound
             | normal =>
               simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
               refine ⟨hm, hgb', ?_⟩
-              simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+              simp only [OutcomeSat] at hout ⊢
               split
               · exact ⟨AState.top, rfl, AState.sat_top _⟩
               · exact hout
@@ -3275,7 +1984,7 @@ theorem regionEval_sound
               | zero =>
                 simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
                 refine ⟨hm, hgb', ?_⟩
-                simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+                simp only [OutcomeSat] at hout ⊢
                 rw [bit0_ne_zero hout]; simp only [ite_true]
                 exact ⟨AState.top, rfl, AState.sat_top _⟩
               | succ d' =>
@@ -3352,7 +2061,7 @@ theorem regionEval_sound
                   | normal =>
                     simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
                     refine ⟨hm, hgb', ?_⟩
-                    simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+                    simp only [OutcomeSat] at hout ⊢
                     rcases hout with ⟨a, ha, hsa⟩
                     split
                     · exact ⟨AState.top, rfl, AState.sat_top _⟩
@@ -3365,7 +2074,7 @@ theorem regionEval_sound
                     | zero =>
                       simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
                       refine ⟨hm, hgb', ?_⟩
-                      simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+                      simp only [OutcomeSat] at hout ⊢
                       rw [bit0_ne_zero (bit_or_left hout)]; simp only [ite_true]
                       exact ⟨AState.top, rfl, AState.sat_top _⟩
                     | succ d' =>
@@ -3383,7 +2092,7 @@ theorem regionEval_sound
                   | normal =>
                     simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
                     refine ⟨hm, hgb', ?_⟩
-                    simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+                    simp only [OutcomeSat] at hout ⊢
                     rcases hout with ⟨b, hb, hsb⟩
                     split
                     · exact ⟨AState.top, rfl, AState.sat_top _⟩
@@ -3396,7 +2105,7 @@ theorem regionEval_sound
                     | zero =>
                       simp only [hbody, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
                       refine ⟨hm, hgb', ?_⟩
-                      simp only [OutcomeSatByte, OutcomeSat] at hout ⊢
+                      simp only [OutcomeSat] at hout ⊢
                       rw [bit0_ne_zero (bit_or_right hout)]; simp only [ite_true]
                       exact ⟨AState.top, rfl, AState.sat_top _⟩
                     | succ d' =>
@@ -3471,7 +2180,7 @@ theorem regionEval_sound
             simp only [hn1, Option.some.injEq] at hchk; subst hchk
             cases c1 with
             | normal =>
-              simp only [OutcomeSatByte, OutcomeSat, hn1] at hout1
+              simp only [OutcomeSat, hn1] at hout1
               rcases hout1 with ⟨_, hcontra, _⟩; cases hcontra
             | br d =>
               simp only [hev1, ByteEvalResult.ok.injEq] at hev; rcases hev with ⟨rfl, rfl⟩
@@ -3488,7 +2197,7 @@ theorem regionEval_sound
               cases c1 with
               | normal =>
                 simp only [hev1] at hev
-                simp only [OutcomeSatByte, OutcomeSat, hn1] at hout1
+                simp only [OutcomeSat, hn1] at hout1
                 rcases hout1 with ⟨as1', heq, has1⟩
                 simp only [Option.some.injEq] at heq; subst heq
                 have ⟨hm2, hgb2, hout2⟩ := ih.2 is as1 out2 s1 ctrl st' has1 hgb1 hc2 hev

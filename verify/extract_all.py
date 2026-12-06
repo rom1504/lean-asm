@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """
-Extract all Wasm.Decode-decodable functions (raw bytecode, arities, names, indices,
-and SHA-256) from build/lean_kernel_wasi.wasm into verify/Generated/AllKernelBytes.lean.
+Canonical unified Wasm32 bytecode extractor for lean-asm formal verification.
+
+Reads `build/lean_kernel_wasi.wasm` once, computes its exact SHA-256 (`WASM_SHA256`),
+and generates ALL `verify/Generated/*.lean` modules bound to that single SHA-256:
+  - verify/Generated/KernelBytes.lean
+  - verify/Generated/AllKernelBytes.lean
+  - verify/Generated/DeepKernelBytes.lean
+  - verify/Generated/ExprSubstBytes.lean
+
+Also removes any stale `.lean` files in `verify/Generated/` outside the canonical set.
 
 Usage:
-  python3 verify/extract_all.py          # regenerate verify/Generated/AllKernelBytes.lean
-  python3 verify/extract_all.py --check  # fail if build/lean_kernel_wasi.wasm drifted
-  python3 verify/extract_all.py --stats  # print decodable & call-graph stats
+  python3 verify/extract_all.py          # regenerate all verify/Generated/*.lean
+  python3 verify/extract_all.py --check  # fail if any generated file drifted or is stale
+  python3 verify/extract_all.py --stats  # print extraction & coverage statistics
 """
 
 import argparse
@@ -15,8 +23,163 @@ import os
 import sys
 
 WASM_PATH = "build/lean_kernel_wasi.wasm"
-OUT_PATH = "verify/Generated/AllKernelBytes.lean"
+GEN_DIR = "verify/Generated"
 
+CANONICAL_FILES = {
+    "KernelBytes.lean",
+    "AllKernelBytes.lean",
+    "DeepKernelBytes.lean",
+    "ExprSubstBytes.lean",
+}
+
+# ---------------------------------------------------------------------------
+# Target lists for each generated Lean module
+# ---------------------------------------------------------------------------
+
+KERNEL_TARGET_FUNCS = [
+    ("set_error",         3, 0),
+    ("get_error",         0, 1),
+    ("clear_error",       0, 0),
+    ("write_canaries",    0, 0),
+    ("check_canaries",    0, 1),
+    ("bump_cache_epoch",  0, 0),
+    ("cache_epoch_for",   2, 1),
+    ("cache_epoch_valid", 1, 1),
+    ("aux_alloc",         1, 1),
+    ("aux_mark",          0, 1),
+    ("aux_reclaim",       1, 0),
+    ("str_intern",        2, 1),
+    ("lctx_push",         4, 1),
+    ("lctx_pop",          0, 0),
+    ("lctx_get_type",     1, 1),
+    ("lctx_get_val",      1, 1),
+    ("expr_get_has_lp",   1, 1),
+    ("expr_set_has_lp",   2, 0),
+    ("level_is_zero",     1, 1),
+    ("level_is_nonzero",  1, 1),
+    ("level_mk_max",      2, 1),
+    ("level_mk_imax",     2, 1),
+    ("level_get_base",    1, 1),
+    ("level_get_offset",  1, 1),
+    ("lvl_list_eq",       3, 1),
+    ("hash_mix",          2, 1),
+    ("u32_max",           2, 1),
+]
+
+KERNEL_TARGET_GLOBALS = [
+    "g_str_ptr",
+    "g_aux_ptr",
+    "g_lctx_sp",
+    "g_lctx_gen",
+    "g_cache_epoch",
+    "g_trans_epoch",
+    "g_decl_mark",
+]
+
+DEEP_TARGET_GLOBALS = [
+    "g_sp_b",
+    "g_par_decl_epoch",
+]
+
+DEEP_FUNC_IDS = [
+    "level_mk_succ_n",
+    "level_normalize",
+    "level_is_geq_core",
+    "level_is_geq",
+    "level_is_equiv",
+    "chk_expr_tag",
+    "chk_expr_a",
+    "chk_expr_b",
+    "chk_expr_c",
+    "chk_expr_d",
+    "chk_spb_push",
+    "par_expr_decls_lt",
+    "level_mk_succ",
+    "chk_mk_name_u32x2",
+    "env_find",
+]
+
+DEEP_BODY_FUNCS = [
+    "level_mk_succ_n",
+    "level_normalize",
+    "level_is_geq_core",
+    "level_is_geq",
+    "level_is_equiv",
+    "chk_expr_tag",
+    "chk_expr_a",
+    "chk_expr_b",
+    "chk_expr_c",
+    "chk_expr_d",
+    "chk_spb_push",
+    "par_expr_decls_lt",
+]
+
+EXPR_SUBST_FUNC_IDS = [
+    "chk_expr_tag",
+    "chk_expr_a",
+    "chk_expr_b",
+    "chk_expr_c",
+    "chk_expr_d",
+    "chk_expr_loose_bvar",
+    "chk_expr_flags",
+    "chk_is_closed",
+    "r2_expr_tag",
+    "r2_expr_a",
+    "r2_expr_b",
+    "r2_expr_c",
+    "r2_expr_d",
+    "r2_expr_flags",
+    "r2_expr_lbr",
+    "expr_lift_bvars",
+    "expr_instantiate1",
+    "expr_instantiate_rev",
+    "expr_abstract1",
+    "r2_subst_bvar_leaf",
+    "r2_inst_rev_closed",
+    "r2_inst_rev_closed_rec",
+    "r2_abstract_range",
+    "expr_mk_bvar",
+    "expr_mk_app",
+    "expr_mk_lam",
+    "expr_mk_forall",
+    "expr_mk_let",
+    "expr_mk_proj",
+    "expr_mk_mdata",
+    "subst_next_epoch",
+    "expr_traverse",
+    "r2_abstract_range_rec",
+]
+
+EXPR_SUBST_BODY_FUNCS = [
+    "chk_expr_tag",
+    "chk_expr_a",
+    "chk_expr_b",
+    "chk_expr_c",
+    "chk_expr_d",
+    "chk_expr_loose_bvar",
+    "chk_expr_flags",
+    "chk_is_closed",
+    "r2_expr_tag",
+    "r2_expr_a",
+    "r2_expr_b",
+    "r2_expr_c",
+    "r2_expr_d",
+    "r2_expr_flags",
+    "r2_expr_lbr",
+    "expr_lift_bvars",
+    "expr_instantiate1",
+    "expr_instantiate_rev",
+    "expr_abstract1",
+    "r2_subst_bvar_leaf",
+    "r2_inst_rev_closed",
+    "r2_inst_rev_closed_rec",
+    "r2_abstract_range",
+]
+
+
+# ---------------------------------------------------------------------------
+# LEB128 and Wasm.Decode mirror
+# ---------------------------------------------------------------------------
 
 def read_uleb(buf: bytes, pos: int):
     res, shift = 0, 0
@@ -28,10 +191,6 @@ def read_uleb(buf: bytes, pos: int):
             return res, pos
         shift += 7
 
-
-# ---------------------------------------------------------------------------
-# Exact mirror of Wasm.Decode.decodeBody (verify/Wasm/Decode.lean)
-# ---------------------------------------------------------------------------
 
 def _decode_uleb(bs: bytes, pos: int):
     acc, shift = 0, 0
@@ -176,7 +335,7 @@ def is_decodable(bs: bytes) -> bool:
 # Wasm module parser
 # ---------------------------------------------------------------------------
 
-def parse_wasm(wasm_path: str):
+def parse_wasm(wasm_path: str) -> dict:
     with open(wasm_path, "rb") as f:
         data = f.read()
 
@@ -246,7 +405,9 @@ def parse_wasm(wasm_path: str):
             func_type_idxs.append(tidx)
 
     # Section 0: Custom "name" section
+    func_names = {}
     idx_to_name = {}
+    global_names = {}
     for s, e in sections.get(0, []):
         nlen, p = read_uleb(data, s)
         sec_name = data[p : p + nlen].decode("utf-8", errors="replace")
@@ -256,14 +417,23 @@ def parse_wasm(wasm_path: str):
                 sub_id = data[p]; p += 1
                 sub_len, p = read_uleb(data, p)
                 sub_end = p + sub_len
-                if sub_id == 1:
+                if sub_id == 1:  # function names
                     cnt, p2 = read_uleb(data, p)
                     for _ in range(cnt):
                         idx, p2 = read_uleb(data, p2)
                         nl, p2 = read_uleb(data, p2)
                         nm = data[p2 : p2 + nl].decode("utf-8")
                         p2 += nl
+                        func_names[nm] = idx
                         idx_to_name[idx] = nm
+                elif sub_id == 7:  # global names
+                    cnt, p2 = read_uleb(data, p)
+                    for _ in range(cnt):
+                        idx, p2 = read_uleb(data, p2)
+                        nl, p2 = read_uleb(data, p2)
+                        nm = data[p2 : p2 + nl].decode("utf-8")
+                        p2 += nl
+                        global_names[nm] = idx
                 p = sub_end
 
     # Section 10: Code section
@@ -297,43 +467,108 @@ def parse_wasm(wasm_path: str):
         "total_defined_funcs": cnt,
         "code_sec_bytes": code_sec_len,
         "total_body_bytes": sum(len(b) for b in bodies),
+        "func_names": func_names,
+        "global_names": global_names,
+        "bodies": bodies,
         "funcs": funcs,
     }
 
 
-def format_bytes_lean(b: bytes) -> str:
+def format_bytes_lean(b: bytes, cols: int = 12) -> str:
     items = [f"0x{x:02x}" for x in b]
     lines = []
-    for i in range(0, len(items), 16):
-        lines.append("  " + ", ".join(items[i : i + 16]))
+    for i in range(0, len(items), cols):
+        lines.append("  " + ", ".join(items[i : i + cols]))
     return "[\n" + ",\n".join(lines) + "\n]"
 
 
-def generate_lean(info: dict) -> str:
+# ---------------------------------------------------------------------------
+# Generators for all 4 canonical Lean modules
+# ---------------------------------------------------------------------------
+
+def generate_kernel_bytes(info: dict, wasm_path: str) -> str:
+    func_names = info["func_names"]
+    global_names = info["global_names"]
+    bodies = info["bodies"]
+    imp = info["imp_funcs"]
+
+    out = [
+        "/-!",
+        "  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.",
+        f"  Source binary: `{wasm_path}`",
+        f"  SHA-256: `{info['sha256']}`",
+        "-/",
+        "",
+        "namespace Generated",
+        "",
+        f'def WASM_SHA256 : String := "{info["sha256"]}"',
+        f'def wasmSha256 : String := WASM_SHA256',
+        f"def wasmSizeBytes : Nat := {info['size']}",
+        f"def importedFuncCount : Nat := {imp}",
+        f"def totalDefinedFuncs : Nat := {info['total_defined_funcs']}",
+        f"def totalCodeSectionBytes : Nat := {info['code_sec_bytes']}",
+        f"def totalFuncBodyBytes : Nat := {info['total_body_bytes']}",
+        "",
+        "namespace GlobalId",
+    ]
+    for g in KERNEL_TARGET_GLOBALS:
+        if g not in global_names:
+            raise KeyError(f"Global ${g} not found in Wasm name section")
+        out.append(f"  def {g} : Nat := {global_names[g]}")
+    out.append("end GlobalId")
+    out.append("")
+    out.append("namespace FuncId")
+    for name, _, _ in KERNEL_TARGET_FUNCS:
+        if name not in func_names:
+            raise KeyError(f"Function ${name} not found in Wasm name section")
+        out.append(f"  def {name} : Nat := {func_names[name]}")
+    out.append("end FuncId")
+    out.append("")
+
+    verified_bytes = 0
+    for name, _, _ in KERNEL_TARGET_FUNCS:
+        idx = func_names[name]
+        body = bodies[idx - imp]
+        verified_bytes += len(body)
+        out.append(f"/-- Exact raw Wasm32 bytecode of `${name}` (func idx {idx}, {len(body)} bytes). -/")
+        out.append(f"def rawBody_{name} : List UInt8 := {format_bytes_lean(body, 12)}")
+        out.append("")
+
+    out.append(f"def verifiedFuncCount : Nat := {len(KERNEL_TARGET_FUNCS)}")
+    out.append(f"def verifiedBodyBytes : Nat := {verified_bytes}")
+    out.append("")
+    out.append("end Generated")
+    out.append("")
+    return "\n".join(out)
+
+
+def generate_all_kernel_bytes(info: dict, wasm_path: str) -> str:
     funcs = info["funcs"]
     dec_funcs = [f for f in funcs if f["decodable"]]
     dec_by_idx = {f["idx"]: f for f in dec_funcs}
     max_idx = max(f["idx"] for f in funcs)
 
-    out = []
-    out.append("import Wasm.Eval")
-    out.append("")
-    out.append("/-!")
-    out.append("  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.")
-    out.append(f"  Source binary: `{WASM_PATH}`")
-    out.append(f"  SHA-256: `{info['sha256']}`")
-    out.append(f"  Decodable functions: {len(dec_funcs)} / {info['total_defined_funcs']}"
-               f" ({sum(len(f['body']) for f in dec_funcs)} / {info['code_sec_bytes']} code-section bytes)")
-    out.append("-/")
-    out.append("")
-    out.append("namespace Generated.All")
-    out.append("")
-    out.append(f'def wasmSha256 : String := "{info["sha256"]}"')
-    out.append(f"def totalDefinedFuncs : Nat := {info['total_defined_funcs']}")
-    out.append(f"def totalCodeSectionBytes : Nat := {info['code_sec_bytes']}")
-    out.append(f"def decodableFuncCount : Nat := {len(dec_funcs)}")
-    out.append(f"def decodableBodyBytes : Nat := {sum(len(f['body']) for f in dec_funcs)}")
-    out.append("")
+    out = [
+        "import Wasm.Eval",
+        "",
+        "/-!",
+        "  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.",
+        f"  Source binary: `{wasm_path}`",
+        f"  SHA-256: `{info['sha256']}`",
+        f"  Decodable functions: {len(dec_funcs)} / {info['total_defined_funcs']}"
+        f" ({sum(len(f['body']) for f in dec_funcs)} / {info['code_sec_bytes']} code-section bytes)",
+        "-/",
+        "",
+        "namespace Generated.All",
+        "",
+        f'def WASM_SHA256 : String := "{info["sha256"]}"',
+        f'def wasmSha256 : String := WASM_SHA256',
+        f"def totalDefinedFuncs : Nat := {info['total_defined_funcs']}",
+        f"def totalCodeSectionBytes : Nat := {info['code_sec_bytes']}",
+        f"def decodableFuncCount : Nat := {len(dec_funcs)}",
+        f"def decodableBodyBytes : Nat := {sum(len(f['body']) for f in dec_funcs)}",
+        "",
+    ]
 
     for f in dec_funcs:
         idx = f["idx"]
@@ -342,7 +577,7 @@ def generate_lean(info: dict) -> str:
         out.append(f"/-- `${nm}` (func idx {idx}, {blen} bytes, {f['num_params']} params -> {f['num_results']} results). -/")
         out.append(f"def spec_{idx} : Wasm.FuncSpec :=")
         out.append(f"  {{ numParams := {f['num_params']}, numResults := {f['num_results']},")
-        out.append(f"    rawBytes := {format_bytes_lean(f['body'])} }}")
+        out.append(f"    rawBytes := {format_bytes_lean(f['body'], 16)} }}")
         out.append("")
 
     out.append("/-- O(1) lookup table indexed by Wasm function index for all decodable functions. -/")
@@ -358,11 +593,11 @@ def generate_lean(info: dict) -> str:
     out.append("]")
     out.append("")
 
-    out.append("/-- Complete `Wasm.ModuleEnv` containing all decodable functions of `build/lean_kernel_wasi.wasm`. -/")
+    out.append(f"/-- Complete `Wasm.ModuleEnv` containing all decodable functions of `{wasm_path}`. -/")
     out.append("def allKernelEnv : Wasm.ModuleEnv := fun fidx => allKernelTable.getD fidx none")
     out.append("")
 
-    out.append("/-- List of all decodable function indices in `build/lean_kernel_wasi.wasm`. -/")
+    out.append(f"/-- List of all decodable function indices in `{wasm_path}`. -/")
     ids_str = ", ".join(str(f["idx"]) for f in dec_funcs)
     out.append(f"def decodableFuncIds : List Nat := [{ids_str}]")
     out.append("")
@@ -378,42 +613,168 @@ def generate_lean(info: dict) -> str:
     return "\n".join(out)
 
 
+def generate_deep_kernel_bytes(info: dict, wasm_path: str) -> str:
+    func_names = info["func_names"]
+    global_names = info["global_names"]
+    bodies = info["bodies"]
+    imp = info["imp_funcs"]
+
+    out = [
+        "/-!",
+        "  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.",
+        "  Extracted raw Wasm32 bytecode for deep soundness proofs (`LevelOrder`, `ParAcyclicity`).",
+        f"  Source binary: `{wasm_path}`",
+        f"  SHA-256: `{info['sha256']}`",
+        "-/",
+        "",
+        "namespace Generated.Deep",
+        "",
+        f'def WASM_SHA256 : String := "{info["sha256"]}"',
+        f'def wasmSha256 : String := WASM_SHA256',
+        "",
+        "namespace GlobalId",
+    ]
+    for g in DEEP_TARGET_GLOBALS:
+        if g not in global_names:
+            raise KeyError(f"Global ${g} not found in Wasm name section")
+        out.append(f"  def {g} : Nat := {global_names[g]}")
+    out.append("end GlobalId")
+    out.append("")
+    out.append("namespace FuncId")
+    for name in DEEP_FUNC_IDS:
+        if name not in func_names:
+            raise KeyError(f"Function ${name} not found in Wasm name section")
+        out.append(f"  def {name} : Nat := {func_names[name]}")
+    out.append("end FuncId")
+    out.append("")
+
+    total_bytes = 0
+    for name in DEEP_BODY_FUNCS:
+        idx = func_names[name]
+        body = bodies[idx - imp]
+        total_bytes += len(body)
+        out.append(f"/-- Exact raw Wasm32 bytecode of `${name}` (func idx {idx}, {len(body)} bytes). -/")
+        out.append(f"def rawBody_{name} : List UInt8 := {format_bytes_lean(body, 12)}")
+        out.append("")
+
+    out.append(f"def deepVerifiedFuncCount : Nat := {len(DEEP_BODY_FUNCS)}")
+    out.append(f"def deepVerifiedBodyBytes : Nat := {total_bytes}")
+    out.append("")
+    out.append("end Generated.Deep")
+    out.append("")
+    return "\n".join(out)
+
+
+def generate_expr_subst_bytes(info: dict, wasm_path: str) -> str:
+    func_names = info["func_names"]
+    bodies = info["bodies"]
+    imp = info["imp_funcs"]
+
+    out = [
+        "/-!",
+        "  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.",
+        "  Extracted raw Wasm32 bytecode for `Expr` arena accessors & substitution proofs",
+        "  (`Proofs.ExprCore`, `Proofs.SubstSound`).",
+        f"  Source binary: `{wasm_path}`",
+        f"  SHA-256: `{info['sha256']}`",
+        "-/",
+        "",
+        "namespace Generated.ExprSubst",
+        "",
+        f'def WASM_SHA256 : String := "{info["sha256"]}"',
+        f'def wasmSha256 : String := WASM_SHA256',
+        "",
+        "namespace FuncId",
+    ]
+    for name in EXPR_SUBST_FUNC_IDS:
+        if name not in func_names:
+            raise KeyError(f"Function ${name} not found in Wasm name section")
+        out.append(f"  def {name} : Nat := {func_names[name]}")
+    out.append("end FuncId")
+    out.append("")
+
+    for name in EXPR_SUBST_BODY_FUNCS:
+        idx = func_names[name]
+        body = bodies[idx - imp]
+        out.append(f"/-- Exact raw Wasm32 bytecode of `${name}` (func idx {idx}, {len(body)} bytes). -/")
+        out.append(f"def rawBody_{name} : List UInt8 := {format_bytes_lean(body, 12)}")
+        out.append("")
+
+    out.append("end Generated.ExprSubst")
+    out.append("")
+    return "\n".join(out)
+
+
+def generate_all(info: dict, wasm_path: str) -> dict:
+    return {
+        "KernelBytes.lean": generate_kernel_bytes(info, wasm_path),
+        "AllKernelBytes.lean": generate_all_kernel_bytes(info, wasm_path),
+        "DeepKernelBytes.lean": generate_deep_kernel_bytes(info, wasm_path),
+        "ExprSubstBytes.lean": generate_expr_subst_bytes(info, wasm_path),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true", help="Check AllKernelBytes.lean matches the binary")
+    parser.add_argument("--check", action="store_true", help="Check all verify/Generated/*.lean match the binary")
     parser.add_argument("--stats", action="store_true", help="Print extraction statistics")
     parser.add_argument("--wasm", default=WASM_PATH)
-    parser.add_argument("--out", default=OUT_PATH)
+    parser.add_argument("--gen-dir", default=GEN_DIR)
     args = parser.parse_args()
 
     info = parse_wasm(args.wasm)
-    content = generate_lean(info)
+    generated = generate_all(info, args.wasm)
 
     if args.stats:
         dec = [f for f in info["funcs"] if f["decodable"]]
         dec_bytes = sum(len(f["body"]) for f in dec)
-        print(f"Wasm binary : {args.wasm} ({info['size']} bytes, SHA-256: {info['sha256'][:16]}...)")
+        print(f"Wasm binary : {args.wasm} ({info['size']} bytes, SHA-256: {info['sha256']})")
         print(f"Decodable   : {len(dec)} / {info['total_defined_funcs']} functions ({100.0 * len(dec) / info['total_defined_funcs']:.2f}%)")
         print(f"Bytecode    : {dec_bytes} / {info['code_sec_bytes']} code-section bytes ({100.0 * dec_bytes / info['code_sec_bytes']:.2f}%)")
         return
 
     if args.check:
-        if not os.path.exists(args.out):
-            print(f"ERROR: {args.out} does not exist.", file=sys.stderr)
+        ok = True
+        if os.path.isdir(args.gen_dir):
+            existing_files = {f for f in os.listdir(args.gen_dir) if f.endswith(".lean")}
+            stale = existing_files - CANONICAL_FILES
+            if stale:
+                print(f"ERROR: stale generated files in {args.gen_dir}: {sorted(stale)}", file=sys.stderr)
+                ok = False
+        for fname, content in generated.items():
+            fpath = os.path.join(args.gen_dir, fname)
+            if not os.path.exists(fpath):
+                print(f"ERROR: {fpath} does not exist.", file=sys.stderr)
+                ok = False
+                continue
+            with open(fpath, "r") as f:
+                existing = f.read()
+            if existing != content:
+                print(f"ERROR: {fpath} is out of date with {args.wasm} (SHA-256 {info['sha256']})!", file=sys.stderr)
+                ok = False
+        if not ok:
+            print("Re-run `python3 verify/extract_all.py` and re-verify all Lean proofs.", file=sys.stderr)
             sys.exit(1)
-        with open(args.out, "r") as f:
-            existing = f.read()
-        if existing != content:
-            print(f"ERROR: {args.out} is out of date with {args.wasm}!", file=sys.stderr)
-            sys.exit(1)
-        print(f"OK: {args.out} matches {args.wasm} (SHA-256: {info['sha256']})")
+        print(f"OK: all {len(generated)} generated modules match {args.wasm} (SHA-256: {info['sha256']})")
         return
 
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
-    with open(args.out, "w") as f:
-        f.write(content)
+    os.makedirs(args.gen_dir, exist_ok=True)
+    # Remove any stale .lean files in verify/Generated/
+    for fname in os.listdir(args.gen_dir):
+        if fname.endswith(".lean") and fname not in CANONICAL_FILES:
+            stale_path = os.path.join(args.gen_dir, fname)
+            os.remove(stale_path)
+            print(f"Removed stale file {stale_path}")
+
+    for fname, content in generated.items():
+        fpath = os.path.join(args.gen_dir, fname)
+        with open(fpath, "w") as f:
+            f.write(content)
+
     dec = [f for f in info["funcs"] if f["decodable"]]
-    print(f"Generated {args.out}: {len(dec)} / {info['total_defined_funcs']} functions ({sum(len(f['body']) for f in dec)} bytes)")
+    print(f"Generated {len(generated)} modules in {args.gen_dir} from {args.wasm}")
+    print(f"  WASM_SHA256 : {info['sha256']}")
+    print(f"  Decodable   : {len(dec)} / {info['total_defined_funcs']} functions ({sum(len(f['body']) for f in dec)} bytes)")
 
 
 if __name__ == "__main__":

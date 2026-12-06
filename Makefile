@@ -19,7 +19,7 @@ WAT_CORE := \
 	wat/08_vm.wat \
 	wat/09_par.wat
 
-.PHONY: all wasi aot native clean test-wasi
+.PHONY: all wasi aot native clean test-wasi verify gate
 
 all: aot
 
@@ -76,15 +76,33 @@ LAKE ?= $(shell which lake 2>/dev/null || echo $$HOME/.elan/bin/lake)
 
 .PHONY: verify
 verify:
-	@echo "=== [1/4] Checking build/lean_kernel_wasi.wasm drift against verify/Generated/KernelBytes.lean ==="
-	python3 verify/extract_wasm.py --check
-	@echo "=== [2/4] Building Lean 4 formal verification proofs (verify/) ==="
-	cd verify && $(LAKE) build
-	@echo "=== [3/4] Checking for zero sorry and standard axioms only ==="
-	@if grep -rn '\bsorry\b' verify/Wasm verify/Kernel.lean verify/Proofs verify/Verify.lean; then \
+	@echo "=== [1/4] Checking build/lean_kernel_wasi.wasm SHA-256 & bytecode sync ==="
+	python3 verify/check_sync.py
+	@echo "=== [2/4] Checking for zero sorry in verify/ ==="
+	@if grep -rn '\bsorry\b' verify/Wasm verify/Kernel.lean verify/Proofs verify/Verify.lean verify/Generated verify/OBLIGATIONS.md; then \
 	  echo "ERROR: found 'sorry' in verify/!" >&2; exit 1; \
 	fi
+	@echo "=== [3/4] Building Lean 4 formal verification proofs & checking axioms (verify/) ==="
+	cd verify && $(LAKE) build
 	cd verify && $(LAKE) env lean CheckAxioms.lean
 	@echo "=== [4/4] Verification coverage & TCB summary ==="
-	python3 verify/extract_wasm.py --stats
-	@echo "TCB: extract_wasm.py, Wasm32 semantics (word+byte memory, memory.copy), caller preconditions (aux/str/lctx/expr_has_lp bounds, well-founded LevelArena), 350 unverified funcs, wasm2c/gcc/wasmtime."
+	python3 verify/extract_all.py --stats
+	@echo "TCB: extract_all.py, check_sync.py, Wasm32 ByteMem semantics, open hypotheses in verify/OBLIGATIONS.md, wasm2c/gcc/wasmtime."
+
+.PHONY: gate
+gate: aot
+	@echo "=== [Gate 1/4] Checking SHA-256 & bytecode sync (verify/check_sync.py) ==="
+	python3 verify/check_sync.py
+	@echo "=== [Gate 2/4] Checking for zero sorry in verify/ ==="
+	@if grep -rn '\bsorry\b' verify/Wasm verify/Kernel.lean verify/Proofs verify/Verify.lean verify/Generated verify/OBLIGATIONS.md; then \
+	  echo "ERROR: found 'sorry' in verify/!" >&2; exit 1; \
+	fi
+	@echo "=== [Gate 3/4] Building Lean 4 formal verification suite & auditing axioms ==="
+	cd verify && $(LAKE) build
+	cd verify && $(LAKE) env lean CheckAxioms.lean
+	@echo "=== [Gate 4/4] Running conformance checks (lean-kernel-arena & differential oracle) ==="
+	python3 -m unittest tests/test_arena.py
+	@if [ -f corpora/Init.Prelude.ndjson ]; then \
+	  python3 harness/diff_oracle.py corpora/Init.Prelude.ndjson; \
+	fi
+	@echo "=== GATE PASSED ==="

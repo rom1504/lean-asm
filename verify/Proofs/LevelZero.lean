@@ -44,12 +44,12 @@ theorem decode_level_is_zero :
     } := by rfl
 
 /-- Exact operational specification of `$level_is_zero` bytecode. -/
-theorem level_is_zero_spec (l : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_level_is_zero [l] globals mem =
+theorem level_is_zero_spec (l : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_level_is_zero [l] globals mem =
       some ([boolToU32 (l == 0)], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_level_is_zero]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some]
 
 /--
@@ -59,8 +59,8 @@ theorem level_is_zero_spec (l : UInt32) (globals : Nat → UInt32) (mem : Mem) :
   and `0` otherwise, with zero state mutation.
 -/
 theorem level_is_zero_correct
-    (S : LevelStore) (l : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_level_is_zero [l] globals mem =
+    (S : LevelStore) (l : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_level_is_zero [l] globals mem =
       some ([boolToU32 (S.denote l).isZero], globals, mem) := by
   rw [level_is_zero_spec]
   congr 2
@@ -109,18 +109,18 @@ def hashMixSpec (h v : UInt32) : UInt32 :=
   for ALL `h, v, globals, mem`, never traps, leaves `globals` and `mem` untouched,
   and computes `hashMixSpec h v`.
 -/
-theorem hash_mix_spec (h v : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 25 rawBody_hash_mix [h, v] globals mem =
+theorem hash_mix_spec (h v : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 25 rawBody_hash_mix [h, v] globals mem =
       some ([hashMixSpec h v], globals, mem) := by
-  unfold execRaw hashMixSpec
+  unfold byteExecRaw hashMixSpec
   rw [decode_hash_mix]
   rfl
 
 /-- Determinism of `$hash_mix`: result depends ONLY on `(h, v)`, never on globals or memory. -/
 theorem hash_mix_deterministic
-    (h v : UInt32) (g1 g2 : Nat → UInt32) (m1 m2 : Mem) (r1 r2 : UInt32)
-    (h1 : execRaw kernelEnv 25 rawBody_hash_mix [h, v] g1 m1 = some ([r1], g1, m1))
-    (h2 : execRaw kernelEnv 25 rawBody_hash_mix [h, v] g2 m2 = some ([r2], g2, m2)) :
+    (h v : UInt32) (g1 g2 : Nat → UInt32) (m1 m2 : ByteMem) (r1 r2 : UInt32)
+    (h1 : byteExecRaw kernelEnv 25 rawBody_hash_mix [h, v] g1 m1 = some ([r1], g1, m1))
+    (h2 : byteExecRaw kernelEnv 25 rawBody_hash_mix [h, v] g2 m2 = some ([r2], g2, m2)) :
     r1 = r2 := by
   rw [hash_mix_spec] at h1 h2
   simp only [Option.some.injEq, Prod.mk.injEq, List.cons.injEq, and_true] at h1 h2
@@ -141,19 +141,19 @@ private theorem boolToU32_ne_zero (b : Bool) : (boolToU32 b != 0) = b := by
   cases b <;> rfl
 
 /-- Exact specification of `$u32_max` bytecode. -/
-theorem u32_max_spec (a b : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_u32_max [a, b] globals mem =
+theorem u32_max_spec (a b : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_u32_max [a, b] globals mem =
       some ([if b ≤ a then a else b], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_u32_max]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
     boolToU32_ne_zero, decide_eq_true_eq]
 
 /-- `$u32_max` returns an upper bound of both arguments (`a ≤ res ∧ b ≤ res`). -/
-theorem u32_max_ge_both (a b : UInt32) (globals : Nat → UInt32) (mem : Mem) :
+theorem u32_max_ge_both (a b : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
     ∃ res,
-      execRaw kernelEnv 20 rawBody_u32_max [a, b] globals mem = some ([res], globals, mem) ∧
+      byteExecRaw kernelEnv 20 rawBody_u32_max [a, b] globals mem = some ([res], globals, mem) ∧
       a ≤ res ∧ b ≤ res ∧ (res = a ∨ res = b) := by
   rw [u32_max_spec]
   by_cases h : b ≤ a

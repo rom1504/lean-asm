@@ -65,14 +65,14 @@ theorem decode_lctx_pop :
 private theorem boolToU32_ne_zero (b : Bool) : (boolToU32 b != 0) = b := by
   cases b <;> rfl
 
-/-- Any address strictly inside `[0x39000010 .. 0x39FFFF9C]` is not a canary. -/
-theorem lctx_addr_not_canary (a : UInt32)
-    (hlo : 0x39000010 ≤ a.toNat) (hhi : a.toNat ≤ 0x39FFFF9C) :
-    a ∉ Kernel.canaryAddrs := by
-  intro hmem
-  simp only [Kernel.canaryAddrs, List.mem_cons, List.not_mem_nil, or_false] at hmem
-  rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-  · revert hlo hhi; decide
+/-- Any 4-byte write strictly inside `[0x39000010 .. 0x39FFFFA0)` is disjoint from all 19 canaries. -/
+theorem lctx_range_not_canary (s : Nat)
+    (hlo : 0x39000010 ≤ s) (hhi : s + 4 ≤ 0x39FFFFA0) :
+    Kernel.rangeNotCanary s 4 := by
+  intro c hc
+  simp only [Kernel.canaryAddrs, List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  · first | (left; exact Nat.le_trans hhi (by decide)) | (right; exact Nat.le_trans (by decide) hlo)
 
 private theorem eff_add_zero (x : UInt32) : effectiveAddr x 0 = some x := by
   unfold effectiveAddr
@@ -81,38 +81,29 @@ private theorem eff_add_zero (x : UInt32) : effectiveAddr x 0 = some x := by
   simp [h0, hx]
 
 /--
-  Memory safety & correctness of actual `$lctx_push` bytecode:
-  Under `g_lctx_sp < 1048570` and `Kernel.memSizeBytes ≤ mem.sizeBytes`:
-  - Never traps
-  - Preserves `g_lctx_sp < 1048570`
-  - On overflow (`g_lctx_sp + 1 = 1048570`): returns `0`, globals unchanged, only writes
-    to `[0x0000..0x000B]` via `$set_error` (never touching any canary).
-  - On success (`g_lctx_sp + 1 < 1048570`): returns `id = g_lctx_sp + 1`, updates
-    `g_lctx_sp := id` and `g_lctx_gen := g_lctx_gen + 1`, and ALL 4 `i32.store`s
-    land strictly inside `[0x39000010 .. 0x39FFFF9F]` (strictly inside
-    `[0x39000000 .. 0x3AFFFFF0]`, strictly between canaries `0x38FFFFFC` and
-    `0x39FFFFFC`, and never touching ANY canary in `Kernel.canaryAddrs`).
+  Memory safety & correctness of actual `$lctx_push` bytecode over `ByteMem`.
 -/
 theorem lctx_push_mem_safe
-    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hsp : (globals GlobalId.g_lctx_sp).toNat < Kernel.lctxMaxEntries) :
     let id := globals GlobalId.g_lctx_sp + 1
     ∃ ret globals' mem',
-      execRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
+      byteExecRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
         some ([ret], globals', mem') ∧
       (globals' GlobalId.g_lctx_sp).toNat < Kernel.lctxMaxEntries ∧
-      Mem.NewWritesSatisfy mem mem' (fun addr => addr ∉ Kernel.canaryAddrs) ∧
+      ByteMem.NewByteWritesSatisfy mem mem' Kernel.rangeNotCanary ∧
       (if (1048570 : UInt32) ≤ id then
         ret = 0 ∧
         globals' = globals ∧
-        Mem.NewWritesSatisfy mem mem' (fun addr => addr = 0 ∨ addr = 4 ∨ addr = 8)
+        ByteMem.NewByteWritesSatisfy mem mem'
+          (fun s len => (s = 0 ∧ len = 4) ∨ (s = 4 ∧ len = 4) ∨ (s = 8 ∧ len = 4))
        else
         ret = id ∧
         globals' GlobalId.g_lctx_sp = id ∧
         globals' GlobalId.g_lctx_gen = globals GlobalId.g_lctx_gen + 1 ∧
-        Mem.NewWritesSatisfy mem mem' (fun addr =>
-          0x39000010 ≤ addr.toNat ∧ addr.toNat + 4 ≤ 0x39FFFFA0)) := by
+        ByteMem.NewByteWritesSatisfy mem mem' (fun s len =>
+          0x39000010 ≤ s ∧ s + len ≤ 0x39FFFFA0)) := by
   intro id
   dsimp only [id]
   have hmem12 : 12 ≤ mem.sizeBytes := by
@@ -123,13 +114,13 @@ theorem lctx_push_mem_safe
     have h1 : (1 : UInt32).toNat = 1 := rfl
     unfold Kernel.lctxMaxEntries at hsp
     rw [h1, Nat.mod_eq_of_lt (by omega)]
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_lctx_push]
-  simp only [evalInstrs, evalInstr, setAt,
+  simp only [byteEvalInstrs, byteEvalInstr, setAt,
     beq_self_eq_true, ↓reduceIte, boolToU32_ne_zero, decide_eq_true_eq]
   by_cases hfull : (1048570 : UInt32) ≤ globals GlobalId.g_lctx_sp + 1
   · -- Overflow branch: calls `$set_error(13, id, 0)` and returns 0
-    simp only [hfull, ↓reduceIte, evalInstrs, evalInstr, setAt, beq_self_eq_true]
+    simp only [hfull, ↓reduceIte, byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true]
     simp only [kernelEnv, FuncId.set_error, beq_self_eq_true, ↓reduceIte,
       decode_set_error, popArgs, List.nil_append, List.cons_append]
     rw [eval_set_error_body _ (by omega) 13 (globals GlobalId.g_lctx_sp + 1) 0 globals mem hmem12]
@@ -162,7 +153,7 @@ theorem lctx_push_mem_safe
       rw [UInt32.toNat_add]; have : (12 : UInt32).toNat = 12 := rfl; rw [this, Nat.mod_eq_of_lt (by omega)]
     have hmemBound : addr.toNat + 16 ≤ mem.sizeBytes := by
       unfold Kernel.memSizeBytes at hmem; omega
-    simp only [hfull, ↓reduceIte, evalInstrs,
+    simp only [hfull, ↓reduceIte, byteEvalInstrs,
       setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.getD_some, beq_self_eq_true, Bool.false_eq_true,
       show (1 == 4) = false by rfl, show (1 == 5) = false by rfl,
@@ -172,36 +163,36 @@ theorem lctx_push_mem_safe
     simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.getD_some, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte,
       show (2 == 4) = false by rfl, show (2 == 5) = false by rfl]
-    rw [mem_store32_of_le _ (addr + 4) val (by simp; omega)]
+    rw [mem_store32_of_le _ (addr + 4) val (by simp [Kernel.write32]; omega)]
     simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero,
       Option.getD_some, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte,
       show (0 == 4) = false by rfl, show (0 == 5) = false by rfl]
-    rw [mem_store32_of_le _ (addr + 8) name (by simp; omega)]
+    rw [mem_store32_of_le _ (addr + 8) name (by simp [Kernel.write32]; omega)]
     simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
       Option.getD_some, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte,
       show (3 == 4) = false by rfl, show (3 == 5) = false by rfl]
-    rw [mem_store32_of_le _ (addr + 12) binfo (by simp; omega)]
+    rw [mem_store32_of_le _ (addr + 12) binfo (by simp [Kernel.write32]; omega)]
     simp only [setAt, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte,
       show (4 == 5) = false by rfl]
     refine ⟨id, _, _, rfl, ?_, ?_, ?_⟩
     · simp only [setAt, show (GlobalId.g_lctx_sp == GlobalId.g_lctx_gen) = false by decide,
         beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
       exact hidLt
-    · intro a ha
-      simp only [List.mem_cons] at ha
-      rcases ha with rfl | rfl | rfl | rfl | hOld
-      · exact Or.inr (lctx_addr_not_canary (addr + 12) (by omega) (by omega))
-      · exact Or.inr (lctx_addr_not_canary (addr + 8) (by omega) (by omega))
-      · exact Or.inr (lctx_addr_not_canary (addr + 4) (by omega) (by omega))
-      · exact Or.inr (lctx_addr_not_canary addr (by omega) (by omega))
+    · intro r hr
+      simp only [Kernel.write32, List.mem_cons] at hr
+      rcases hr with rfl | rfl | rfl | rfl | hOld
+      · exact Or.inr (lctx_range_not_canary (addr + 12).toNat (by omega) (by omega))
+      · exact Or.inr (lctx_range_not_canary (addr + 8).toNat (by omega) (by omega))
+      · exact Or.inr (lctx_range_not_canary (addr + 4).toNat (by omega) (by omega))
+      · exact Or.inr (lctx_range_not_canary addr.toNat (by omega) (by omega))
       · exact Or.inl hOld
     · simp only [↓reduceIte, setAt,
         show (GlobalId.g_lctx_sp == GlobalId.g_lctx_gen) = false by decide,
         beq_self_eq_true, Bool.false_eq_true]
       refine ⟨rfl, trivial, trivial, ?_⟩
-      intro a ha
-      simp only [List.mem_cons] at ha
-      rcases ha with rfl | rfl | rfl | rfl | hOld
+      intro r hr
+      simp only [Kernel.write32, List.mem_cons] at hr
+      rcases hr with rfl | rfl | rfl | rfl | hOld
       · exact Or.inr ⟨by omega, by omega⟩
       · exact Or.inr ⟨by omega, by omega⟩
       · exact Or.inr ⟨by omega, by omega⟩
@@ -209,36 +200,34 @@ theorem lctx_push_mem_safe
       · exact Or.inl hOld
 
 /--
-  End-to-end specification of actual `$lctx_pop` bytecode:
-  decrements `g_lctx_sp` by 1 if `> 0`, otherwise leaves globals unchanged;
-  performs zero memory writes.
+  End-to-end specification of actual `$lctx_pop` bytecode over `ByteMem`.
 -/
-theorem lctx_pop_spec (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 100 rawBody_lctx_pop [] globals mem =
+theorem lctx_pop_spec (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 100 rawBody_lctx_pop [] globals mem =
       some ([],
         if (0 : UInt32) < globals GlobalId.g_lctx_sp then
           setAt globals GlobalId.g_lctx_sp (globals GlobalId.g_lctx_sp - 1)
         else
           globals,
         mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_lctx_pop]
-  simp only [evalInstrs, evalInstr, boolToU32_ne_zero, decide_eq_true_eq]
+  simp only [byteEvalInstrs, byteEvalInstr, boolToU32_ne_zero, decide_eq_true_eq]
   by_cases hpos : (0 : UInt32) < globals GlobalId.g_lctx_sp
-  · simp only [hpos, ↓reduceIte, evalInstrs, evalInstr]
-  · simp only [hpos, ↓reduceIte, evalInstrs]
+  · simp only [hpos, ↓reduceIte, byteEvalInstrs, byteEvalInstr]
+  · simp only [hpos, ↓reduceIte, byteEvalInstrs]
 
 /--
   Round-trip stack discipline: executing `$lctx_push` (when `g_lctx_sp + 1 < 1048570`)
   followed by `$lctx_pop` restores `g_lctx_sp` to its exact original value!
 -/
 theorem lctx_push_pop_restores_sp
-    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hsp : (globals GlobalId.g_lctx_sp).toNat + 1 < Kernel.lctxMaxEntries) :
     ∃ id g1 m1 g2,
-      execRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem = some ([id], g1, m1) ∧
-      execRaw kernelEnv 100 rawBody_lctx_pop [] g1 m1 = some ([], g2, m1) ∧
+      byteExecRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem = some ([id], g1, m1) ∧
+      byteExecRaw kernelEnv 100 rawBody_lctx_pop [] g1 m1 = some ([], g2, m1) ∧
       g2 GlobalId.g_lctx_sp = globals GlobalId.g_lctx_sp := by
   have hsp' : (globals GlobalId.g_lctx_sp).toNat < Kernel.lctxMaxEntries := by omega
   obtain ⟨ret, g1, m1, hpush, _, _, hbranch⟩ :=
