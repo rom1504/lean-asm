@@ -1,4 +1,5 @@
 import Kernel
+import Spec.TypeTheory
 import Generated.ExprSubstBytes
 import Proofs.SetError
 
@@ -132,255 +133,11 @@ theorem exprField_not_canary (e off : UInt32) (he : e.toNat < exprMaxEntries) (h
   all_goals (rw [h] at hlo hhi; revert hlo hhi; decide)
 
 -- =============================================================================
--- 2. Mathematical `MathExpr` Type, Loose BVar Range, FVar & Substitution Specs
+-- 2. Canonical Mathematical Expression Type (`Spec.VExpr`)
 -- =============================================================================
 
-/-- Mathematical Lean 4 expression AST corresponding to the 12 Expr tags (0..11) in `wat/01_core.wat`. -/
-inductive MathExpr where
-  | bvar    (idx : Nat)                                       -- tag 0
-  | fvar    (id : UInt32)                                     -- tag 1
-  | sort    (lvl : UInt32)                                    -- tag 2
-  | const   (name lvlsOff lvlsLen : UInt32)                   -- tag 3
-  | app     (fn arg : MathExpr)                               -- tag 4
-  | lam     (name : UInt32) (dom body : MathExpr) (binfo : UInt32)     -- tag 5
-  | forallE (name : UInt32) (dom body : MathExpr) (binfo : UInt32)     -- tag 6
-  | letE    (name : UInt32) (ty val body : MathExpr)          -- tag 7
-  | litNat  (a b c : UInt32)                                  -- tag 8
-  | litStr  (strOff : UInt32)                                 -- tag 9
-  | proj    (sname idx : UInt32) (inner : MathExpr)           -- tag 10
-  | mdata   (inner : MathExpr)                                -- tag 11
-  deriving Repr, DecidableEq
-
-/-- Tag code of a `MathExpr` constructor in the Wasm32 Expr Arena. -/
-def MathExpr.tag : MathExpr → UInt32
-  | .bvar _          => 0
-  | .fvar _          => 1
-  | .sort _          => 2
-  | .const _ _ _     => 3
-  | .app _ _         => 4
-  | .lam _ _ _ _     => 5
-  | .forallE _ _ _ _ => 6
-  | .letE _ _ _ _    => 7
-  | .litNat _ _ _    => 8
-  | .litStr _        => 9
-  | .proj _ _ _      => 10
-  | .mdata _         => 11
-
-/-- Strict upper bound on loose de Bruijn indices occurring in `e` (`lbr`). -/
-def MathExpr.looseBVarRange : MathExpr → Nat
-  | .bvar idx        => idx + 1
-  | .fvar _          => 0
-  | .sort _          => 0
-  | .const _ _ _     => 0
-  | .app fn arg      => Nat.max fn.looseBVarRange arg.looseBVarRange
-  | .lam _ d b _     => Nat.max d.looseBVarRange (b.looseBVarRange - 1)
-  | .forallE _ d b _ => Nat.max d.looseBVarRange (b.looseBVarRange - 1)
-  | .letE _ ty v b   => Nat.max (Nat.max ty.looseBVarRange v.looseBVarRange) (b.looseBVarRange - 1)
-  | .litNat _ _ _    => 0
-  | .litStr _        => 0
-  | .proj _ _ inner  => inner.looseBVarRange
-  | .mdata inner     => inner.looseBVarRange
-
-/-- Boolean predicate: does `e` contain any free variable (`FVar`)? -/
-def MathExpr.containsFVar : MathExpr → Bool
-  | .bvar _          => false
-  | .fvar _          => true
-  | .sort _          => false
-  | .const _ _ _     => false
-  | .app fn arg      => fn.containsFVar || arg.containsFVar
-  | .lam _ d b _     => d.containsFVar || b.containsFVar
-  | .forallE _ d b _ => d.containsFVar || b.containsFVar
-  | .letE _ ty v b   => ty.containsFVar || v.containsFVar || b.containsFVar
-  | .litNat _ _ _    => false
-  | .litStr _        => false
-  | .proj _ _ inner  => inner.containsFVar
-  | .mdata inner     => inner.containsFVar
-
-/-- A `MathExpr` is closed (in the Lean 4 checker sense) iff it has no loose BVars and no FVars. -/
-def MathExpr.isClosed (e : MathExpr) : Prop :=
-  e.looseBVarRange = 0 ∧ e.containsFVar = false
-
-/-- Pure mathematical lifting of loose de Bruijn indices `≥ start` by `delta`. -/
-def MathExpr.liftBVars (start delta : Nat) : MathExpr → MathExpr
-  | .bvar idx        => if idx < start then .bvar idx else .bvar (idx + delta)
-  | .fvar id         => .fvar id
-  | .sort lvl        => .sort lvl
-  | .const n o l     => .const n o l
-  | .app fn arg      => .app (fn.liftBVars start delta) (arg.liftBVars start delta)
-  | .lam n d b bi    => .lam n (d.liftBVars start delta) (b.liftBVars (start + 1) delta) bi
-  | .forallE n d b bi => .forallE n (d.liftBVars start delta) (b.liftBVars (start + 1) delta) bi
-  | .letE n ty v b   => .letE n (ty.liftBVars start delta) (v.liftBVars start delta) (b.liftBVars (start + 1) delta)
-  | .litNat a b c    => .litNat a b c
-  | .litStr s        => .litStr s
-  | .proj s i inner  => .proj s i (inner.liftBVars start delta)
-  | .mdata inner     => .mdata (inner.liftBVars start delta)
-
-/-- Pure mathematical single-variable substitution at `depth` (closed `val` case). -/
-def MathExpr.instantiate1At (val : MathExpr) (depth : Nat) : MathExpr → MathExpr
-  | .bvar idx        =>
-    if idx < depth then .bvar idx
-    else if idx = depth then val.liftBVars 0 depth
-    else .bvar (idx - 1)
-  | .fvar id         => .fvar id
-  | .sort lvl        => .sort lvl
-  | .const n o l     => .const n o l
-  | .app fn arg      => .app (MathExpr.instantiate1At val depth fn) (MathExpr.instantiate1At val depth arg)
-  | .lam n d b bi    => .lam n (MathExpr.instantiate1At val depth d) (MathExpr.instantiate1At val (depth + 1) b) bi
-  | .forallE n d b bi => .forallE n (MathExpr.instantiate1At val depth d) (MathExpr.instantiate1At val (depth + 1) b) bi
-  | .letE n ty v b   => .letE n (MathExpr.instantiate1At val depth ty) (MathExpr.instantiate1At val depth v) (MathExpr.instantiate1At val (depth + 1) b)
-  | .litNat a b c    => .litNat a b c
-  | .litStr s        => .litStr s
-  | .proj s i inner  => .proj s i (MathExpr.instantiate1At val depth inner)
-  | .mdata inner     => .mdata (MathExpr.instantiate1At val depth inner)
-
-/-- Pure mathematical reverse-list batch substitution for closed `args` at `depth`:
-    substitutes `BVar(depth + k) ↦ args[n - 1 - k]` for `0 ≤ k < n`, shifts `≥ depth + n` down by `n`. -/
-def MathExpr.instantiateRevClosed (args : List MathExpr) (depth : Nat) : MathExpr → MathExpr
-  | .bvar idx        =>
-    if idx < depth then .bvar idx
-    else
-      let k := idx - depth
-      if h : k < args.length then args[args.length - 1 - k]'(by omega)
-      else .bvar (idx - args.length)
-  | .fvar id         => .fvar id
-  | .sort lvl        => .sort lvl
-  | .const n o l     => .const n o l
-  | .app fn arg      => .app (MathExpr.instantiateRevClosed args depth fn) (MathExpr.instantiateRevClosed args depth arg)
-  | .lam n d b bi    => .lam n (MathExpr.instantiateRevClosed args depth d) (MathExpr.instantiateRevClosed args (depth + 1) b) bi
-  | .forallE n d b bi => .forallE n (MathExpr.instantiateRevClosed args depth d) (MathExpr.instantiateRevClosed args (depth + 1) b) bi
-  | .letE n ty v b   => .letE n (MathExpr.instantiateRevClosed args depth ty) (MathExpr.instantiateRevClosed args depth v) (MathExpr.instantiateRevClosed args (depth + 1) b)
-  | .litNat a b c    => .litNat a b c
-  | .litStr s        => .litStr s
-  | .proj s i inner  => .proj s i (MathExpr.instantiateRevClosed args depth inner)
-  | .mdata inner     => .mdata (MathExpr.instantiateRevClosed args depth inner)
-
-/-- Pure mathematical single-FVar abstraction at `depth`. -/
-def MathExpr.abstract1At (fvarId : UInt32) (depth : Nat) : MathExpr → MathExpr
-  | .bvar idx        => .bvar idx
-  | .fvar id         => if id = fvarId then .bvar depth else .fvar id
-  | .sort lvl        => .sort lvl
-  | .const n o l     => .const n o l
-  | .app fn arg      => .app (fn.abstract1At fvarId depth) (arg.abstract1At fvarId depth)
-  | .lam n d b bi    => .lam n (d.abstract1At fvarId depth) (b.abstract1At fvarId (depth + 1)) bi
-  | .forallE n d b bi => .forallE n (d.abstract1At fvarId depth) (b.abstract1At fvarId (depth + 1)) bi
-  | .letE n ty v b   => .letE n (ty.abstract1At fvarId depth) (v.abstract1At fvarId depth) (b.abstract1At fvarId (depth + 1))
-  | .litNat a b c    => .litNat a b c
-  | .litStr s        => .litStr s
-  | .proj s i inner  => .proj s i (inner.abstract1At fvarId depth)
-  | .mdata inner     => .mdata (inner.abstract1At fvarId depth)
-
-/-- Mathematical invariance: `lbr(e) ≤ start → liftBVars start delta e = e`. -/
-theorem MathExpr.liftBVars_of_lbr_le (delta : Nat) :
-    ∀ (e : MathExpr) (start : Nat), e.looseBVarRange ≤ start → e.liftBVars start delta = e
-  | .bvar idx, start, h => by
-    simp only [looseBVarRange] at h
-    have hlt : idx < start := by omega
-    simp [liftBVars, hlt]
-  | .fvar _, _, _ | .sort _, _, _ | .const _ _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
-  | .app fn arg, start, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta fn start h.1, liftBVars_of_lbr_le delta arg start h.2]
-  | .lam n d b bi, start, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta d start h.1, liftBVars_of_lbr_le delta b (start + 1) (by omega)]
-  | .forallE n d b bi, start, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta d start h.1, liftBVars_of_lbr_le delta b (start + 1) (by omega)]
-  | .letE n ty v b, start, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta ty start h.1.1, liftBVars_of_lbr_le delta v start h.1.2,
-      liftBVars_of_lbr_le delta b (start + 1) (by omega)]
-  | .proj s i inner, start, h => by
-    simp only [looseBVarRange] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta inner start h]
-  | .mdata inner, start, h => by
-    simp only [looseBVarRange] at h
-    simp [liftBVars, liftBVars_of_lbr_le delta inner start h]
-
-/-- Mathematical invariance: `lbr(e) ≤ depth → instantiate1At val depth e = e`. -/
-theorem MathExpr.instantiate1At_of_lbr_le (val : MathExpr) :
-    ∀ (e : MathExpr) (depth : Nat), e.looseBVarRange ≤ depth → MathExpr.instantiate1At val depth e = e
-  | .bvar idx, depth, h => by
-    simp only [looseBVarRange] at h
-    have hlt : idx < depth := by omega
-    simp [instantiate1At, hlt]
-  | .fvar _, _, _ | .sort _, _, _ | .const _ _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
-  | .app fn arg, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val fn depth h.1, instantiate1At_of_lbr_le val arg depth h.2]
-  | .lam n d b bi, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val d depth h.1, instantiate1At_of_lbr_le val b (depth + 1) (by omega)]
-  | .forallE n d b bi, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val d depth h.1, instantiate1At_of_lbr_le val b (depth + 1) (by omega)]
-  | .letE n ty v b, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val ty depth h.1.1, instantiate1At_of_lbr_le val v depth h.1.2,
-      instantiate1At_of_lbr_le val b (depth + 1) (by omega)]
-  | .proj s i inner, depth, h => by
-    simp only [looseBVarRange] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val inner depth h]
-  | .mdata inner, depth, h => by
-    simp only [looseBVarRange] at h
-    simp [instantiate1At, instantiate1At_of_lbr_le val inner depth h]
-
-/-- Mathematical invariance: `lbr(e) ≤ depth → instantiateRevClosed args depth e = e`. -/
-theorem MathExpr.instantiateRevClosed_of_lbr_le (args : List MathExpr) :
-    ∀ (e : MathExpr) (depth : Nat), e.looseBVarRange ≤ depth → MathExpr.instantiateRevClosed args depth e = e
-  | .bvar idx, depth, h => by
-    simp only [looseBVarRange] at h
-    have hlt : idx < depth := by omega
-    simp [instantiateRevClosed, hlt]
-  | .fvar _, _, _ | .sort _, _, _ | .const _ _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
-  | .app fn arg, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args fn depth h.1,
-      instantiateRevClosed_of_lbr_le args arg depth h.2]
-  | .lam n d b bi, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args d depth h.1,
-      instantiateRevClosed_of_lbr_le args b (depth + 1) (by omega)]
-  | .forallE n d b bi, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args d depth h.1,
-      instantiateRevClosed_of_lbr_le args b (depth + 1) (by omega)]
-  | .letE n ty v b, depth, h => by
-    simp only [looseBVarRange, Nat.max_le] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args ty depth h.1.1,
-      instantiateRevClosed_of_lbr_le args v depth h.1.2,
-      instantiateRevClosed_of_lbr_le args b (depth + 1) (by omega)]
-  | .proj s i inner, depth, h => by
-    simp only [looseBVarRange] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args inner depth h]
-  | .mdata inner, depth, h => by
-    simp only [looseBVarRange] at h
-    simp [instantiateRevClosed, instantiateRevClosed_of_lbr_le args inner depth h]
-
-/-- Mathematical invariance: `¬containsFVar e → abstract1At fvarId depth e = e`. -/
-theorem MathExpr.abstract1At_of_no_fvar (fvarId : UInt32) :
-    ∀ (e : MathExpr) (depth : Nat), e.containsFVar = false → e.abstract1At fvarId depth = e
-  | .bvar _, _, _ | .sort _, _, _ | .const _ _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
-  | .fvar _, _, h => by simp [containsFVar] at h
-  | .app fn arg, depth, h => by
-    simp only [containsFVar, Bool.or_eq_false_iff] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId fn depth h.1, abstract1At_of_no_fvar fvarId arg depth h.2]
-  | .lam n d b bi, depth, h => by
-    simp only [containsFVar, Bool.or_eq_false_iff] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId d depth h.1, abstract1At_of_no_fvar fvarId b (depth + 1) h.2]
-  | .forallE n d b bi, depth, h => by
-    simp only [containsFVar, Bool.or_eq_false_iff] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId d depth h.1, abstract1At_of_no_fvar fvarId b (depth + 1) h.2]
-  | .letE n ty v b, depth, h => by
-    simp only [containsFVar, Bool.or_eq_false_iff] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId ty depth h.1.1,
-      abstract1At_of_no_fvar fvarId v depth h.1.2, abstract1At_of_no_fvar fvarId b (depth + 1) h.2]
-  | .proj s i inner, depth, h => by
-    simp only [containsFVar] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId inner depth h]
-  | .mdata inner, depth, h => by
-    simp only [containsFVar] at h
-    simp [abstract1At, abstract1At_of_no_fvar fvarId inner depth h]
+/-- Alias to the single canonical `Spec.VExpr` (eliminates duplicate ASTs). -/
+abbrev MathExpr := Spec.VExpr
 
 -- =============================================================================
 -- 3. `ExprArena` Memory Invariant (Denotation, `lbr`, `has_fvar`)
@@ -388,14 +145,16 @@ theorem MathExpr.abstract1At_of_no_fvar (fvarId : UInt32) :
 
 /--
   Abstraction invariant for the Wasm32 Expr Arena (`0x06800000 .. 0x2E7FFFF0`, 32 bytes/node):
-  Every valid ExprId `e` denotes a mathematical `MathExpr` whose:
+  Every valid ExprId `e` denotes a canonical mathematical `Spec.VExpr` whose:
   - tag word (`+0`) and fields `a, b, c, d` (`+4, +8, +12, +16`) match `denote e`,
   - `loose_bvar_range` word (`+24`) equals `(denote e).looseBVarRange`,
   - `flags` bit 0 (`+28` `& 1`) equals `(denote e).containsFVar`.
 -/
 structure ExprArena (mem : ByteMem) where
   valid         : UInt32 → Prop
-  denote        : UInt32 → MathExpr
+  denote        : UInt32 → Spec.VExpr
+  denoteLevel   : UInt32 → Spec.VLevel
+  denoteLevels  : UInt32 → UInt32 → List Spec.VLevel
   valid_ne_zero : ∀ e, valid e → e ≠ 0
   valid_bound   : ∀ e, valid e → e.toNat < exprMaxEntries
   lbr_sound     : ∀ e, valid e → (mem.read32 (exprAddr e + 24)).toNat = (denote e).looseBVarRange
@@ -410,8 +169,8 @@ structure ExprArena (mem : ByteMem) where
     match denote e with
     | .bvar idx => tag = 0 ∧ a.toNat = idx
     | .fvar fid => tag = 1 ∧ a = fid
-    | .sort lvl => tag = 2 ∧ a = lvl
-    | .const n o l => tag = 3 ∧ a = n ∧ b = o ∧ c = l
+    | .sort lvl => tag = 2 ∧ denoteLevel a = lvl
+    | .const n ls => tag = 3 ∧ a = n ∧ denoteLevels b c = ls
     | .app fn arg => tag = 4 ∧ valid a ∧ denote a = fn ∧ valid b ∧ denote b = arg
     | .lam n dom body bi => tag = 5 ∧ a = n ∧ valid b ∧ denote b = dom ∧ valid c ∧ denote c = body ∧ d = bi
     | .forallE n dom body bi => tag = 6 ∧ a = n ∧ valid b ∧ denote b = dom ∧ valid c ∧ denote c = body ∧ d = bi
@@ -424,7 +183,7 @@ structure ExprArena (mem : ByteMem) where
 theorem ExprArena.tag_eq {mem : ByteMem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
     mem.read32 (exprAddr e) = (A.denote e).tag := by
   have h := A.node_spec e hv
-  cases hd : A.denote e <;> simp [hd, MathExpr.tag] at h ⊢ <;> exact h.1
+  cases hd : A.denote e <;> simp [hd, Spec.VExpr.tag] at h ⊢ <;> exact h.1
 
 theorem ExprArena.lbr_eq_zero_iff {mem : ByteMem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
     mem.read32 (exprAddr e + 24) = 0 ↔ (A.denote e).looseBVarRange = 0 := by

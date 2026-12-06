@@ -14,8 +14,15 @@ import Proofs.LevelAlgebra
 import Proofs.AutoMemSafe
 import Proofs.LevelOrder
 import Proofs.ParAcyclicity
+import Spec.TypeTheory
 import Proofs.ExprCore
 import Proofs.SubstSound
+import Generated.VerticalBytes
+import Proofs.ByteSteps
+import Proofs.VerticalCore
+import Proofs.VerticalLeaf
+import Proofs.VerticalMid
+import VerticalSoundness
 
 /-!
   `Verify` — Top-level entry point for the `lean-asm` Formal Verification Suite.
