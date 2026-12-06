@@ -100,6 +100,11 @@ env_ht_grow:
 # env_find(edi=name) -> eax (DeclId, 0 if not found)
 .globl env_find
 env_find:
+    cmp     edi, [rip + g_par_n2d_ready]
+    jae     .Lef_ht
+    mov     eax, [r15 + rdi * 4 + 0x3C000000]
+    ret
+.Lef_ht:
     mov     edx, [rip + g_env_ht_mask]
     mov     ecx, edi
     imul    ecx, ecx, 0x9E3779B9
@@ -234,6 +239,38 @@ infer_type:
 infer_type_only:
     mov     esi, 1
 infer_type_core:
+    # Zero-overhead fast-return for FVar(1) and level-monomorphic Const(3) —
+    # skips stack frame AND avoids polluting INFER_CACHE with trivial 1-load entries!
+    mov     r8d, edi
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA]
+    cmp     eax, EXPR_FVAR
+    je      .Lit_fast_fvar
+    cmp     eax, EXPR_CONST
+    jne     .Lit_slow_entry
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0   # lvls_len == 0?
+    jne     .Lit_slow_entry
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 4]            # name
+    cmp     ecx, [rip + g_par_n2d_ready]
+    jae     .Lit_slow_entry
+    mov     eax, [r15 + rcx * 4 + 0x3C000000]           # decl_id = NAME_MAP[name]
+    test    eax, eax
+    jz      .Lit_slow_entry
+    shl     rax, 6
+    cmp     dword ptr [r15 + rax + DECL_ARENA + 12], 0  # decl.lparams_len == 0?
+    jne     .Lit_slow_entry
+    mov     eax, [r15 + rax + DECL_ARENA + 16]          # decl.type
+    ret
+.Lit_fast_fvar:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fvar_id
+    test    eax, eax
+    jz      .Lit_slow_entry
+    cmp     eax, [rip + g_lctx_sp]
+    ja      .Lit_slow_entry
+    shl     rax, 4
+    mov     eax, [r15 + rax + LCTX_ARENA]               # lctx[fvar_id].type
+    ret
+.Lit_slow_entry:
     push    rbp
     mov     rbp, rsp
     push    rbx
@@ -541,13 +578,52 @@ infer_type_core:
 .Lit_app_is_fa:
     cmp     dword ptr [rbp - 52], 0
     jne     .Lit_app_next
-    # Zero-alloc domain matching fast path (inst_eq_closed):
-    # Infer arg_i type FIRST, then check if dom[args[start..i-1]] == arg_ty without allocating!
+    # Bidirectional fast path: if arg_i is Lam and dom is ForallE, call chk_check_type directly!
+    # Avoids abstracting body_ty over Lam binders, allocating ForallE nodes, and re-instantiating in is_def_eq!
     mov     r13d, [rsp + rbx * 4]                       # arg_i
+    mov     r8, r13
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag(arg_i)
+    cmp     eax, EXPR_LAM
+    jne     .Lit_app_not_lam
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom (uninstantiated)
+    mov     r10, rdi
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
+    jne     .Lit_app_infer_arg
+    mov     ecx, [rsp + 260]                            # start
+    mov     edx, ebx
+    sub     edx, ecx                                    # count = i - start
+    test    edx, edx
+    jz      .Lit_app_lam_chk
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA + 24], 0  # loose_bvar_range(dom) == 0?
+    je      .Lit_app_lam_chk
+    lea     rsi, [rsp + rcx * 4]
+    call    expr_instantiate_rev
+    mov     edi, eax                                    # dom_inst
+.Lit_app_lam_chk:
+    mov     esi, edi                                    # exp_ty = dom_inst
+    mov     edi, r13d                                   # val = arg_i
+    call    chk_check_type
+    test    eax, eax
+    jz      .Lit_app_fail0
+    mov     r9, r14
+    shl     r9, 5
+    jmp     .Lit_app_next
+.Lit_app_not_lam:
+    # Inline FVar fast path: skip infer_type call & INFER_CACHE probe!
+    cmp     eax, EXPR_FVAR
+    jne     .Lit_app_infer_arg
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fvar_id
+    shl     rax, 4
+    mov     eax, [r15 + rax + LCTX_ARENA]               # lctx[fvar_id].type
+    jmp     .Lit_app_have_arg_ty
+.Lit_app_infer_arg:
     mov     edi, r13d
     call    infer_type
     test    eax, eax
     jz      .Lit_app_fail0
+.Lit_app_have_arg_ty:
     mov     [rsp + 264], eax                            # arg_ty
     mov     r9, r14
     shl     r9, 5
@@ -1485,6 +1561,260 @@ chk_verify_decl_pair:
     mov     [rip + g_sp_b], eax
     xor     eax, eax
 .Lvdp_done:
+    add     rsp, 48
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# -----------------------------------------------------------------------------
+# chk_check_type(edi=val, esi=exp_ty) -> eax (1=ok, 0=err)
+# Bidirectional type checking: verifies val is well-typed AND its type is
+# def-eq to exp_ty (precondition: exp_ty is already known to be a well-typed Sort).
+# Peels matching (Lam, ForallE) spines without allocating ForallE or abstracting.
+# -----------------------------------------------------------------------------
+chk_check_type:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    # [rbp-40]=val, [rbp-44]=exp_ty, [rbp-48]=all_dom_eq, [rbp-52]=n,
+    # [rbp-56]=sp_base, [rbp-60]=lctx_base, [rbp-64]=orig_v_dom, [rbp-68]=orig_t_dom
+    mov     [rbp - 40], edi
+    mov     [rbp - 44], esi
+
+    # Count matching leading (Lam, ForallE) pairs
+    xor     r8d, r8d
+    mov     ecx, edi
+    mov     edx, esi
+.Lcct_cnt:
+    mov     rax, rcx
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
+    jne     .Lcct_cnt_done
+    mov     r9, rdx
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
+    jne     .Lcct_cnt_done
+    mov     ecx, [r15 + rax + EXPR_ARENA + 12]
+    mov     edx, [r15 + r9 + EXPR_ARENA + 12]
+    inc     r8d
+    jmp     .Lcct_cnt
+
+.Lcct_cnt_done:
+    test    r8d, r8d
+    jnz     .Lcct_peel
+    mov     edi, [rbp - 40]
+    call    infer_type
+    test    eax, eax
+    jz      .Lcct_ret0
+    mov     edi, eax
+    mov     esi, [rbp - 44]
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lcct_n0_tm
+    mov     eax, 1
+    jmp     .Lcct_done
+.Lcct_n0_tm:
+    mov     edi, 3
+    mov     esi, [rbp - 40]
+    mov     edx, [rbp - 44]
+    call    set_error
+.Lcct_ret0:
+    xor     eax, eax
+    jmp     .Lcct_done
+
+.Lcct_peel:
+    mov     [rbp - 52], r8d                             # n
+    mov     eax, [rip + g_sp_b]
+    mov     [rbp - 56], eax                             # sp_base
+    mov     ecx, r8d
+    shl     ecx, 2
+    add     ecx, eax
+    cmp     ecx, 0x3BFFFFF0
+    ja      .Lcct_stack_oom
+    mov     [rip + g_sp_b], ecx
+    mov     eax, [rip + g_lctx_sp]
+    mov     [rbp - 60], eax                             # lctx_base
+    mov     dword ptr [rbp - 48], 1                     # all_dom_eq = 1
+    mov     r12d, [rbp - 40]                            # cur_v
+    mov     r13d, [rbp - 44]                            # cur_t
+    xor     r14d, r14d                                  # i = 0
+
+.Lcct_loop:
+    cmp     r14d, [rbp - 52]
+    jae     .Lcct_bodies
+    mov     r8, r12
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # orig_v_dom
+    mov     [rbp - 64], eax
+    mov     r9, r13
+    shl     r9, 5
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 8]            # orig_t_dom
+    mov     [rbp - 68], ecx
+
+    # If all_dom_eq && orig_v_dom == orig_t_dom: skip infer_sort & is_def_eq_types!
+    cmp     dword ptr [rbp - 48], 0
+    je      .Lcct_dom_diff
+    cmp     eax, ecx
+    jne     .Lcct_dom_diff
+    mov     ebx, eax
+    test    r14d, r14d
+    jz      .Lcct_push_fvar
+    mov     rdx, rbx
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    je      .Lcct_push_fvar
+    mov     edi, ebx
+    mov     edx, [rbp - 56]
+    lea     rsi, [r15 + rdx]
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     ebx, eax
+    test    ebx, ebx
+    jz      .Lcct_cleanup_fail
+    jmp     .Lcct_push_fvar
+
+.Lcct_dom_diff:
+    mov     dword ptr [rbp - 48], 0                     # all_dom_eq = 0
+    # v_dom = inst_if_loose(orig_v_dom, sp_base, i)
+    mov     ebx, eax
+    test    r14d, r14d
+    jz      .Lcct_vdom_ok
+    mov     rdx, rbx
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    je      .Lcct_vdom_ok
+    mov     edi, ebx
+    mov     edx, [rbp - 56]
+    lea     rsi, [r15 + rdx]
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    mov     ebx, eax
+    test    ebx, ebx
+    jz      .Lcct_cleanup_fail
+.Lcct_vdom_ok:
+    # t_dom = inst_if_loose(orig_t_dom, sp_base, i)
+    mov     eax, [rbp - 68]
+    test    r14d, r14d
+    jz      .Lcct_tdom_ok
+    mov     rdx, rax
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    je      .Lcct_tdom_ok
+    mov     edi, eax
+    mov     edx, [rbp - 56]
+    lea     rsi, [r15 + rdx]
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    test    eax, eax
+    jz      .Lcct_cleanup_fail
+.Lcct_tdom_ok:
+    mov     [rbp - 68], eax                             # t_dom_inst
+    mov     edi, ebx                                    # v_dom_inst
+    call    infer_type
+    test    eax, eax
+    jz      .Lcct_cleanup_fail
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lcct_cleanup_fail
+    mov     edi, ebx                                    # v_dom_inst
+    mov     esi, [rbp - 68]                             # t_dom_inst
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lcct_cleanup_tm
+
+.Lcct_push_fvar:
+    mov     r8, r12
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # cur_v.name
+    mov     esi, ebx                                    # v_dom
+    xor     edx, edx                                    # val = 0
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # cur_v.binfo
+    call    lctx_push
+    test    eax, eax
+    jz      .Lcct_cleanup_fail
+    mov     edi, eax
+    call    expr_mk_fvar
+    mov     ecx, [rbp - 56]
+    lea     ecx, [ecx + r14d * 4]
+    mov     [r15 + rcx], eax
+    mov     r8, r12
+    shl     r8, 5
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 12]          # cur_v = cur_v.body
+    mov     r9, r13
+    shl     r9, 5
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 12]          # cur_t = cur_t.body
+    inc     r14d
+    jmp     .Lcct_loop
+
+.Lcct_bodies:
+    mov     rax, r12
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    je      .Lcct_v_ok
+    mov     edi, r12d
+    mov     eax, [rbp - 56]
+    lea     rsi, [r15 + rax]
+    mov     edx, [rbp - 52]
+    call    expr_instantiate_rev
+    mov     r12d, eax
+    test    r12d, r12d
+    jz      .Lcct_cleanup_fail
+.Lcct_v_ok:
+    mov     rax, r13
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    je      .Lcct_t_ok
+    mov     edi, r13d
+    mov     eax, [rbp - 56]
+    lea     rsi, [r15 + rax]
+    mov     edx, [rbp - 52]
+    call    expr_instantiate_rev
+    mov     r13d, eax
+    test    r13d, r13d
+    jz      .Lcct_cleanup_fail
+.Lcct_t_ok:
+    mov     edi, r12d
+    call    infer_type
+    test    eax, eax
+    jz      .Lcct_cleanup_fail
+    mov     edi, eax
+    mov     esi, r13d
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lcct_cleanup_tm
+    mov     edi, [rbp - 60]
+    call    lctx_restore
+    mov     eax, [rbp - 56]
+    mov     [rip + g_sp_b], eax
+    mov     eax, 1
+    jmp     .Lcct_done
+.Lcct_stack_oom:
+    mov     edi, 13
+    mov     esi, [rbp - 40]
+    mov     edx, r8d
+    call    set_error
+    xor     eax, eax
+    jmp     .Lcct_done
+.Lcct_cleanup_tm:
+    mov     edi, 3
+    mov     esi, [rbp - 40]
+    mov     edx, [rbp - 44]
+    call    set_error
+.Lcct_cleanup_fail:
+    mov     edi, [rbp - 60]
+    call    lctx_restore
+    mov     eax, [rbp - 56]
+    mov     [rip + g_sp_b], eax
+    xor     eax, eax
+.Lcct_done:
     add     rsp, 48
     pop     r14
     pop     r13
@@ -2938,7 +3268,7 @@ par_register_common:
     pop     rbp
     ret
 
-# par_verify_decl(edi=decl_id) -> eax (1=ok, 0=err)
+# par_verify_decl(edi=decl_id, esi=skip_decls_lt) -> eax (1=ok, 0=err)
 # Verifies a deferred Def/Thm/Opaque registered at decl_id in Phase 1.
 .globl par_verify_decl
 par_verify_decl:
@@ -2962,9 +3292,11 @@ par_verify_decl:
     mov     r13d, [r15 + rax + DECL_ARENA + 20]         # val
 
     # For Thm (3) and Opaque (4), verify strict declaration-order acyclicity
-    # (Def (2) was already verified in Phase 1 before env_insert).
+    # (Def (2) was already verified in Phase 1; skip if O(1) precheck passed).
     cmp     r14d, DECL_DEF
     je      .Lpvd_chk_ty
+    test    esi, esi
+    jnz     .Lpvd_chk_ty
     mov     edi, r12d
     mov     esi, ebx
     call    par_expr_decls_lt

@@ -4009,43 +4009,137 @@ p1_run_parallel:
     jmp     .Lp1m_loop
 
 .Lp1m_app:
+    prefetcht0 [r12 + 512]
     mov     r14d, [r12 + 4]                     # ie
     mov     eax, [r12 + 8]                      # fn_idx
     mov     ecx, [r12 + 12]                     # arg_idx
-    mov     edi, [r15 + rax * 4 + EXPR_MAP]
-    mov     esi, [r15 + rcx * 4 + EXPR_MAP]
-    call    expr_mk_app
+    mov     edi, [r15 + rax * 4 + EXPR_MAP]     # fn
+    mov     esi, [r15 + rcx * 4 + EXPR_MAP]     # arg
+    # Inline direct-arena App insert (g_p1_direct == 1 guaranteed here!)
+    imul    r10d, edi, 0x85EBCA6B
+    imul    eax, esi, 0xC2B2AE35
+    xor     r10d, eax
+    xor     r10d, 0x55555555
+    mov     eax, r10d
+    shr     eax, 16
+    xor     r10d, eax
+    imul    r10d, r10d, 0x85EBCA6B
+    mov     eax, r10d
+    shr     eax, 13
+    xor     r10d, eax
+    imul    r10d, r10d, 0xC2B2AE35
+    mov     eax, r10d
+    shr     eax, 16
+    xor     r10d, eax                           # r10d = hash
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, 23068670
+    jne     .Lp1m_app_nogap
+    mov     eax, 0x04000000
+.Lp1m_app_nogap:
+    cmp     eax, 0x07BFFFFE
+    jae     .Lp1m_app_oom
+    lea     edx, [eax + 1]
+    mov     [rip + g_expr_cnt], edx
+    mov     r8, rax
+    shl     r8, 5
+    mov     dword ptr [r15 + r8 + 0x06800000],      4
+    mov     [r15 + r8 + 0x06800000 + 4],            edi
+    mov     [r15 + r8 + 0x06800000 + 8],            esi
+    mov     qword ptr [r15 + r8 + 0x06800000 + 12], 0
+    mov     [r15 + r8 + 0x06800000 + 20],           r10d
+    mov     r9, rdi
+    shl     r9, 5
+    mov     r11, rsi
+    shl     r11, 5
+    mov     ecx, [r15 + r9 + 0x06800000 + 24]
+    mov     edx, [r15 + r11 + 0x06800000 + 24]
+    cmp     ecx, edx
+    cmovb   ecx, edx
+    mov     [r15 + r8 + 0x06800000 + 24],           ecx
+    mov     ecx, [r15 + r9 + 0x06800000 + 28]
+    or      ecx, [r15 + r11 + 0x06800000 + 28]
+    mov     [r15 + r8 + 0x06800000 + 28],           ecx
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
     add     r12, 32
     jmp     .Lp1m_loop
+.Lp1m_app_oom:
+    call    expr_mk_app
+    jmp     .Lp1r_err
 
 .Lp1m_lam:
-    mov     r14d, [r12 + 4]                     # ie
-    mov     eax, [r12 + 8]                      # name_idx
-    mov     edx, [r12 + 12]                     # type_idx
-    mov     r8d, [r12 + 16]                     # body_idx
-    movzx   ecx, byte ptr [r12 + 1]             # binfo
-    mov     edi, [r15 + rax * 4 + NAME_MAP]
-    mov     esi, [r15 + rdx * 4 + EXPR_MAP]
-    mov     edx, [r15 + r8 * 4 + EXPR_MAP]
-    call    expr_mk_lam
-    mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
-    jmp     .Lp1m_loop
-
+    mov     r10d, 5                             # EXPR_LAM
+    jmp     .Lp1m_binder
 .Lp1m_forall:
+    mov     r10d, 6                             # EXPR_FORALL
+.Lp1m_binder:
+    prefetcht0 [r12 + 512]
     mov     r14d, [r12 + 4]                     # ie
     mov     eax, [r12 + 8]                      # name_idx
     mov     edx, [r12 + 12]                     # type_idx
     mov     r8d, [r12 + 16]                     # body_idx
     movzx   ecx, byte ptr [r12 + 1]             # binfo
-    mov     edi, [r15 + rax * 4 + NAME_MAP]
-    mov     esi, [r15 + rdx * 4 + EXPR_MAP]
-    mov     edx, [r15 + r8 * 4 + EXPR_MAP]
-    call    expr_mk_forall
+    mov     edi, [r15 + rax * 4 + NAME_MAP]     # name
+    mov     esi, [r15 + rdx * 4 + EXPR_MAP]     # dom
+    mov     edx, [r15 + r8 * 4 + EXPR_MAP]      # body
+    # Inline Murmur3 hash matching expr_mk_binder
+    imul    r9d, r10d, 0x9E3779B9
+    imul    eax, edi, 0x85EBCA6B
+    xor     r9d, eax
+    imul    eax, esi, 0xC2B2AE35
+    xor     r9d, eax
+    imul    eax, edx, 0x27D4EB2D
+    xor     r9d, eax
+    xor     r9d, ecx
+    mov     eax, r9d
+    shr     eax, 16
+    xor     r9d, eax
+    imul    r9d, r9d, 0x85EBCA6B
+    mov     eax, r9d
+    shr     eax, 13
+    xor     r9d, eax
+    imul    r9d, r9d, 0xC2B2AE35
+    mov     eax, r9d
+    shr     eax, 16
+    xor     r9d, eax                            # r9d = hash
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, 23068670
+    jne     .Lp1m_bind_nogap
+    mov     eax, 0x04000000
+.Lp1m_bind_nogap:
+    cmp     eax, 0x07BFFFFE
+    jae     .Lp1m_bind_oom
+    lea     r11d, [eax + 1]
+    mov     [rip + g_expr_cnt], r11d
+    mov     r8, rax
+    shl     r8, 5
+    mov     [r15 + r8 + 0x06800000],      r10d  # tag
+    mov     [r15 + r8 + 0x06800000 + 4],  edi   # name
+    mov     [r15 + r8 + 0x06800000 + 8],  esi   # dom
+    mov     [r15 + r8 + 0x06800000 + 12], edx   # body
+    mov     [r15 + r8 + 0x06800000 + 16], ecx   # binfo
+    mov     [r15 + r8 + 0x06800000 + 20], r9d   # hash
+    mov     r9, rsi
+    shl     r9, 5
+    mov     r11, rdx
+    shl     r11, 5
+    mov     ecx, [r15 + r11 + 0x06800000 + 24]  # body.lbr
+    test    ecx, ecx
+    jz      .Lp1m_bind_lbr1
+    dec     ecx
+.Lp1m_bind_lbr1:
+    mov     edx, [r15 + r9 + 0x06800000 + 24]   # dom.lbr
+    cmp     ecx, edx
+    cmovb   ecx, edx
+    mov     [r15 + r8 + 0x06800000 + 24], ecx
+    mov     ecx, [r15 + r9 + 0x06800000 + 28]
+    or      ecx, [r15 + r11 + 0x06800000 + 28]
+    mov     [r15 + r8 + 0x06800000 + 28], ecx
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
     add     r12, 32
     jmp     .Lp1m_loop
+.Lp1m_bind_oom:
+    call    expr_mk_lam
+    jmp     .Lp1r_err
 
 .Lp1m_in_str:
     mov     r14d, [r12 + 4]                     # in
@@ -4372,6 +4466,9 @@ p1_build_expr_ht_sharded:
 
 .Lp1ht_wait:
     mov     r13d, ebx                           # spawned
+    # Overlap read-only NAME_MAP + max_dep[] acyclicity precheck in parent
+    # while the S shard workers build MAP_SHARED EXPR_HT in parallel!
+    call    par_precheck_decls_lt
     sub     rsp, 16
     xor     ebx, ebx
 .Lp1ht_wait_lp:

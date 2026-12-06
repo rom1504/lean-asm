@@ -2985,7 +2985,14 @@ expr_inst_rev_rec:
     mov     ecx, r13d
     dec     ecx
     sub     ecx, eax
-    mov     edi, [r12 + rcx * 4]
+    mov     eax, [r12 + rcx * 4]
+    test    r14d, r14d
+    jz      .Leir_cache_store
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA + 24], 0
+    je      .Leir_cache_store
+    mov     edi, eax
     xor     esi, esi
     mov     edx, r14d
     call    expr_lift_bvars
@@ -3144,6 +3151,10 @@ expr_inst_rev_rec:
 expr_instantiate_rev:
     test    edx, edx
     jz      .Leirv_self
+    mov     r8d, edi
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0
+    je      .Leirv_self
     mov     eax, [rip + g_sl_epoch]
     inc     eax
     cmp     eax, 2
@@ -3508,8 +3519,11 @@ expr_subst_levels:
     mov     [r15 + rbp + LSUBST_CACHE + 16], r10d
     mov     [r15 + rbp + LSUBST_CACHE + 24], eax
     lea     edx, [r14d + 4]             # persistent tag = 4 | len
+    cmp     ebx, [rip + g_decl_mark]
+    jae     .Lesl_lsc_trans
     cmp     eax, [rip + g_decl_mark]
     jb      .Lesl_lsc_tag_ok
+.Lesl_lsc_trans:
     mov     edx, [rip + g_trans_epoch]
     shl     edx, 3
     or      edx, r14d
