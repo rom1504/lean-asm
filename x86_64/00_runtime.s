@@ -9,19 +9,15 @@
 .equ SYS_WRITE,         1
 .equ SYS_FSTAT,         5
 .equ SYS_MMAP,          9
-.equ SYS_MUNMAP,        11
 .equ SYS_FORK,          57
 .equ SYS_WAIT4,         61
 .equ SYS_CLOCK_GETTIME, 228
 .equ SYS_EXIT_GROUP,    231
 
 .equ CLOCK_MONOTONIC,   1
-.equ PROT_READ,         1
 .equ PROT_RW,           3
-.equ MAP_PRIVATE,       2
 .equ MAP_PRIV_ANON_NR,  0x4022      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
 .equ MAP_SHARED_ANON,   0x21        # MAP_SHARED | MAP_ANONYMOUS
-.equ MAP_SHARED_ANON_NR, 0x4021     # MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE
 .equ ARENA_SIZE,        0x100000000 # 4 GiB virtual reservation (demand-paged)
 .equ PAR_SHM_SIZE,      0x00201000  # 4 KiB header + 2 MiB deferred decl_ids (524,288)
 .equ P1_MIN_FILE_SIZE,  0x01000000  # 16 MiB threshold for parallel SSE2 Phase 1
@@ -223,19 +219,6 @@ set_error:
 .globl get_error
 get_error:
     mov     eax, [r15]
-    ret
-
-.globl clear_error
-clear_error:
-    mov     dword ptr [r15], 0
-    mov     dword ptr [r15 + 4], 0
-    mov     dword ptr [r15 + 8], 0
-    ret
-
-.globl stat_inc
-stat_inc:
-    mov     eax, edi
-    inc     dword ptr [r15 + rax]
     ret
 
 # -----------------------------------------------------------------------------

@@ -1539,11 +1539,6 @@ add_def:
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Ldef_ret
-.Ldef_tm:
-    mov     edi, 3
-    mov     esi, [rbp - 40]
-    mov     edx, r12d
-    call    set_error
 .Ldef_fail:
     xor     eax, eax
 .Ldef_ret:
@@ -3046,11 +3041,6 @@ par_verify_decl:
     xor     edx, edx
     call    set_error
     jmp     .Lpvd_fail
-.Lpvd_tm:
-    mov     edi, 3                                      # ERR_TYPE_MISMATCH
-    mov     esi, ebx
-    mov     edx, r12d
-    call    set_error
 .Lpvd_fail:
     xor     eax, eax
 .Lpvd_ret:

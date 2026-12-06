@@ -23,11 +23,8 @@
 
 .equ EXPR_ARENA_J,          0x06800000
 .equ DECL_ARENA_J,          0x32800000
-.equ WHNF_CACHE_J,          0x35000000
-.equ WHNF_CACHE_BYTES_J,    0x01000000  # 16 MiB
 
 .equ EXPR_BVAR_J,           0
-.equ EXPR_FVAR_J,           1
 .equ EXPR_SORT_J,           2
 .equ EXPR_CONST_J,          3
 .equ EXPR_APP_J,            4
@@ -35,7 +32,6 @@
 .equ EXPR_FORALL_J,         6
 .equ EXPR_LET_J,            7
 .equ EXPR_LIT_NAT_J,        8
-.equ EXPR_LIT_STR_J,        9
 .equ EXPR_PROJ_J,           10
 .equ EXPR_MDATA_J,          11
 

@@ -87,14 +87,11 @@ k_k:                .ascii "k"
 k_ctor:             .ascii "ctor"
 k_nfields:          .ascii "nfields"
 k_rhs:              .ascii "rhs"
-k_regular:          .ascii "regular"
 k_abbrev:           .ascii "abbrev"
 k_default:          .ascii "default"
 k_implicit:         .ascii "implicit"
 k_strictImplicit:   .ascii "strictImplicit"
-k_instImplicit:     .ascii "instImplicit"
 k_lift:             .ascii "lift"
-k_ind:              .ascii "ind"
 
 .align 16
 .Lc_ndj_quote:      .fill 16, 1, 0x22
@@ -515,6 +512,17 @@ j_parse_str_to_scratch:
     ret
 
 # j_key_eq(rdi=lit_ptr, esi=lit_len, edx=scratch_len) -> eax (0/1)
+# j_read_key() -> edx=key_len (parses JSON key into STR_SCRATCH and consumes ':')
+j_read_key:
+    push    rbx
+    call    j_parse_str_to_scratch
+    mov     ebx, eax
+    mov     dil, ':'
+    call    j_expect
+    mov     edx, ebx
+    pop     rbx
+    ret
+
 j_key_eq:
     cmp     esi, edx
     jne     .Ljke_no
@@ -823,12 +831,7 @@ parse_obj_str:
     call    j_peek
     cmp     eax, '}'
     je      .Lpos_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_pre]
     mov     esi, 3
     call    j_key_eq
@@ -879,12 +882,7 @@ parse_obj_num:
     call    j_peek
     cmp     eax, '}'
     je      .Lpon_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_pre]
     mov     esi, 3
     call    j_key_eq
@@ -953,12 +951,7 @@ parse_obj_const:
     call    j_peek
     cmp     eax, '}'
     je      .Lpoc_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_name]
     mov     esi, 4
     call    j_key_eq
@@ -1010,12 +1003,7 @@ parse_obj_app:
     call    j_peek
     cmp     eax, '}'
     je      .Lpoa_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_fn]
     mov     esi, 2
     call    j_key_eq
@@ -1071,12 +1059,7 @@ parse_obj_binder:
     call    j_peek
     cmp     eax, '}'
     je      .Lpob_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_name]
     mov     esi, 4
     call    j_key_eq
@@ -1158,12 +1141,7 @@ parse_obj_let:
     call    j_peek
     cmp     eax, '}'
     je      .Lpol_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_name]
     mov     esi, 4
     call    j_key_eq
@@ -1235,12 +1213,7 @@ parse_obj_proj:
     call    j_peek
     cmp     eax, '}'
     je      .Lpop_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_typeName]
     mov     esi, 8
     call    j_key_eq
@@ -1297,12 +1270,7 @@ parse_obj_mdata:
     call    j_peek
     cmp     eax, '}'
     je      .Lpom_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_expr]
     mov     esi, 4
     call    j_key_eq
@@ -1396,12 +1364,7 @@ parse_decl_common_one:
     call    j_peek
     cmp     eax, '}'
     je      .Lpdc_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
 
     lea     rdi, [rip + k_name]
     mov     esi, 4
@@ -1588,12 +1551,7 @@ parse_ind_type:
     call    j_peek
     cmp     eax, '}'
     je      .Lpit_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
 
     lea     rdi, [rip + k_name]
     mov     esi, 4
@@ -1713,12 +1671,7 @@ parse_ind_ctor:
     call    j_peek
     cmp     eax, '}'
     je      .Lpic_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
 
     lea     rdi, [rip + k_name]
     mov     esi, 4
@@ -1825,12 +1778,7 @@ parse_rec_rules:
     call    j_peek
     cmp     eax, '}'
     je      .Lprr_oend
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
     lea     rdi, [rip + k_ctor]
     mov     esi, 4
     call    j_key_eq
@@ -1926,12 +1874,7 @@ parse_ind_rec:
     call    j_peek
     cmp     eax, '}'
     je      .Lpir_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
 
     lea     rdi, [rip + k_name]
     mov     esi, 4
@@ -2048,12 +1991,7 @@ parse_decl_inductive:
     call    j_peek
     cmp     eax, '}'
     je      .Lpdi_end
-    call    j_parse_str_to_scratch
-    mov     edx, eax
-    mov     dil, ':'
-    push    rdx
-    call    j_expect
-    pop     rdx
+    call    j_read_key
 
     lea     rdi, [rip + k_types]
     mov     esi, 5
