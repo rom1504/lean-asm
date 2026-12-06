@@ -402,21 +402,115 @@ infer_type_core:
     jmp     .Lit_ret_nocache
 
 .Lit_app:
-    # Batched spine infer_app (up to 64 args per call — avoids O(K^2) Forall rebuilds!)
-    # Stack: [rsp+0..255]=args[64], [rsp+256]=nargs, [rsp+260]=start, [rsp+264]=dom_inst
+    # Batched spine infer_app with inline prefix INFER_CACHE lookup (up to 64 args)
+    # Stack: [rsp+0..255]=args[64], [rsp+256]=nargs, [rsp+260]=start, [rsp+264]=arg_ty
     sub     rsp, 272
-    mov     edi, r12d
-    mov     rsi, rsp
-    mov     edx, 64
-    call    get_app_head_args                           # eax = head, edx = nargs
+    mov     ebx, r12d                                   # cur = root
+    xor     edx, edx                                    # k = 0
+    xor     r14d, r14d                                  # f_ty = 0
+    mov     r10d, [rip + g_cache_epoch]
+    shl     r10d, 1
+    mov     r11d, [rip + g_trans_epoch]
+    lea     r11d, [r11d * 2 + 1]
+    mov     r13d, [rbp - 52]                            # infer_only
+.Lit_app_sp_lp:
+    cmp     edx, 64
+    jae     .Lit_app_sp_done
+    mov     r8, rbx
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lit_app_sp_done
+    test    edx, edx
+    jz      .Lit_app_sp_push
+    # Probe INFER_CACHE for intermediate prefix cur != root
+    xor     ecx, ecx
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
+    jz      .Lit_app_sp_gok
+    mov     ecx, [rip + g_lctx_gen]
+.Lit_app_sp_gok:
+    mov     eax, ebx
+    imul    eax, eax, 0x9E3779B9
+    xor     eax, ecx
+    and     eax, INFER_SET_MASK
+    shl     eax, 5
+    # Way 0
+    cmp     [r15 + rax + INFER_CACHE + 4], ebx
+    jne     .Lit_app_sp_w1
+    mov     esi, [r15 + rax + INFER_CACHE + 12]
+    cmp     esi, r10d
+    je      .Lit_app_sp_w0e
+    cmp     esi, r11d
+    jne     .Lit_app_sp_w1
+.Lit_app_sp_w0e:
+    mov     esi, [r15 + rax + INFER_CACHE]
+    mov     edi, esi
+    shr     edi, 1
+    cmp     edi, ecx
+    jne     .Lit_app_sp_w1
+    test    r13d, r13d
+    jnz     .Lit_app_sp_h0
+    test    esi, 1
+    jnz     .Lit_app_sp_w1
+.Lit_app_sp_h0:
+    mov     r14d, [r15 + rax + INFER_CACHE + 8]
+    jmp     .Lit_app_sp_done
+.Lit_app_sp_w1:
+    # Way 1
+    cmp     [r15 + rax + INFER_CACHE + 20], ebx
+    jne     .Lit_app_sp_push
+    mov     esi, [r15 + rax + INFER_CACHE + 28]
+    cmp     esi, r10d
+    je      .Lit_app_sp_w1e
+    cmp     esi, r11d
+    jne     .Lit_app_sp_push
+.Lit_app_sp_w1e:
+    mov     esi, [r15 + rax + INFER_CACHE + 16]
+    mov     edi, esi
+    shr     edi, 1
+    cmp     edi, ecx
+    jne     .Lit_app_sp_push
+    test    r13d, r13d
+    jnz     .Lit_app_sp_h1
+    test    esi, 1
+    jnz     .Lit_app_sp_push
+.Lit_app_sp_h1:
+    mov     r14d, [r15 + rax + INFER_CACHE + 24]
+    jmp     .Lit_app_sp_done
+.Lit_app_sp_push:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # arg
+    mov     [rsp + rdx * 4], eax
+    inc     edx
+    mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # fn
+    jmp     .Lit_app_sp_lp
+
+.Lit_app_sp_done:
+    # Reverse args[0..k-1] in-place so args[0]=a1 .. args[k-1]=ak
+    cmp     edx, 1
+    jbe     .Lit_app_rev_done
+    xor     esi, esi
+    lea     edi, [edx - 1]
+.Lit_app_rev_lp:
+    cmp     esi, edi
+    jae     .Lit_app_rev_done
+    mov     eax, [rsp + rsi * 4]
+    mov     ecx, [rsp + rdi * 4]
+    mov     [rsp + rsi * 4], ecx
+    mov     [rsp + rdi * 4], eax
+    inc     esi
+    dec     edi
+    jmp     .Lit_app_rev_lp
+.Lit_app_rev_done:
     mov     [rsp + 256], edx                            # nargs
     mov     dword ptr [rsp + 260], 0                    # start = 0
-    mov     edi, eax
+    test    r14d, r14d
+    jnz     .Lit_app_have_fty
+    mov     edi, ebx                                    # head
     mov     esi, [rbp - 52]
     call    infer_type_core
     test    eax, eax
     jz      .Lit_app_fail0
     mov     r14d, eax                                   # f_ty
+.Lit_app_have_fty:
     xor     ebx, ebx                                    # i = 0
 .Lit_app_loop:
     cmp     ebx, [rsp + 256]
@@ -447,25 +541,51 @@ infer_type_core:
 .Lit_app_is_fa:
     cmp     dword ptr [rbp - 52], 0
     jne     .Lit_app_next
-    # Instantiate dom with args[start..i-1]
-    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom
-    mov     ecx, [rsp + 260]
-    mov     edx, ebx
-    sub     edx, ecx
-    test    edx, edx
-    jz      .Lit_app_dom_ok
-    lea     rsi, [rsp + rcx * 4]
-    call    expr_instantiate_rev
-    mov     edi, eax
-.Lit_app_dom_ok:
-    mov     [rsp + 264], edi                            # dom_inst
+    # Zero-alloc domain matching fast path (inst_eq_closed):
+    # Infer arg_i type FIRST, then check if dom[args[start..i-1]] == arg_ty without allocating!
     mov     r13d, [rsp + rbx * 4]                       # arg_i
     mov     edi, r13d
     call    infer_type
     test    eax, eax
     jz      .Lit_app_fail0
+    mov     [rsp + 264], eax                            # arg_ty
+    mov     r9, r14
+    shl     r9, 5
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom (uninstantiated)
+    mov     ecx, [rsp + 260]                            # start
+    mov     edx, ebx
+    sub     edx, ecx                                    # count = i - start
+    test    edx, edx
+    jz      .Lit_app_dom_n0
+    # Try zero-alloc structural equality: inst_rev(dom, &args[start], count) == arg_ty
+    lea     rsi, [rsp + rcx * 4]
+    mov     r8d, eax                                    # arg_ty
+    push    rdi                                         # save dom
+    push    rdx                                         # save count
+    xor     ecx, ecx                                    # depth = 0
+    call    inst_eq_closed
+    pop     rdx
+    pop     rdi
+    test    eax, eax
+    jnz     .Lit_app_fast_ok
+    # Fallback: materialize dom_inst and run full is_def_eq_types
+    mov     ecx, [rsp + 260]
+    lea     rsi, [rsp + rcx * 4]
+    call    expr_instantiate_rev
+    mov     esi, eax                                    # dom_inst
+    mov     edi, [rsp + 264]                            # arg_ty
+    call    is_def_eq_types
+    test    eax, eax
+    jz      .Lit_app_mismatch
+.Lit_app_fast_ok:
+    mov     r9, r14
+    shl     r9, 5
+    jmp     .Lit_app_next
+.Lit_app_dom_n0:
+    cmp     edi, eax                                    # dom == arg_ty?
+    je      .Lit_app_next
+    mov     esi, edi                                    # dom
     mov     edi, eax                                    # arg_ty
-    mov     esi, [rsp + 264]                            # dom_inst
     call    is_def_eq_types
     test    eax, eax
     jz      .Lit_app_mismatch
@@ -1338,9 +1458,8 @@ chk_verify_decl_pair:
     jz      .Lvdp_cleanup_tm
 
     # Success: restore lctx_sp (bump g_lctx_gen once on pop) and sp_b
-    mov     eax, [rbp - 60]
-    mov     [rip + g_lctx_sp], eax
-    inc     dword ptr [rip + g_lctx_gen]
+    mov     edi, [rbp - 60]
+    call    lctx_restore
     mov     eax, [rbp - 56]
     mov     [rip + g_sp_b], eax
     mov     eax, 1
@@ -1360,9 +1479,8 @@ chk_verify_decl_pair:
     mov     edx, [rbp - 44]
     call    set_error
 .Lvdp_cleanup_fail:
-    mov     eax, [rbp - 60]
-    mov     [rip + g_lctx_sp], eax
-    inc     dword ptr [rip + g_lctx_gen]
+    mov     edi, [rbp - 60]
+    call    lctx_restore
     mov     eax, [rbp - 56]
     mov     [rip + g_sp_b], eax
     xor     eax, eax
@@ -2893,7 +3011,7 @@ par_verify_decl:
     test    ecx, ecx
     jz      .Lpvd_ok
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 22000000
+    cmp     eax, 0x07A00000
     ja      .Lpvd_reclaim
     lea     edx, [ecx + 262144]
     cmp     eax, edx
@@ -2942,3 +3060,164 @@ par_verify_decl:
     pop     rbx
     pop     rbp
     ret
+
+# =============================================================================
+# inst_eq_closed(edi=e, rsi=args_ptr, edx=n, ecx=depth, r8d=target) -> eax (0/1)
+# Zero-allocation structural equality check: instantiate_rev(e, args[0..n-1], depth) == target.
+# Preserves rsi, rdx, rcx across recursive calls. Bounded by 128-step budget.
+# =============================================================================
+.section .bss
+.align 4
+g_ieq_budget: .long 0
+.section .text
+
+inst_eq_closed:
+    mov     dword ptr [rip + g_ieq_budget], 128
+inst_eq_closed_rec:
+    mov     r9d, edi
+    shl     r9, 5
+    cmp     [r15 + r9 + EXPR_ARENA + 24], ecx
+    jbe     .Lieq_eq_direct
+    mov     eax, [r15 + r9 + EXPR_ARENA]
+    test    eax, eax
+    jz      .Lieq_bvar
+
+    dec     dword ptr [rip + g_ieq_budget]
+    jle     .Lieq_no
+    mov     r10d, r8d
+    shl     r10, 5
+    cmp     [r15 + r10 + EXPR_ARENA], eax
+    jne     .Lieq_no
+    cmp     eax, EXPR_APP
+    je      .Lieq_app
+    cmp     eax, EXPR_LAM
+    je      .Lieq_bind
+    cmp     eax, EXPR_FORALL
+    je      .Lieq_bind
+    cmp     eax, EXPR_LET
+    je      .Lieq_let
+    cmp     eax, EXPR_PROJ
+    je      .Lieq_proj
+    cmp     eax, EXPR_MDATA
+    je      .Lieq_mdata
+.Lieq_eq_direct:
+    xor     eax, eax
+    cmp     edi, r8d
+    sete    al
+    ret
+.Lieq_no:
+    xor     eax, eax
+    ret
+
+.Lieq_bvar:
+    mov     r10d, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     r10d, ecx
+    jb      .Lieq_eq_direct
+    sub     r10d, ecx
+    cmp     r10d, edx
+    jae     .Lieq_bvar_shift
+    mov     r11d, edx
+    dec     r11d
+    sub     r11d, r10d
+    xor     eax, eax
+    cmp     [rsi + r11 * 4], r8d
+    sete    al
+    ret
+.Lieq_bvar_shift:
+    add     r10d, ecx
+    sub     r10d, edx
+    mov     r11d, r8d
+    shl     r11, 5
+    cmp     dword ptr [r15 + r11 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lieq_no
+    xor     eax, eax
+    cmp     [r15 + r11 + EXPR_ARENA + 4], r10d
+    sete    al
+    ret
+
+.Lieq_app:
+    push    r9
+    push    r10
+    sub     rsp, 8
+    mov     edi, [r15 + r9 + EXPR_ARENA + 4]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 4]
+    call    inst_eq_closed_rec
+    add     rsp, 8
+    pop     r10
+    pop     r9
+    test    eax, eax
+    jz      .Lieq_no
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 8]
+    jmp     inst_eq_closed_rec
+
+.Lieq_bind:
+    push    r9
+    push    r10
+    sub     rsp, 8
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 8]
+    call    inst_eq_closed_rec
+    add     rsp, 8
+    pop     r10
+    pop     r9
+    test    eax, eax
+    jz      .Lieq_no
+    sub     rsp, 8
+    inc     ecx
+    mov     edi, [r15 + r9 + EXPR_ARENA + 12]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 12]
+    call    inst_eq_closed_rec
+    dec     ecx
+    add     rsp, 8
+    ret
+
+.Lieq_let:
+    push    r9
+    push    r10
+    sub     rsp, 8
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 8]
+    call    inst_eq_closed_rec
+    test    eax, eax
+    jz      .Lieq_let_no
+    mov     r9,  [rsp + 16]
+    mov     r10, [rsp + 8]
+    mov     edi, [r15 + r9 + EXPR_ARENA + 12]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 12]
+    call    inst_eq_closed_rec
+    test    eax, eax
+    jz      .Lieq_let_no
+    mov     r9,  [rsp + 16]
+    mov     r10, [rsp + 8]
+    inc     ecx
+    mov     edi, [r15 + r9 + EXPR_ARENA + 16]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 16]
+    call    inst_eq_closed_rec
+    dec     ecx
+    add     rsp, 8
+    pop     r10
+    pop     r9
+    ret
+.Lieq_let_no:
+    add     rsp, 8
+    pop     r10
+    pop     r9
+    xor     eax, eax
+    ret
+
+.Lieq_proj:
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     eax, [r15 + r10 + EXPR_ARENA + 4]
+    jne     .Lieq_no
+    mov     eax, [r15 + r9 + EXPR_ARENA + 8]
+    cmp     eax, [r15 + r10 + EXPR_ARENA + 8]
+    jne     .Lieq_no
+    mov     edi, [r15 + r9 + EXPR_ARENA + 12]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 12]
+    jmp     inst_eq_closed_rec
+
+.Lieq_mdata:
+    mov     edi, [r15 + r9 + EXPR_ARENA + 4]
+    mov     r8d, [r15 + r10 + EXPR_ARENA + 4]
+    jmp     inst_eq_closed_rec

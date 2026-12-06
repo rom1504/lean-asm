@@ -2208,6 +2208,8 @@ parse_decl_inductive:
     pop     rbx
     ret
 .Lpdi_call_grp:
+    mov     eax, [rip + g_expr_cnt]
+    mov     [rip + g_decl_mark], eax
     mov     edi, IND_TYPES_BUF
     mov     esi, r12d
     mov     edx, IND_CTORS_BUF
@@ -2215,6 +2217,11 @@ parse_decl_inductive:
     mov     r8d, IND_RECS_BUF
     mov     r9d, r14d
     call    add_inductive_group
+    push    rax
+    mov     edi, [rip + g_decl_mark]
+    mov     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
+    call    expr_reclaim_fast
+    pop     rax
     pop     r14
     pop     r13
     pop     r12
@@ -3952,8 +3959,9 @@ p1_run_parallel:
     inc     ebx
     jmp     .Lp1r_chk_ovf
 
-    # 6. Merge chunks 0 .. W-1 in order into arenas
+    # 6. Merge chunks 0 .. W-1 in order into arenas (Direct Arena Populate: zero EXPR_HT misses!)
 .Lp1r_merge_start:
+    mov     dword ptr [rip + g_p1_direct], 1
     xor     ebx, ebx                            # chunk idx
 .Lp1r_chunk_lp:
     cmp     ebx, [rbp - 68]
@@ -4159,9 +4167,14 @@ p1_run_parallel:
     jmp     .Lp1r_chunk_lp
 
 .Lp1r_ok:
+    mov     dword ptr [rip + g_p1_direct], 0
+    mov     rdi, [rbp - 56]                     # shm_base (free now -> reuse for shard overflow)
+    mov     esi, [rbp - 68]                     # W
+    call    p1_build_expr_ht_sharded
     mov     dword ptr [rbp - 72], 1
     jmp     .Lp1r_cleanup_both
 .Lp1r_err:
+    mov     dword ptr [rip + g_p1_direct], 0
     mov     dword ptr [rbp - 72], 0
     jmp     .Lp1r_cleanup_both
 .Lp1r_fb_unmap_both:
@@ -4186,6 +4199,243 @@ p1_run_parallel:
     mov     eax, -1
 .Lp1r_ret:
     add     rsp, 112
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# -----------------------------------------------------------------------------
+# p1_build_expr_ht_sharded(rdi = shm_base, esi = W)
+# Builds 256 MiB MAP_SHARED EXPR_HT in parallel across S = 2/4/8 disjoint shards.
+# -----------------------------------------------------------------------------
+p1_build_expr_ht_sharded:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 96
+    # [rbp-40] = shm_base
+    # [rbp-44] = nshards (S)
+    # [rbp-48] = mask
+    # [rbp-52] = shard_slots
+    # [rbp-56] = shard_shift
+    # [rbp-60] = expr_cnt
+    # [rbp-96..-65] = pids[8]
+    mov     [rbp - 40], rdi
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, 1
+    jbe     .Lp1ht_ret
+    mov     [rbp - 60], eax
+
+    # Compute actual_cnt (excluding gap [23068670 .. 0x04000000))
+    mov     ecx, eax
+    cmp     ecx, 0x04000000
+    jb      .Lp1ht_ac_ok
+    sub     ecx, (0x04000000 - 23068670)
+.Lp1ht_ac_ok:
+    # Choose mask in [0x3FFFF .. 0x3FFFFFF] with <= 75% load factor
+    mov     edx, 0x3FFFF
+.Lp1ht_m_lp:
+    cmp     edx, 0x3FFFFFF
+    jae     .Lp1ht_m_done
+    mov     eax, edx
+    shr     eax, 2
+    mov     r8d, edx
+    sub     r8d, eax                            # mask - (mask >> 2)
+    cmp     r8d, ecx
+    ja      .Lp1ht_m_done
+    lea     edx, [edx * 2 + 1]
+    jmp     .Lp1ht_m_lp
+.Lp1ht_m_done:
+    mov     [rip + g_expr_ht_mask], edx
+    mov     [rbp - 48], edx                     # mask
+
+    # S = 8 if W >= 8, 4 if W >= 4, else 2
+    mov     eax, 2
+    cmp     esi, 4
+    jb      .Lp1ht_s_ok
+    mov     eax, 4
+    cmp     esi, 8
+    jb      .Lp1ht_s_ok
+    mov     eax, 8
+.Lp1ht_s_ok:
+    mov     [rbp - 44], eax                     # S
+    # shard_slots = (mask + 1) / S
+    mov     eax, [rbp - 48]
+    inc     eax
+    xor     edx, edx
+    div     dword ptr [rbp - 44]
+    mov     [rbp - 52], eax                     # shard_slots
+    bsf     ecx, eax
+    mov     [rbp - 56], ecx                     # shard_shift
+
+    # Zero overflow counters [shm_base + 0 .. +64)
+    mov     rdi, [rbp - 40]
+    xor     eax, eax
+    mov     ecx, 8
+.Lp1ht_zovf:
+    mov     qword ptr [rdi + rcx * 8 - 8], 0
+    dec     ecx
+    jnz     .Lp1ht_zovf
+
+    # Fork S shard workers
+    xor     ebx, ebx                            # s = 0
+    mov     r12d, [rbp - 44]                    # S
+.Lp1ht_fork:
+    cmp     ebx, r12d
+    jae     .Lp1ht_wait
+    mov     eax, 57                             # SYS_FORK
+    syscall
+    test    rax, rax
+    jz      .Lp1ht_worker
+    js      .Lp1ht_wait
+    mov     [rbp - 96 + rbx * 4], eax
+    inc     ebx
+    jmp     .Lp1ht_fork
+
+.Lp1ht_worker:
+    # Worker for shard ebx (0..S-1)
+    mov     r12d, [rbp - 48]                    # mask
+    mov     ecx, [rbp - 56]                     # shard_shift
+    mov     r13d, [rbp - 60]                    # expr_cnt
+    mov     eax, ebx
+    inc     eax
+    imul    eax, [rbp - 52]                     # shard_end = (s + 1) * shard_slots
+    mov     edx, [rbp - 44]
+    dec     edx
+    cmp     ebx, edx
+    jne     .Lp1ht_se_ok
+    cmp     r12d, 0x3FFFFFF
+    jne     .Lp1ht_se_ok
+    mov     eax, 0x3FFFFFF                      # protect canary at 0x53FFFFFC
+.Lp1ht_se_ok:
+    mov     r14d, eax                           # shard_end
+    mov     rsi, rbx
+    shl     rsi, 16                             # s * 65536
+    add     rsi, [rbp - 40]
+    add     rsi, 4096                           # ovf_ptr
+    xor     r11d, r11d                          # ovf_cnt = 0
+    mov     edx, 1                              # id = 1
+.Lp1ht_wlp:
+    cmp     edx, r13d
+    jae     .Lp1ht_wdone
+    cmp     edx, 23068670
+    jne     .Lp1ht_wid_ok
+    mov     edx, 0x04000000
+    cmp     edx, r13d
+    jae     .Lp1ht_wdone
+.Lp1ht_wid_ok:
+    mov     rax, rdx
+    shl     rax, 5
+    mov     r8d, [r15 + rax + 0x06800000 + 20]  # h
+    mov     r9d, r8d
+    and     r9d, r12d                           # slot = h & mask
+    cmp     r9d, 0x3FFFFFF
+    jne     .Lp1ht_s0
+    xor     r9d, r9d
+.Lp1ht_s0:
+    mov     eax, r9d
+    shr     eax, cl                             # slot >> shard_shift
+    cmp     eax, ebx
+    jne     .Lp1ht_wnext
+    mov     r10d, r8d
+    and     r10d, 0xF8000000
+    or      r10d, edx                           # packed = fp5 | id27
+.Lp1ht_probe:
+    cmp     dword ptr [r15 + r9 * 4 + 0x44000000], 0
+    je      .Lp1ht_put
+    inc     r9d
+    cmp     r9d, r14d
+    jb      .Lp1ht_probe
+    # Boundary overflow -> record (h, id) for parent global wrap
+    cmp     r11d, 8192
+    jae     .Lp1ht_wnext
+    mov     [rsi + r11 * 8], r8d
+    mov     [rsi + r11 * 8 + 4], edx
+    inc     r11d
+    jmp     .Lp1ht_wnext
+.Lp1ht_put:
+    mov     [r15 + r9 * 4 + 0x44000000], r10d
+.Lp1ht_wnext:
+    inc     edx
+    jmp     .Lp1ht_wlp
+.Lp1ht_wdone:
+    mov     rdi, [rbp - 40]
+    mov     [rdi + rbx * 8], r11
+    mov     eax, 231                            # SYS_EXIT_GROUP
+    xor     edi, edi
+    syscall
+
+.Lp1ht_wait:
+    mov     r13d, ebx                           # spawned
+    sub     rsp, 16
+    xor     ebx, ebx
+.Lp1ht_wait_lp:
+    cmp     ebx, r13d
+    jae     .Lp1ht_wait_done
+.Lp1ht_wait_retry:
+    mov     eax, 61                             # SYS_WAIT4
+    mov     edi, [rbp - 96 + rbx * 4]
+    mov     rsi, rsp
+    xor     edx, edx
+    xor     r10d, r10d
+    syscall
+    cmp     rax, -4
+    je      .Lp1ht_wait_retry
+    inc     ebx
+    jmp     .Lp1ht_wait_lp
+.Lp1ht_wait_done:
+    add     rsp, 16
+
+    # Insert any tiny shard-boundary overflow entries with global wrap
+    mov     r12d, [rbp - 48]                    # mask
+    xor     ebx, ebx                            # s = 0
+.Lp1ht_ovf_s:
+    cmp     ebx, [rbp - 44]
+    jae     .Lp1ht_ret
+    mov     rdi, [rbp - 40]
+    mov     rcx, [rdi + rbx * 8]                # ovf_cnt
+    test    rcx, rcx
+    jz      .Lp1ht_ovf_nexts
+    mov     rsi, rbx
+    shl     rsi, 16
+    add     rsi, rdi
+    add     rsi, 4096                           # ovf_ptr
+    xor     r13d, r13d                          # k = 0
+.Lp1ht_ovf_k:
+    cmp     r13, rcx
+    jae     .Lp1ht_ovf_nexts
+    mov     r8d, [rsi + r13 * 8]                # h
+    mov     edx, [rsi + r13 * 8 + 4]            # id
+    mov     r10d, r8d
+    and     r10d, 0xF8000000
+    or      r10d, edx
+    mov     r9d, r8d
+    and     r9d, r12d
+.Lp1ht_ovf_p:
+    cmp     r9d, 0x3FFFFFF
+    jne     .Lp1ht_ovf_p2
+    xor     r9d, r9d
+.Lp1ht_ovf_p2:
+    cmp     dword ptr [r15 + r9 * 4 + 0x44000000], 0
+    je      .Lp1ht_ovf_put
+    inc     r9d
+    and     r9d, r12d
+    jmp     .Lp1ht_ovf_p
+.Lp1ht_ovf_put:
+    mov     [r15 + r9 * 4 + 0x44000000], r10d
+    inc     r13
+    jmp     .Lp1ht_ovf_k
+.Lp1ht_ovf_nexts:
+    inc     ebx
+    jmp     .Lp1ht_ovf_s
+
+.Lp1ht_ret:
+    add     rsp, 96
     pop     r14
     pop     r13
     pop     r12

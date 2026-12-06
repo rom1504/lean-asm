@@ -1944,8 +1944,9 @@ is_def_eq_binding:
 .Ldeb_pop_all:
     test    r14d, r14d
     jz      .Ldeb_done
-    sub     [rip + g_lctx_sp], r14d
-    inc     dword ptr [rip + g_lctx_gen]
+    mov     edi, [rip + g_lctx_sp]
+    sub     edi, r14d
+    call    lctx_restore
 .Ldeb_done:
     mov     eax, ebp
     add     rsp, 272
@@ -2399,7 +2400,12 @@ is_def_eq_core:
 
 .Lde_str_l:
     cmp     ecx, EXPR_LIT_STR
-    je      .Lde_no
+    jne     .Lde_str_l_other
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    mov     esi, [r15 + r9 + EXPR_ARENA + 4]
+    call    str_eq_arena
+    jmp     .Lde_ret
+.Lde_str_l_other:
     mov     edi, r12d
     mov     esi, r13d
     call    is_def_eq_lit_str
@@ -2412,7 +2418,31 @@ is_def_eq_core:
 
 .Lde_nat_l:
     cmp     ecx, EXPR_LIT_NAT
-    je      .Lde_no                                     # hash-consed, already checked r12==r13
+    jne     .Lde_nat_l_other
+    mov     edx, [r15 + r8 + EXPR_ARENA + 12]           # c1 (0=inline u64, >0=bignum limbs)
+    cmp     edx, [r15 + r9 + EXPR_ARENA + 12]
+    jne     .Lde_no
+    test    edx, edx
+    jnz     .Lde_nat_big_eq
+    mov     rax, [r15 + r8 + EXPR_ARENA + 4]            # (hi<<32)|lo
+    cmp     rax, [r15 + r9 + EXPR_ARENA + 4]
+    je      .Lde_yes
+    jmp     .Lde_no
+.Lde_nat_big_eq:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    mov     esi, [r15 + r9 + EXPR_ARENA + 4]
+    xor     ecx, ecx
+.Lde_nat_blp:
+    cmp     ecx, edx
+    jae     .Lde_yes
+    lea     r10d, [edi + ecx * 4]
+    lea     r11d, [esi + ecx * 4]
+    mov     eax, [r15 + r10]
+    cmp     eax, [r15 + r11]
+    jne     .Lde_no
+    inc     ecx
+    jmp     .Lde_nat_blp
+.Lde_nat_l_other:
     mov     edi, r12d
     mov     esi, r13d
     call    is_def_eq_nat_lit
@@ -2695,6 +2725,25 @@ is_def_eq_lam_eta:
     pop     rbx
     ret
 
+# Helper: expr_get_app_head(edi=e) -> eax (unwinds unlimited App / MData)
+expr_get_app_head:
+    mov     eax, edi
+.Legah_lp:
+    mov     r8, rax
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    cmp     ecx, EXPR_APP
+    je      .Legah_app
+    cmp     ecx, EXPR_MDATA
+    je      .Legah_mdata
+    ret
+.Legah_app:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    jmp     .Legah_lp
+.Legah_mdata:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Legah_lp
+
 # Helper: is_def_eq_struct_eta(edi=t1, esi=t2) -> eax (0/1)
 # Handles Lean 4 structure eta (both 0-field Unit-like and k-field structures).
 is_def_eq_struct_eta:
@@ -2720,13 +2769,9 @@ is_def_eq_struct_eta:
     jz      .Ldese_no
     mov     edi, eax
     call    whnf
-    # Unwind type of t1 to head
-    sub     rsp, 64
+    # Unwind type of t1 to head (unlimited arity!)
     mov     edi, eax
-    mov     rsi, rsp
-    mov     edx, 16
-    call    get_app_head_args
-    add     rsp, 64
+    call    expr_get_app_head
     mov     r8, rax
     shl     r8, 5
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
@@ -2780,12 +2825,8 @@ is_def_eq_struct_eta:
 
 .Ldese_fields:
     # Check that at least one of t1, t2 is a constructor application (prevents infinite recursion!)
-    sub     rsp, 64
     mov     edi, r12d
-    mov     rsi, rsp
-    mov     edx, 16
-    call    get_app_head_args
-    add     rsp, 64
+    call    expr_get_app_head
     mov     r8, rax
     shl     r8, 5
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
@@ -2799,12 +2840,8 @@ is_def_eq_struct_eta:
     cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_CTOR
     je      .Ldese_do_proj
 .Ldese_chk2:
-    sub     rsp, 64
     mov     edi, r13d
-    mov     rsi, rsp
-    mov     edx, 16
-    call    get_app_head_args
-    add     rsp, 64
+    call    expr_get_app_head
     mov     r8, rax
     shl     r8, 5
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST

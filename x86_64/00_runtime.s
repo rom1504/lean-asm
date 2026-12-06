@@ -22,7 +22,7 @@
 .equ MAP_PRIV_ANON_NR,  0x4022      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
 .equ MAP_SHARED_ANON,   0x21        # MAP_SHARED | MAP_ANONYMOUS
 .equ MAP_SHARED_ANON_NR, 0x4021     # MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE
-.equ ARENA_SIZE,        0x80000000  # 2 GiB virtual reservation (demand-paged)
+.equ ARENA_SIZE,        0x100000000 # 4 GiB virtual reservation (demand-paged)
 .equ PAR_SHM_SIZE,      0x00201000  # 4 KiB header + 2 MiB deferred decl_ids (524,288)
 .equ P1_MIN_FILE_SIZE,  0x01000000  # 16 MiB threshold for parallel SSE2 Phase 1
 
@@ -48,7 +48,7 @@ g_end_ts:           .quad 0, 0
 .globl g_trans_app_mask, g_trans_app_shift, g_trans_expr_mask
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
-.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch
+.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch, g_p1_direct
 
 g_str_ptr:          .long 0
 g_name_cnt:         .long 0
@@ -58,6 +58,8 @@ g_aux_ptr:          .long 0
 g_decl_cnt:         .long 0
 g_lctx_sp:          .long 0
 g_lctx_gen:         .long 0
+g_lctx_next_id:     .long 0
+g_lctx_ctx_stack:   .space 16384    # 4096 x u32 per-depth context IDs
 g_sp_a:             .long 0
 g_sp_b:             .long 0
 g_cache_epoch:      .long 0
@@ -81,6 +83,7 @@ g_num_jobs:         .long 0
 g_par_base_expr_cnt:.long 0
 g_par_base_aux_ptr: .long 0
 g_par_decl_epoch:   .long 0
+g_p1_direct:        .long 0
 g_child_pids:       .space 64       # up to 16 worker PIDs
 
 # Well-known cached NameIds (populated by kernel_init)
@@ -384,6 +387,15 @@ lctx_push:
     mov     [r15 + r8 + 4], edx         # val
     mov     [r15 + r8 + 8], edi         # name
     mov     [r15 + r8 + 12], ecx        # binfo
+    mov     r9d, [rip + g_lctx_next_id]
+    inc     r9d
+    mov     [rip + g_lctx_next_id], r9d
+    mov     [rip + g_lctx_gen], r9d
+    cmp     eax, 4096
+    jae     .Llp_nostk
+    lea     r10, [rip + g_lctx_ctx_stack]
+    mov     [r10 + rax * 4], r9d
+.Llp_nostk:
     ret
 .Llp_oom:
     mov     esi, eax
@@ -393,6 +405,16 @@ lctx_push:
     xor     eax, eax
     ret
 
+.globl lctx_restore
+lctx_restore:
+    mov     [rip + g_lctx_sp], edi
+    cmp     edi, 4096
+    jae     .Llpop_fb
+    lea     r10, [rip + g_lctx_ctx_stack]
+    mov     ecx, [r10 + rdi * 4]
+    mov     [rip + g_lctx_gen], ecx
+    ret
+
 .globl lctx_pop
 lctx_pop:
     mov     eax, [rip + g_lctx_sp]
@@ -400,7 +422,17 @@ lctx_pop:
     jz      .Llpop_done
     dec     eax
     mov     [rip + g_lctx_sp], eax
-    inc     dword ptr [rip + g_lctx_gen]
+    cmp     eax, 4096
+    jae     .Llpop_fb
+    lea     r10, [rip + g_lctx_ctx_stack]
+    mov     ecx, [r10 + rax * 4]
+    mov     [rip + g_lctx_gen], ecx
+    ret
+.Llpop_fb:
+    mov     ecx, [rip + g_lctx_next_id]
+    inc     ecx
+    mov     [rip + g_lctx_next_id], ecx
+    mov     [rip + g_lctx_gen], ecx
 .Llpop_done:
     ret
 
@@ -461,6 +493,8 @@ kernel_init:
     mov     dword ptr [rip + g_decl_cnt],      1
     mov     dword ptr [rip + g_lctx_sp],       0
     mov     dword ptr [rip + g_lctx_gen],      1
+    mov     dword ptr [rip + g_lctx_next_id],  1
+    mov     dword ptr [rip + g_lctx_ctx_stack], 1
     mov     dword ptr [rip + g_sp_a],          0x3A000000
     mov     dword ptr [rip + g_sp_b],          0x3B000000
     mov     dword ptr [rip + g_cache_epoch],   1
@@ -519,6 +553,7 @@ kernel_init:
     mov     dword ptr [rip + g_par_base_expr_cnt], 0
     mov     dword ptr [rip + g_par_base_aux_ptr],  0
     mov     dword ptr [rip + g_par_decl_epoch],    0xC0000001
+    mov     dword ptr [rip + g_p1_direct],         0
 
     # Initialize Name.anonymous at NameId=0 (0x02000000)
     mov     eax, 0x02000000
@@ -965,6 +1000,19 @@ _start:
     cmp     rax, -4096
     jae     .Lstart_mmap_fail
     mov     [rip + g_par_shm], rax
+    # 2b2. Remap 256 MiB EXPR_HT (0x44000000..0x54000000) as MAP_SHARED|MAP_FIXED so
+    #      parallel Phase 1 workers can build disjoint EXPR_HT shards in place!
+    #      (Phase 2 is 100% read-only on EXPR_HT, so MAP_SHARED has zero COW/conflict.)
+    mov     eax, SYS_MMAP
+    lea     rdi, [r15 + 0x44000000]
+    mov     rsi, 0x10000000             # 256 MiB
+    mov     edx, PROT_RW
+    mov     r10d, 0x4031                # MAP_SHARED | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE
+    mov     r8, -1
+    xor     r9d, r9d
+    syscall
+    cmp     rax, -4096
+    jae     .Lstart_mmap_fail
 .Lstart_no_shm:
 
     # 2c. Probe stdin with fstat(0) to detect regular file size for HT pre-sizing
@@ -1262,6 +1310,12 @@ par_run_phase2:
 .Lpp2_res_lp:
     cmp     ebx, r13d
     jae     .Lpp2_res_done
+    cmp     ebx, 23068670
+    jne     .Lpp2_res_ok
+    mov     ebx, 0x04000000
+    cmp     ebx, r13d
+    jae     .Lpp2_res_done
+.Lpp2_res_ok:
     mov     rax, rbx
     shl     rax, 5
     cmp     dword ptr [r15 + rax + 0x06800000], 3       # EXPR_CONST
