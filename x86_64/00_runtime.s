@@ -31,7 +31,7 @@ g_end_ts:           .quad 0, 0
 .align 4
 .globl g_str_ptr, g_name_cnt, g_level_cnt, g_expr_cnt
 .globl g_aux_ptr, g_decl_cnt, g_lctx_sp, g_lctx_gen
-.globl g_sp_a, g_sp_b, g_cache_epoch, g_quot_init
+.globl g_sp_a, g_sp_b, g_cache_epoch, g_trans_epoch, g_decl_mark, g_inst1_epoch, g_quot_init
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
 
@@ -46,6 +46,9 @@ g_lctx_gen:         .long 0
 g_sp_a:             .long 0
 g_sp_b:             .long 0
 g_cache_epoch:      .long 0
+g_trans_epoch:      .long 0
+g_decl_mark:        .long 0
+g_inst1_epoch:      .long 0
 g_quot_init:        .long 0
 g_name_ht_mask:     .long 0
 g_level_ht_mask:    .long 0
@@ -237,6 +240,7 @@ check_canaries:
 .globl bump_cache_epoch
 bump_cache_epoch:
     inc     dword ptr [rip + g_cache_epoch]
+    inc     dword ptr [rip + g_trans_epoch]
     ret
 
 # -----------------------------------------------------------------------------
@@ -414,6 +418,9 @@ kernel_init:
     mov     dword ptr [rip + g_sp_a],          0x3A000000
     mov     dword ptr [rip + g_sp_b],          0x3B000000
     mov     dword ptr [rip + g_cache_epoch],   1
+    mov     dword ptr [rip + g_trans_epoch],   1
+    mov     dword ptr [rip + g_decl_mark],     0xFFFFFFFF
+    mov     dword ptr [rip + g_inst1_epoch],   0x40000001
     mov     dword ptr [rip + g_quot_init],     0
     mov     dword ptr [rip + g_name_ht_mask],  0xFFFF
     mov     dword ptr [rip + g_level_ht_mask], 0xFFFF

@@ -1228,6 +1228,9 @@ expr_ht_grow:
     mov     eax, edx
     shl     rax, 5
     mov     r8d, [r15 + rax + EXPR_ARENA + 20]
+    mov     r10d, r8d
+    and     r10d, 0xFF000000
+    or      r10d, edx                           # packed (fp8 | id)
     and     r8d, ebx
 .Lehg_probe:
     cmp     r8d, 0x1FFFFFE
@@ -1241,12 +1244,120 @@ expr_ht_grow:
     and     r8d, ebx
     jmp     .Lehg_probe
 .Lehg_put:
-    mov     [r15 + r9 + EXPR_HT], edx
+    mov     [r15 + r9 + EXPR_HT], r10d
     inc     edx
     jmp     .Lehg_reins
 .Lehg_done:
     pop     r12
     pop     rbx
+    ret
+
+# -----------------------------------------------------------------------------
+# expr_reclaim_fast(edi=mark)
+# Removes all ExprIds in [mark .. g_expr_cnt - 1] from EXPR_HT via Knuth
+# backward-shift deletion, resets g_expr_cnt = mark, and bumps transient epochs
+# (g_trans_epoch, g_inst1_epoch, g_sl_epoch) so persistent caches stay warm!
+# -----------------------------------------------------------------------------
+.globl expr_reclaim_fast
+expr_reclaim_fast:
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, edi
+    jbe     .Lerf_noop
+    test    edi, edi
+    jnz     .Lerf_go
+    mov     edi, 1
+.Lerf_go:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     r12d, [rip + g_expr_ht_mask]        # mask
+    mov     ebx, eax                            # id = g_expr_cnt
+.Lerf_id_lp:
+    cmp     ebx, edi
+    jbe     .Lerf_done_ht
+    dec     ebx
+    mov     r8, rbx
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 20]   # hash(id)
+    mov     r14d, ecx
+    and     r14d, 0xFF000000
+    or      r14d, ebx                           # target = (fp8 | id)
+    and     ecx, r12d                           # i = hash & mask
+    cmp     ecx, 0x1FFFFFF
+    jne     .Lerf_find_lp
+    xor     ecx, ecx
+.Lerf_find_lp:
+    lea     r9, [rcx * 4]
+    mov     edx, [r15 + r9 + EXPR_HT]
+    test    edx, edx
+    jz      .Lerf_id_lp                         # not found
+    cmp     edx, r14d
+    je      .Lerf_found
+    inc     ecx
+    and     ecx, r12d
+    cmp     ecx, 0x1FFFFFF
+    jne     .Lerf_find_lp
+    xor     ecx, ecx
+    jmp     .Lerf_find_lp
+.Lerf_found:
+    # Clear slot i (ecx) and backward-shift subsequent colliding entries
+    mov     dword ptr [r15 + r9 + EXPR_HT], 0
+    lea     r10d, [ecx + 1]                     # j = (i + 1) & mask
+    and     r10d, r12d
+    cmp     r10d, 0x1FFFFFF
+    jne     .Lerf_shift_lp
+    xor     r10d, r10d
+.Lerf_shift_lp:
+    lea     r11, [r10 * 4]
+    mov     edx, [r15 + r11 + EXPR_HT]          # raw = EXPR_HT[j]
+    test    edx, edx
+    jz      .Lerf_id_lp
+    mov     r8d, edx
+    and     r8d, 0x00FFFFFF                     # d = raw & 0x00FFFFFF
+    shl     r8, 5
+    mov     r13d, [r15 + r8 + EXPR_ARENA + 20]  # hash(d)
+    and     r13d, r12d                          # k = home(d)
+    cmp     r13d, 0x1FFFFFF
+    jne     .Lerf_chk_shift
+    xor     r13d, r13d
+.Lerf_chk_shift:
+    cmp     ecx, r10d
+    jae     .Lerf_wrap
+    # i < j: shift iff k <= i || k > j
+    cmp     r13d, ecx
+    jbe     .Lerf_do_shift
+    cmp     r13d, r10d
+    ja      .Lerf_do_shift
+    jmp     .Lerf_next_j
+.Lerf_wrap:
+    # i > j: shift iff k <= i && k > j
+    cmp     r13d, ecx
+    ja      .Lerf_next_j
+    cmp     r13d, r10d
+    jbe     .Lerf_next_j
+.Lerf_do_shift:
+    lea     r9, [rcx * 4]
+    mov     [r15 + r9 + EXPR_HT], edx
+    mov     dword ptr [r15 + r11 + EXPR_HT], 0
+    mov     ecx, r10d                           # i = j
+.Lerf_next_j:
+    inc     r10d
+    and     r10d, r12d
+    cmp     r10d, 0x1FFFFFF
+    jne     .Lerf_shift_lp
+    xor     r10d, r10d
+    jmp     .Lerf_shift_lp
+.Lerf_done_ht:
+    mov     [rip + g_expr_cnt], edi
+    inc     dword ptr [rip + g_trans_epoch]
+    inc     dword ptr [rip + g_inst1_epoch]
+    inc     dword ptr [rip + g_sl_epoch]
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+.Lerf_noop:
     ret
 
 # Helper: u32_arr_eq(edi=off1, esi=off2, edx=len) -> eax (0/1)
@@ -1308,6 +1419,12 @@ expr_intern_core:
     mov     r12d, [r15 + r10 + EXPR_HT]
     test    r12d, r12d
     jz      .Leic_insert
+    # 8-bit hash fingerprint check BEFORE touching 512 MiB EXPR_ARENA!
+    mov     eax, r12d
+    xor     eax, r14d
+    test    eax, 0xFF000000
+    jnz     .Leic_next
+    and     r12d, 0x00FFFFFF
     mov     r13, r12
     shl     r13, 5
     # Quick hash & tag check
@@ -1418,7 +1535,10 @@ expr_intern_core:
     mov     ecx, [rbp + 24]             # flags
     mov     [r15 + r13 + EXPR_ARENA + 28], ecx
     lea     r10, [rbx * 4]
-    mov     [r15 + r10 + EXPR_HT], eax
+    mov     ecx, r14d
+    and     ecx, 0xFF000000
+    or      ecx, eax
+    mov     [r15 + r10 + EXPR_HT], ecx
     jmp     .Leic_ret
 
 .Leic_oom:
@@ -2083,7 +2203,8 @@ expr_inst_rev_rec:
     xor     eax, ecx
     and     eax, SUBST_CACHE_MASK
     shl     eax, 4
-    cmp     dword ptr [r15 + rax + SUBST_CACHE], 1
+    mov     ecx, [rip + g_inst1_epoch]
+    cmp     [r15 + rax + SUBST_CACHE], ecx
     jne     .Leir_dispatch
     cmp     [r15 + rax + SUBST_CACHE + 4], ebx
     jne     .Leir_dispatch
@@ -2261,7 +2382,8 @@ expr_inst_rev_rec:
     xor     ecx, edx
     and     ecx, SUBST_CACHE_MASK
     shl     ecx, 4
-    mov     dword ptr [r15 + rcx + SUBST_CACHE],      1
+    mov     edx, [rip + g_inst1_epoch]
+    mov     [r15 + rcx + SUBST_CACHE],      edx
     mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
     mov     [r15 + rcx + SUBST_CACHE + 8],  r9d
     mov     [r15 + rcx + SUBST_CACHE + 12], eax
@@ -2336,6 +2458,24 @@ expr_abs1_rec:
     test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1   # has_fvar?
     jz      .Leab_no_fvar
 
+    # DAG memo lookup in SUBST_CACHE keyed by (g_sl_epoch, e, depth)
+    mov     r9d, [rip + g_sl_epoch]
+    imul    eax, edi, 0x85EBCA6B
+    imul    ecx, edx, 0xC2B2AE35
+    xor     eax, ecx
+    xor     eax, r9d
+    and     eax, 0xFFF
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r9d
+    jne     .Leab_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], edi
+    jne     .Leab_miss
+    cmp     [r15 + rax + SUBST_CACHE + 8], edx
+    jne     .Leab_miss
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    ret
+
+.Leab_miss:
     push    rbx
     push    r12
     push    r13
@@ -2469,21 +2609,54 @@ expr_abs1_rec:
 .Leab_ret_self:
     mov     eax, ebx
 .Leab_done:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    ecx, ebx, 0x85EBCA6B
+    imul    edx, r13d, 0xC2B2AE35
+    xor     ecx, edx
+    xor     ecx, r9d
+    and     ecx, 0xFFF
+    shl     ecx, 4
+    mov     [r15 + rcx + SUBST_CACHE],      r9d
+    mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
+    mov     [r15 + rcx + SUBST_CACHE + 8],  r13d
+    mov     [r15 + rcx + SUBST_CACHE + 12], eax
     pop     r13
     pop     r12
     pop     rbx
     ret
 .Leab_no_fvar:
-    # No fvar, but still need to lift loose bvars >= depth by 1
+    # No fvar: if lbr <= depth, return e immediately; else lift loose bvars >= depth by 1
+    cmp     [r15 + r8 + EXPR_ARENA + 24], edx
+    jbe     .Leab_no_fvar_self
     mov     esi, edx
     mov     edx, 1
     jmp     expr_lift_bvars
+.Leab_no_fvar_self:
+    mov     eax, edi
+    ret
 
 # expr_abstract1(edi=e, esi=fvar_id) -> eax
 .globl expr_abstract1
 expr_abstract1:
+    mov     r8d, edi
+    shl     r8, 5
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
+    jz      .Leab_top_no_fvar
+    mov     eax, [rip + g_sl_epoch]
+    inc     eax
+    cmp     eax, 2
+    jae     .Leab_ep_ok
+    mov     eax, 2
+.Leab_ep_ok:
+    mov     [rip + g_sl_epoch], eax
     xor     edx, edx
     jmp     expr_abs1_rec
+.Leab_top_no_fvar:
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0
+    je      .Leab_no_fvar_self
+    xor     esi, esi
+    mov     edx, 1
+    jmp     expr_lift_bvars
 
 .section .bss
 .align 4

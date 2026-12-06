@@ -1328,6 +1328,9 @@ parse_decl_common_one:
     mov     dil, '}'
     call    j_expect
 
+    mov     r14d, [rip + g_expr_cnt]
+    mov     [rip + g_decl_mark], r14d
+
     mov     edi, [rbp - 44]                             # name
     mov     esi, [rbp - 48]                             # lparams_off
     mov     edx, [rbp - 52]                             # lparams_len
@@ -1346,18 +1349,26 @@ parse_decl_common_one:
     je      .Lpdc_do_opq
     mov     r8d, r9d                                    # quot_kind
     call    add_quot_decl
-    jmp     .Lpdc_ret
+    jmp     .Lpdc_after
 .Lpdc_do_ax:
     call    add_axiom
-    jmp     .Lpdc_ret
+    jmp     .Lpdc_after
 .Lpdc_do_def:
     call    add_def
-    jmp     .Lpdc_ret
+    jmp     .Lpdc_after
 .Lpdc_do_thm:
     call    add_thm
-    jmp     .Lpdc_ret
+    jmp     .Lpdc_after
 .Lpdc_do_opq:
     call    add_opaque
+.Lpdc_after:
+    mov     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
+    test    eax, eax
+    jz      .Lpdc_ret
+    mov     ebx, eax
+    mov     edi, r14d
+    call    expr_reclaim_fast
+    mov     eax, ebx
 .Lpdc_ret:
     add     rsp, 48
     pop     r14

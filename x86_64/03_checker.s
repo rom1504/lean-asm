@@ -11,7 +11,7 @@
 .equ DECL_ARENA,        0x32800000
 .equ ENV_HT,            0x34800000
 .equ INFER_CACHE,       0x36000000
-.equ INFER_CACHE_MASK,  0xFFFFE     # 1,048,575 entries * 16B
+.equ INFER_SET_MASK,    0x7FFFE     # 524,287 sets * 2 ways * 16B = 16 MiB
 .equ LCTX_ARENA,        0x39000000
 
 .equ EXPR_BVAR,         0
@@ -226,7 +226,13 @@ ensure_sort:
 # infer_type(edi=e) -> eax (ExprId, 0 on error)
 # =============================================================================
 .globl infer_type
+.globl infer_type_only
 infer_type:
+    xor     esi, esi
+    jmp     infer_type_core
+infer_type_only:
+    mov     esi, 1
+infer_type_core:
     push    rbp
     mov     rbp, rsp
     push    rbx
@@ -235,8 +241,11 @@ infer_type:
     push    r14
     sub     rsp, 48
     mov     r12d, edi                                   # e
+    mov     [rbp - 52], esi                             # infer_only (0=check, 1=infer_only)
 
-    # InferType cache lookup (keyed by (0 if closed else lctx_gen, e, cache_epoch))
+    # InferType cache lookup:
+    # Hash by (gen, e) ONLY (not infer_only), store (gen << 1) | infer_only at +0.
+    # An infer_only=0 (checked) entry satisfies BOTH infer_only=0 and infer_only=1!
     mov     r8, r12
     shl     r8, 5
     xor     ecx, ecx
@@ -247,16 +256,54 @@ infer_type:
     mov     eax, r12d
     imul    eax, eax, 0x9E3779B9
     xor     eax, ecx
-    and     eax, INFER_CACHE_MASK
-    shl     eax, 4
-    cmp     [r15 + rax + INFER_CACHE], ecx
-    jne     .Lit_miss
+    and     eax, INFER_SET_MASK
+    shl     eax, 5
+    mov     r10d, [rip + g_cache_epoch]
+    shl     r10d, 1
+    mov     r11d, [rip + g_trans_epoch]
+    lea     r11d, [r11d * 2 + 1]
+    # Way 0
     cmp     [r15 + rax + INFER_CACHE + 4], r12d
-    jne     .Lit_miss
-    mov     edx, [rip + g_cache_epoch]
-    cmp     [r15 + rax + INFER_CACHE + 12], edx
-    jne     .Lit_miss
+    jne     .Lit_way1
+    mov     edx, [r15 + rax + INFER_CACHE + 12]
+    cmp     edx, r10d
+    je      .Lit_w0_ep
+    cmp     edx, r11d
+    jne     .Lit_way1
+.Lit_w0_ep:
+    mov     edx, [r15 + rax + INFER_CACHE]
+    mov     r9d, edx
+    shr     r9d, 1
+    cmp     r9d, ecx
+    jne     .Lit_way1
+    test    esi, esi
+    jnz     .Lit_hit0
+    test    edx, 1
+    jnz     .Lit_way1
+.Lit_hit0:
     mov     eax, [r15 + rax + INFER_CACHE + 8]
+    jmp     .Lit_ret_nocache
+.Lit_way1:
+    # Way 1
+    cmp     [r15 + rax + INFER_CACHE + 20], r12d
+    jne     .Lit_miss
+    mov     edx, [r15 + rax + INFER_CACHE + 28]
+    cmp     edx, r10d
+    je      .Lit_w1_ep
+    cmp     edx, r11d
+    jne     .Lit_miss
+.Lit_w1_ep:
+    mov     edx, [r15 + rax + INFER_CACHE + 16]
+    mov     r9d, edx
+    shr     r9d, 1
+    cmp     r9d, ecx
+    jne     .Lit_miss
+    test    esi, esi
+    jnz     .Lit_hit1
+    test    edx, 1
+    jnz     .Lit_miss
+.Lit_hit1:
+    mov     eax, [r15 + rax + INFER_CACHE + 24]
     jmp     .Lit_ret_nocache
 
 .Lit_miss:
@@ -360,7 +407,8 @@ infer_type:
     mov     [rsp + 256], edx                            # nargs
     mov     dword ptr [rsp + 260], 0                    # start = 0
     mov     edi, eax
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     test    eax, eax
     jz      .Lit_app_fail0
     mov     r14d, eax                                   # f_ty
@@ -392,6 +440,8 @@ infer_type:
     cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_app_not_fn
 .Lit_app_is_fa:
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lit_app_next
     # Instantiate dom with args[start..i-1]
     mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom
     mov     ecx, [rsp + 260]
@@ -416,6 +466,7 @@ infer_type:
     jz      .Lit_app_mismatch
     mov     r9, r14
     shl     r9, 5
+.Lit_app_next:
     mov     r14d, [r15 + r9 + EXPR_ARENA + 12]          # body
     inc     ebx
     jmp     .Lit_app_loop
@@ -475,6 +526,8 @@ infer_type:
     mov     edx, r13d
     call    expr_instantiate_rev
     mov     r14d, eax                                   # dom_inst
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lit_lam_dom_ok
     mov     edi, r14d
     call    infer_type
     test    eax, eax
@@ -483,6 +536,7 @@ infer_type:
     call    ensure_sort
     cmp     eax, 0
     jl      .Lit_lam_pop_fail
+.Lit_lam_dom_ok:
     mov     r8, rbx
     shl     r8, 5
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
@@ -511,7 +565,8 @@ infer_type:
     mov     edx, r13d
     call    expr_instantiate_rev
     mov     edi, eax
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     mov     r14d, eax                                   # body_ty
     # Pop all k lctx entries
     mov     ecx, r13d
@@ -573,7 +628,8 @@ infer_type:
     call    expr_instantiate_rev
     mov     r14d, eax                                   # dom_inst
     mov     edi, r14d
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     test    eax, eax
     jz      .Lit_fa_pop_fail
     mov     edi, eax
@@ -605,7 +661,8 @@ infer_type:
     mov     edx, r13d
     call    expr_instantiate_rev
     mov     edi, eax
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     mov     r14d, eax                                   # body_ty
     test    r14d, r14d
     jz      .Lit_fa_pop_fail
@@ -653,6 +710,8 @@ infer_type:
     # Let(name=a, ty=b, val=c, body=d)
     mov     ebx, [r15 + r8 + EXPR_ARENA + 8]            # ty
     mov     r13d, [r15 + r8 + EXPR_ARENA + 12]          # val
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lit_let_push
     mov     edi, ebx
     call    infer_type
     test    eax, eax
@@ -670,6 +729,7 @@ infer_type:
     call    is_def_eq
     test    eax, eax
     jz      .Lit_type_mismatch
+.Lit_let_push:
     mov     r8, r12
     shl     r8, 5
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
@@ -688,7 +748,8 @@ infer_type:
     mov     esi, eax
     call    expr_instantiate1
     mov     edi, eax
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     mov     r14d, eax
     call    lctx_pop
     test    r14d, r14d
@@ -738,7 +799,8 @@ infer_type:
 
 .Lit_mdata:
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     jmp     .Lit_store_cache
 
 .Lit_proj:
@@ -747,7 +809,8 @@ infer_type:
     mov     r13d, [r15 + r8 + EXPR_ARENA + 8]           # idx
     mov     r14d, [r15 + r8 + EXPR_ARENA + 12]          # struct_e
     mov     edi, r14d
-    call    infer_type
+    mov     esi, [rbp - 52]
+    call    infer_type_core
     test    eax, eax
     jz      .Lit_ret_nocache
     mov     edi, eax
@@ -877,8 +940,10 @@ infer_type:
     mov     r14d, [r15 + r8 + EXPR_ARENA + 8]           # field_ty
 
     # SOUNDNESS CHECK: if struct's type is in Prop, field_ty MUST also be in Prop!
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lit_proj_ok
     mov     edi, [rbp - 40]                             # s_ty_w
-    call    infer_type
+    call    infer_type_only
     test    eax, eax
     jz      .Lit_fail0
     mov     edi, eax
@@ -891,7 +956,7 @@ infer_type:
     jz      .Lit_proj_ok                                # struct is in Type, any field ok
     # Struct is in Prop! Check field_ty's sort is also zero (Prop)
     mov     edi, r14d
-    call    infer_type
+    call    infer_type_only
     test    eax, eax
     jz      .Lit_fail0
     mov     edi, eax
@@ -935,9 +1000,26 @@ infer_type:
     mov     ecx, r12d
     imul    ecx, ecx, 0x9E3779B9
     xor     ecx, edx
-    and     ecx, INFER_CACHE_MASK
-    shl     ecx, 4
+    and     ecx, INFER_SET_MASK
+    shl     ecx, 5
+    shl     edx, 1
+    or      edx, [rbp - 52]
     mov     r8d, [rip + g_cache_epoch]
+    shl     r8d, 1
+    mov     r9d, [rip + g_decl_mark]
+    cmp     r12d, r9d
+    jae     .Lit_sep_trans
+    cmp     eax, r9d
+    jb      .Lit_sep_ok
+.Lit_sep_trans:
+    mov     r8d, [rip + g_trans_epoch]
+    lea     r8d, [r8d * 2 + 1]
+.Lit_sep_ok:
+    # Shift way0 -> way1, write way0
+    mov     r9,  [r15 + rcx + INFER_CACHE]
+    mov     r10, [r15 + rcx + INFER_CACHE + 8]
+    mov     [r15 + rcx + INFER_CACHE + 16], r9
+    mov     [r15 + rcx + INFER_CACHE + 24], r10
     mov     [r15 + rcx + INFER_CACHE],      edx
     mov     [r15 + rcx + INFER_CACHE + 4],  r12d
     mov     [r15 + rcx + INFER_CACHE + 8],  eax
@@ -994,7 +1076,6 @@ add_axiom:
     call    env_insert
     test    eax, eax
     jz      .Lchk_fail
-    call    bump_cache_epoch
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Lchk_done
@@ -1054,7 +1135,6 @@ add_def:
     call    env_insert
     test    eax, eax
     jz      .Ldef_fail
-    call    bump_cache_epoch
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Ldef_ret
@@ -1132,7 +1212,6 @@ add_thm:
     call    env_insert
     test    eax, eax
     jz      .Ldef_fail
-    call    bump_cache_epoch
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Ldef_ret
@@ -1191,7 +1270,6 @@ add_opaque:
     call    env_insert
     test    eax, eax
     jz      .Ldef_fail
-    call    bump_cache_epoch
     inc     dword ptr [rip + g_decl_checked]
     mov     eax, 1
     jmp     .Ldef_ret
