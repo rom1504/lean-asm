@@ -345,7 +345,7 @@
     ;; Value/proof must have type def-eq to declared type
     (local.set $val_ty (call $infer_type (local.get $val)))
     (if (i32.eqz (local.get $val_ty)) (then (return (i32.const 0))))
-    (if (i32.eqz (call $is_def_eq (local.get $val_ty) (local.get $type)))
+    (if (i32.eqz (call $is_def_eq_types (local.get $val_ty) (local.get $type)))
       (then
         (call $set_error (i32.const 3) (local.get $val_ty) (local.get $type))
         (return (i32.const 0))

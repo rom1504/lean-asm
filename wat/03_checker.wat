@@ -864,11 +864,13 @@
   ;; AND nested right-hand App arguments (zero Wasm call-stack recursion for deep Apps).
   ;; ---------------------------------------------------------------------------
   ;; Direct-Mapped InferType Cache at 0x36000000 (131,072 entries x 16B = 2 MiB)
-  ;; Entry: [e, lctx_key, res, epoch] (two-epoch: persistent even, transient odd)
+  ;; Entry: [e, lctx_key, res | (infer_only << 31), epoch] (two-epoch: persistent even, transient odd)
+  ;; Bit 31 of offset=8: 0 = full-checked (valid for both modes), 1 = infer_only (valid only when g_chk_infer_only != 0)
   ;; ---------------------------------------------------------------------------
   (func $chk_infer_cache_get (param $e i32) (param $lctx_key i32) (result i32)
     (local $h i32)
     (local $caddr i32)
+    (local $val i32)
     (local.set $h
       (i32.xor
         (i32.mul (local.get $e) (i32.const 0x9E3779B1))
@@ -881,7 +883,12 @@
         (if (i32.and
               (i32.eq (i32.load offset=4 (local.get $caddr)) (local.get $lctx_key))
               (call $cache_epoch_valid (i32.load offset=12 (local.get $caddr))))
-          (then (return (i32.load offset=8 (local.get $caddr))))
+          (then
+            (local.set $val (i32.load offset=8 (local.get $caddr)))
+            (if (i32.or (i32.ge_s (local.get $val) (i32.const 0)) (global.get $g_chk_infer_only))
+              (then (return (i32.and (local.get $val) (i32.const 0x7FFFFFFF))))
+            )
+          )
         )
       )
     )
@@ -900,7 +907,8 @@
         (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x1FFFF)) (i32.const 4))))
     (i32.store (local.get $caddr) (local.get $e))
     (i32.store offset=4 (local.get $caddr) (local.get $lctx_key))
-    (i32.store offset=8 (local.get $caddr) (local.get $res))
+    (i32.store offset=8 (local.get $caddr)
+      (i32.or (local.get $res) (i32.shl (global.get $g_chk_infer_only) (i32.const 31))))
     (i32.store offset=12 (local.get $caddr) (call $cache_epoch_for (local.get $e) (local.get $res)))
   )
 
@@ -937,13 +945,15 @@
       (local.set $k (i32.const 0))
       (local.set $f_ty (i32.const 0))
 
+      (local.set $cidx (call $chk_ctx_get))
       (block $spine_done
         (loop $spine
+          (br_if $spine_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 4)))
           (if (i32.ne (local.get $cur) (local.get $root))
             (then
               (local.set $lctx_key
                 (select
-                  (call $chk_ctx_get)
+                  (local.get $cidx)
                   (i32.const 0)
                   (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
               (local.set $f_ty (call $chk_infer_cache_get (local.get $cur) (local.get $lctx_key)))
@@ -955,7 +965,6 @@
               )
             )
           )
-          (br_if $spine_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 4)))
           (if (i32.ge_u (global.get $g_sp_b) (i32.const 0x3BFFFFF0))
             (then
               (global.set $g_sp_b (local.get $outer_sp))
@@ -1024,7 +1033,7 @@
             )
             ;; Pop this spine's args
             (global.set $g_sp_b (local.get $sp_args))
-            ;; Store ($root -> $f_ty) in 2-way InferType Cache
+            ;; Store ($root -> $f_ty) in InferType Cache (tagged with bit 31 = g_chk_infer_only)
             (local.set $lctx_key
               (select
                 (call $chk_ctx_get)
@@ -1051,7 +1060,7 @@
 
             (if (i32.ne (local.get $arg_ty) (local.get $dom))
               (then
-                (if (i32.eqz (call $is_def_eq (local.get $arg_ty) (local.get $dom)))
+                (if (i32.eqz (call $is_def_eq_types (local.get $arg_ty) (local.get $dom)))
                   (then
                     (global.set $g_sp_b (local.get $outer_sp))
                     (call $set_error (i32.const 3) (local.get $arg_ty) (local.get $dom))
@@ -1088,6 +1097,15 @@
                 (return (i32.const 0))
               )
             )
+          )
+        )
+
+        ;; In infer_only mode (e.g. from is_def_eq / is_prop), skip arg type-checking & is_def_eq!
+        (if (global.get $g_chk_infer_only)
+          (then
+            (local.set $f_ty (call $chk_expr_c (local.get $f_ty)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $arg_loop)
           )
         )
 
@@ -1157,7 +1175,7 @@
 
         (if (i32.ne (local.get $arg_ty) (local.get $dom))
           (then
-            (if (i32.eqz (call $is_def_eq (local.get $arg_ty) (local.get $dom)))
+            (if (i32.eqz (call $is_def_eq_types (local.get $arg_ty) (local.get $dom)))
               (then
                 (global.set $g_sp_b (local.get $outer_sp))
                 (call $set_error (i32.const 3) (local.get $arg_ty) (local.get $dom))
@@ -1232,9 +1250,13 @@
               (if (i32.eqz (local.get $dom)) (then (br $fail)))
             )
           )
-          (local.set $t1 (call $infer_type (local.get $dom)))
-          (if (i32.eqz (local.get $t1)) (then (br $fail)))
-          (if (i32.lt_s (call $ensure_sort (local.get $t1)) (i32.const 0)) (then (br $fail)))
+          (if (i32.eqz (global.get $g_chk_infer_only))
+            (then
+              (local.set $t1 (call $infer_type (local.get $dom)))
+              (if (i32.eqz (local.get $t1)) (then (br $fail)))
+              (if (i32.lt_s (call $ensure_sort (local.get $t1)) (i32.const 0)) (then (br $fail)))
+            )
+          )
 
           (local.set $fvar
             (call $chk_lctx_push
@@ -1485,16 +1507,20 @@
               )
             )
           )
-          (local.set $t1 (call $infer_type (local.get $ty)))
-          (if (i32.eqz (local.get $t1)) (then (br $fail)))
-          (if (i32.lt_s (call $ensure_sort (local.get $t1)) (i32.const 0)) (then (br $fail)))
-
-          (local.set $t2 (call $infer_type (local.get $val)))
-          (if (i32.eqz (local.get $t2)) (then (br $fail)))
-          (if (i32.eqz (call $is_def_eq (local.get $t2) (local.get $ty)))
+          (if (i32.eqz (global.get $g_chk_infer_only))
             (then
-              (call $set_error (i32.const 3) (local.get $t2) (local.get $ty))
-              (br $fail)
+              (local.set $t1 (call $infer_type (local.get $ty)))
+              (if (i32.eqz (local.get $t1)) (then (br $fail)))
+              (if (i32.lt_s (call $ensure_sort (local.get $t1)) (i32.const 0)) (then (br $fail)))
+
+              (local.set $t2 (call $infer_type (local.get $val)))
+              (if (i32.eqz (local.get $t2)) (then (br $fail)))
+              (if (i32.eqz (call $is_def_eq_types (local.get $t2) (local.get $ty)))
+                (then
+                  (call $set_error (i32.const 3) (local.get $t2) (local.get $ty))
+                  (br $fail)
+                )
+              )
             )
           )
 
@@ -1590,6 +1616,20 @@
             (return (i32.const 0))
           )
         )
+        (if (i32.or (i32.eqz (local.get $a)) (i32.gt_u (local.get $a) (global.get $g_lctx_sp)))
+          (then
+            (call $set_error (i32.const 7) (local.get $e) (local.get $a))
+            (return (i32.const 0))
+          )
+        )
+        (return (call $lctx_get_type (local.get $a)))
+      )
+    )
+
+    ;; O(1) FVar fast-path (skip 2 MiB InferType Cache lookup/store for FVar!)
+    (if (i32.eq (local.get $tag) (i32.const 1))
+      (then
+        (local.set $a (call $chk_expr_a (local.get $e)))
         (if (i32.or (i32.eqz (local.get $a)) (i32.gt_u (local.get $a) (global.get $g_lctx_sp)))
           (then
             (call $set_error (i32.const 7) (local.get $e) (local.get $a))
@@ -1772,7 +1812,7 @@
       (return (i32.const 0))
     )
 
-    ;; Store result in 2-way InferType Cache (key2 = 0 for closed, $chk_ctx_get for FVar exprs if ctx unchanged)
+    ;; Store result in InferType Cache (tagged with bit 31 = g_chk_infer_only)
     (if (i32.and
           (i32.ne (local.get $res) (i32.const 0))
           (i32.or (i32.eqz (local.get $lctx_sp)) (i32.eq (call $chk_ctx_get) (local.get $lctx_sp))))
@@ -1780,6 +1820,18 @@
         (call $chk_infer_cache_put (local.get $e) (local.get $lctx_sp) (local.get $res))
       )
     )
+    (local.get $res)
+  )
+
+  (global $g_chk_infer_only (mut i32) (i32.const 0))
+
+  (func $infer_type_only (param $e i32) (result i32)
+    (local $saved i32)
+    (local $res i32)
+    (local.set $saved (global.get $g_chk_infer_only))
+    (global.set $g_chk_infer_only (i32.const 1))
+    (local.set $res (call $infer_type (local.get $e)))
+    (global.set $g_chk_infer_only (local.get $saved))
     (local.get $res)
   )
 
