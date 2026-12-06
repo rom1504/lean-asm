@@ -96,6 +96,21 @@ k_lift:             .ascii "lift"
 .align 16
 .Lc_ndj_quote:      .fill 16, 1, 0x22
 .Lc_ndj_bslash:     .fill 16, 1, 0x5C
+.Lc_fpu_zero:       .fill 16, 1, 0x30
+.Lc_fpu_sub7f:      .fill 16, 1, 0x80
+.Lc_fpu_bias9:      .fill 16, 1, 0x89
+.Lc_fpu_m10:        .byte 10, 1, 10, 1, 10, 1, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0
+.Lc_fpu_m100:       .word 100, 1, 100, 1, 0, 0, 0, 0
+.Lc_fpu_shuf:
+    .byte 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x00, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x80,0x80,0x80,0x80,0x00,0x01, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x80,0x80,0x80,0x00,0x01,0x02, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x80,0x80,0x00,0x01,0x02,0x03, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x80,0x00,0x01,0x02,0x03,0x04, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x80,0x00,0x01,0x02,0x03,0x04,0x05, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x80,0x00,0x01,0x02,0x03,0x04,0x05,0x06, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+    .byte 0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07, 0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
 
 .section .text
 
@@ -165,7 +180,7 @@ j_peek:
     ret
 
 # j_parse_u64() -> rax
-# H4C Gold 4-digit SWAR decimal parser (zero XMM-to-GPR crossings!)
+# SSSE3 pmaddubsw+pmaddwd 8-digit decimal parser (Lab 4 Exp A2: 1.55x faster!)
 .align 16
 j_parse_u64:
     mov     rsi, [rip + g_jp]
@@ -178,30 +193,33 @@ j_parse_u64:
     mov     rsi, [rip + g_jp]
     mov     rcx, [rip + g_je]
 .Ljpu_go:
-    lea     rax, [rsi + 4]
+    lea     rax, [rsi + 8]
     cmp     rax, rcx
     ja      .Ljpu_short
-    mov     eax, [rsi]
-    mov     edx, eax
-    sub     edx, 0x30303030
-    mov     r8d, 0x39393939
-    sub     r8d, eax
-    or      r8d, edx
-    test    r8d, 0x80808080
-    jnz     .Ljpu_short
-    # 4 digits in parallel!
-    and     eax, 0x0F0F0F0F
-    mov     edx, eax
-    and     edx, 0x00FF00FF             # [d0, d2]
-    shr     eax, 8
-    and     eax, 0x00FF00FF             # [d1, d3]
-    imul    edx, edx, 10
-    add     eax, edx                    # [d0*10+d1, d2*10+d3]
-    movzx   edx, ax
-    shr     eax, 16
-    imul    edx, edx, 100
-    add     rax, rdx                    # 4-digit value
-    add     rsi, 4
+    movq    xmm0, qword ptr [rsi]
+    psubb   xmm0, [rip + .Lc_fpu_zero]
+    movdqa  xmm1, xmm0
+    pxor    xmm1, [rip + .Lc_fpu_sub7f]
+    pcmpgtb xmm1, [rip + .Lc_fpu_bias9]
+    pmovmskb eax, xmm1
+    or      eax, 0x100
+    bsf     edx, eax
+    test    edx, edx
+    jz      .Ljpu_zero
+    add     rsi, rdx
+    mov     r8d, edx
+    shl     r8d, 4
+    lea     rax, [rip + .Lc_fpu_shuf]
+    pshufb  xmm0, [rax + r8]
+    pmaddubsw xmm0, [rip + .Lc_fpu_m10]
+    pmaddwd xmm0, [rip + .Lc_fpu_m100]
+    movq    rax, xmm0
+    mov     r8d, eax
+    imul    r8d, r8d, 10000
+    shr     rax, 32
+    add     eax, r8d
+    cmp     edx, 8
+    jne     .Ljpu_done
 .Ljpu_more:
     cmp     rsi, rcx
     jae     .Ljpu_done
@@ -215,32 +233,7 @@ j_parse_u64:
     jmp     .Ljpu_more
 .Ljpu_short:
     xor     eax, eax
-    cmp     rsi, rcx
-    jae     .Ljpu_done
-    movzx   edx, byte ptr [rsi]
-    sub     edx, '0'
-    cmp     edx, 9
-    ja      .Ljpu_done
-    mov     eax, edx
-    inc     rsi
-    cmp     rsi, rcx
-    jae     .Ljpu_done
-    movzx   edx, byte ptr [rsi]
-    sub     edx, '0'
-    cmp     edx, 9
-    ja      .Ljpu_done
-    lea     eax, [eax + eax * 4]
-    lea     eax, [edx + eax * 2]
-    inc     rsi
-    cmp     rsi, rcx
-    jae     .Ljpu_done
-    movzx   edx, byte ptr [rsi]
-    sub     edx, '0'
-    cmp     edx, 9
-    ja      .Ljpu_done
-    lea     eax, [eax + eax * 4]
-    lea     eax, [edx + eax * 2]
-    inc     rsi
+    jmp     .Ljpu_more
 .Ljpu_done:
     mov     [rip + g_jp], rsi
     ret
@@ -249,32 +242,39 @@ j_parse_u64:
     ret
 
 # fast_parse_u32: r12 = ptr (in/out), r13 = end -> eax = u32, CF=1 if no digit
-# Pure-GPR 4-digit SWAR decimal parser with zero g_jp memory traffic.
+# SSSE3 pmaddubsw+pmaddwd 8-digit decimal parser (Lab 4 Exp A2: 1.55x faster!)
+# Uses only xmm0/xmm1 (preserves xmm5/xmm6/xmm7 for Phase 1 scanner).
 .align 16
 fast_parse_u32:
-    lea     rax, [r12 + 4]
+    lea     rax, [r12 + 8]
     cmp     rax, r13
     ja      .Lfpu_short
-    mov     eax, [r12]
-    mov     ecx, eax
-    sub     ecx, 0x30303030
-    mov     edx, 0x39393939
-    sub     edx, eax
-    or      edx, ecx
-    test    edx, 0x80808080
-    jnz     .Lfpu_short
-    and     eax, 0x0F0F0F0F
-    mov     ecx, eax
-    and     ecx, 0x00FF00FF
-    shr     eax, 8
-    and     eax, 0x00FF00FF
-    imul    ecx, ecx, 10
-    add     eax, ecx
-    movzx   ecx, ax
-    shr     eax, 16
-    imul    ecx, ecx, 100
-    add     eax, ecx
-    add     r12, 4
+    movq    xmm0, qword ptr [r12]
+    psubb   xmm0, [rip + .Lc_fpu_zero]
+    movdqa  xmm1, xmm0
+    pxor    xmm1, [rip + .Lc_fpu_sub7f]
+    pcmpgtb xmm1, [rip + .Lc_fpu_bias9]
+    pmovmskb eax, xmm1
+    or      eax, 0x100
+    bsf     ecx, eax
+    test    ecx, ecx
+    jz      .Lfpu_fail
+    add     r12, rcx
+    mov     edx, ecx
+    shl     edx, 4
+    lea     rax, [rip + .Lc_fpu_shuf]
+    pshufb  xmm0, [rax + rdx]
+    pmaddubsw xmm0, [rip + .Lc_fpu_m10]
+    pmaddwd xmm0, [rip + .Lc_fpu_m100]
+    movq    rax, xmm0
+    mov     edx, eax
+    imul    edx, edx, 10000
+    shr     rax, 32
+    add     eax, edx
+    cmp     ecx, 8
+    je      .Lfpu_more
+    clc
+    ret
 .Lfpu_more:
     cmp     r12, r13
     jae     .Lfpu_ok
@@ -294,24 +294,7 @@ fast_parse_u32:
     cmp     eax, 9
     ja      .Lfpu_fail
     inc     r12
-    cmp     r12, r13
-    jae     .Lfpu_ok
-    movzx   ecx, byte ptr [r12]
-    sub     ecx, '0'
-    cmp     ecx, 9
-    ja      .Lfpu_ok
-    lea     eax, [eax + eax * 4]
-    lea     eax, [ecx + eax * 2]
-    inc     r12
-    cmp     r12, r13
-    jae     .Lfpu_ok
-    movzx   ecx, byte ptr [r12]
-    sub     ecx, '0'
-    cmp     ecx, 9
-    ja      .Lfpu_ok
-    lea     eax, [eax + eax * 4]
-    lea     eax, [ecx + eax * 2]
-    inc     r12
+    jmp     .Lfpu_more
 .Lfpu_ok:
     clc
     ret
@@ -2978,27 +2961,72 @@ ndj_process_line:
 .equ P1_REC_CONST_2,    11
 .equ P1_REC_IN_NUM,     12
 
-# Helper macro: parse unsigned decimal u32 from [rsi..r12) into eax, advance rsi.
-.macro P1_U32 fail
+# Helper: SSSE3 pmaddubsw+pmaddwd 8-digit decimal u32 parser for Phase 1 worker
+# Input: rsi = ptr (in/out), r12 = end; Output: eax = u32, CF=1 if no digit.
+# Uses xmm8..xmm12 preloaded in Phase 1 worker; clobbers ONLY rax, rcx, xmm0, xmm1!
+.align 16
+p1_parse_u32:
+    lea     rax, [rsi + 8]
+    cmp     rax, r12
+    ja      .Lp1u_short
+    movq    xmm0, qword ptr [rsi]
+    psubb   xmm0, xmm8
+    movdqa  xmm1, xmm0
+    pxor    xmm1, xmm9
+    pcmpgtb xmm1, xmm10
+    pmovmskb eax, xmm1
+    or      eax, 0x100
+    bsf     ecx, eax
+    test    ecx, ecx
+    jz      .Lp1u_fail
+    add     rsi, rcx
+    shl     ecx, 4
+    lea     rax, [rip + .Lc_fpu_shuf]
+    pshufb  xmm0, [rax + rcx]
+    pmaddubsw xmm0, xmm11
+    pmaddwd xmm0, xmm12
+    movd    eax, xmm0
+    imul    eax, eax, 10000
+    pshufd  xmm0, xmm0, 1
+    cmp     ecx, 128
+    movd    ecx, xmm0
+    je      .Lp1u_ge8
+    add     eax, ecx
+    clc
+    ret
+.Lp1u_ge8:
+    add     eax, ecx
+.Lp1u_more:
     cmp     rsi, r12
-    jae     \fail
-    movzx   eax, byte ptr [rsi]
-    sub     eax, '0'
-    cmp     eax, 9
-    ja      \fail
-    inc     rsi
-91:
-    cmp     rsi, r12
-    jae     92f
+    jae     .Lp1u_ok
     movzx   ecx, byte ptr [rsi]
     sub     ecx, '0'
     cmp     ecx, 9
-    ja      92f
+    ja      .Lp1u_ok
     lea     eax, [rax + rax * 4]
     lea     eax, [rcx + rax * 2]
     inc     rsi
-    jmp     91b
-92:
+    jmp     .Lp1u_more
+.Lp1u_short:
+    cmp     rsi, r12
+    jae     .Lp1u_fail
+    movzx   eax, byte ptr [rsi]
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .Lp1u_fail
+    inc     rsi
+    jmp     .Lp1u_more
+.Lp1u_ok:
+    clc
+    ret
+.Lp1u_fail:
+    stc
+    ret
+
+# Helper macro: parse unsigned decimal u32 from [rsi..r12) into eax, advance rsi.
+.macro P1_U32 fail
+    call    p1_parse_u32
+    jc      \fail
 .endm
 
 # Helper macro: parse binderInfo after '"binderInfo":"' into r10d, advance rsi past '"'.
@@ -3097,6 +3125,12 @@ p1_parse_chunk_sse2:
     mov     eax, 0x5C5C5C5C
     movd    xmm7, eax
     pshufd  xmm7, xmm7, 0
+    # Preload SSSE3 decimal parser constants: xmm8..xmm12
+    movdqa  xmm8,  [rip + .Lc_fpu_zero]
+    movdqa  xmm9,  [rip + .Lc_fpu_sub7f]
+    movdqa  xmm10, [rip + .Lc_fpu_bias9]
+    movdqa  xmm11, [rip + .Lc_fpu_m10]
+    movdqa  xmm12, [rip + .Lc_fpu_m100]
 
 .align 16
 .Lp1_line:
@@ -4351,15 +4385,17 @@ p1_build_expr_ht_sharded:
     add     rsi, [rbp - 40]
     add     rsi, 4096                           # ovf_ptr
     xor     r11d, r11d                          # ovf_cnt = 0
+    sub     rsp, 128                            # 8-way prefetch batch: 8 x (slot, packed, h, id)
+    xor     edi, edi                            # b = 0
     mov     edx, 1                              # id = 1
 .Lp1ht_wlp:
     cmp     edx, r13d
-    jae     .Lp1ht_wdone
+    jae     .Lp1ht_wflush_final
     cmp     edx, 23068670
     jne     .Lp1ht_wid_ok
     mov     edx, 0x04000000
     cmp     edx, r13d
-    jae     .Lp1ht_wdone
+    jae     .Lp1ht_wflush_final
 .Lp1ht_wid_ok:
     mov     rax, rdx
     shl     rax, 5
@@ -4374,9 +4410,25 @@ p1_build_expr_ht_sharded:
     shr     eax, cl                             # slot >> shard_shift
     cmp     eax, ebx
     jne     .Lp1ht_wnext
+    # Issue prefetcht0 immediately and buffer in 8-way batch (Lab 4 Exp B)
+    prefetcht0 [r15 + r9 * 4 + 0x44000000]
     mov     r10d, r8d
     and     r10d, 0xF8000000
     or      r10d, edx                           # packed = fp5 | id27
+    mov     rax, rdi
+    shl     rax, 4
+    mov     [rsp + rax],      r9d               # slot
+    mov     [rsp + rax + 4],  r10d              # packed
+    mov     [rsp + rax + 8],  r8d               # h
+    mov     [rsp + rax + 12], edx               # id
+    inc     edi
+    cmp     edi, 8
+    jb      .Lp1ht_wnext
+    # Flush 8 prefetched entries
+    xor     eax, eax
+.Lp1ht_fl_lp:
+    mov     r9d,  [rsp + rax]                   # slot
+    mov     r10d, [rsp + rax + 4]               # packed
 .Lp1ht_probe:
     cmp     dword ptr [r15 + r9 * 4 + 0x44000000], 0
     je      .Lp1ht_put
@@ -4385,17 +4437,52 @@ p1_build_expr_ht_sharded:
     jb      .Lp1ht_probe
     # Boundary overflow -> record (h, id) for parent global wrap
     cmp     r11d, 8192
-    jae     .Lp1ht_wnext
+    jae     .Lp1ht_fl_next
+    mov     r8d, [rsp + rax + 8]
+    mov     r9d, [rsp + rax + 12]
     mov     [rsi + r11 * 8], r8d
-    mov     [rsi + r11 * 8 + 4], edx
+    mov     [rsi + r11 * 8 + 4], r9d
     inc     r11d
-    jmp     .Lp1ht_wnext
+    jmp     .Lp1ht_fl_next
 .Lp1ht_put:
     mov     [r15 + r9 * 4 + 0x44000000], r10d
+.Lp1ht_fl_next:
+    add     eax, 16
+    cmp     eax, 128
+    jb      .Lp1ht_fl_lp
+    xor     edi, edi
 .Lp1ht_wnext:
     inc     edx
     jmp     .Lp1ht_wlp
+.Lp1ht_wflush_final:
+    shl     edi, 4
+    xor     eax, eax
+.Lp1ht_ff_lp:
+    cmp     eax, edi
+    jae     .Lp1ht_wdone
+    mov     r9d,  [rsp + rax]
+    mov     r10d, [rsp + rax + 4]
+.Lp1ht_fprobe:
+    cmp     dword ptr [r15 + r9 * 4 + 0x44000000], 0
+    je      .Lp1ht_fput
+    inc     r9d
+    cmp     r9d, r14d
+    jb      .Lp1ht_fprobe
+    cmp     r11d, 8192
+    jae     .Lp1ht_ff_next
+    mov     r8d, [rsp + rax + 8]
+    mov     r9d, [rsp + rax + 12]
+    mov     [rsi + r11 * 8], r8d
+    mov     [rsi + r11 * 8 + 4], r9d
+    inc     r11d
+    jmp     .Lp1ht_ff_next
+.Lp1ht_fput:
+    mov     [r15 + r9 * 4 + 0x44000000], r10d
+.Lp1ht_ff_next:
+    add     eax, 16
+    jmp     .Lp1ht_ff_lp
 .Lp1ht_wdone:
+    add     rsp, 128
     mov     rdi, [rbp - 40]
     mov     [rdi + rbx * 8], r11
     mov     eax, 231                            # SYS_EXIT_GROUP

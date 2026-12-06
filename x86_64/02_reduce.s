@@ -12,8 +12,8 @@
 .equ LCTX_ARENA,        0x39000000
 .equ WORK_STACK_A_MAX,  0x3AFFFFF0
 
-.equ WHNF_SET_MASK,     0x7FFF      # 32,768 sets * 2 ways * 16B = 1 MiB (L3-resident!)
-.equ DEFEQ_SET_MASK,    0x3FFF      # 16,384 sets * 2 ways * 16B = 512 KiB (L2/L3-resident!)
+.equ WHNF_SET_MASK,     0x1FFF      # 8,192 sets * 2 ways * 16B = 256 KiB (L2/L3-resident!)
+.equ DEFEQ_SET_MASK,    0xFFF       # 4,096 sets * 2 ways * 16B = 128 KiB (L2/L3-resident!)
 
 .equ EXPR_BVAR,         0
 .equ EXPR_FVAR,         1
@@ -768,54 +768,67 @@ whnf_impl:
     mov     [rbp - 44], esi
     mov     r12d, edi                   # cur e
 
-    # Check WHNF cache if unfold_delta == 1 (cache_gen = 0 if closed, else g_lctx_gen; -1 = no cache)
+    # Check WHNF cache if unfold_delta == 1 (cache_gen = ctx_for(e); -1 = no cache)
     mov     eax, -1
     test    esi, esi
     jz      .Lw_nocache
-    xor     eax, eax
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
-    jz      .Lw_nocache
-    mov     eax, [rip + g_lctx_gen]
+    mov     edi, r12d
+    call    ctx_for
 .Lw_nocache:
     mov     [rbp - 52], eax
     cmp     eax, 0
     jl      .Lw_init_sp
 
-    # 2-way WHNF cache lookup (keyed by two-epoch, key=r12d, flags=cache_gen in edx)
+    # Branchless cmov 2-way WHNF_CACHE lookup (Lab 4 Exp C)
     mov     edx, eax                    # cache_gen
-    mov     eax, r12d
-    imul    eax, eax, 0x9E3779B9
-    xor     eax, edx
+    imul    eax, r12d, 0x9E3779B9
+    imul    ecx, edx, 0x85EBCA6B
+    xor     eax, ecx
+    mov     ecx, eax
+    shr     ecx, 16
+    xor     eax, ecx
     and     eax, WHNF_SET_MASK
     shl     eax, 5                      # set * 32B
     mov     ecx, [rip + g_cache_epoch]
     shl     ecx, 1                      # persistent epoch (even)
     mov     r9d, [rip + g_trans_epoch]
     lea     r9d, [r9d * 2 + 1]          # transient epoch (odd)
-    cmp     [r15 + rax + WHNF_CACHE + 4], r12d
-    jne     .Lw_cway1
-    cmp     [r15 + rax + WHNF_CACHE + 12], edx
-    jne     .Lw_cway1
+    xor     r8d, r8d                    # res = 0
+    # Way 0
+    xor     edi, edi
+    xor     esi, esi
     mov     r10d, [r15 + rax + WHNF_CACHE]
     cmp     r10d, ecx
-    je      .Lw_chit0
+    sete    dil
     cmp     r10d, r9d
-    jne     .Lw_cway1
-.Lw_chit0:
-    mov     eax, [r15 + rax + WHNF_CACHE + 8]
-    jmp     .Lw_ret
-.Lw_cway1:
-    cmp     [r15 + rax + WHNF_CACHE + 20], r12d
-    jne     .Lw_init_sp
-    cmp     [r15 + rax + WHNF_CACHE + 28], edx
-    jne     .Lw_init_sp
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + WHNF_CACHE + 4], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + WHNF_CACHE + 12], edx
+    sete    sil
+    and     edi, esi
+    cmovnz  r8d, [r15 + rax + WHNF_CACHE + 8]
+    # Way 1
+    xor     edi, edi
+    xor     esi, esi
     mov     r10d, [r15 + rax + WHNF_CACHE + 16]
     cmp     r10d, ecx
-    je      .Lw_chit1
+    sete    dil
     cmp     r10d, r9d
-    jne     .Lw_init_sp
-.Lw_chit1:
-    mov     eax, [r15 + rax + WHNF_CACHE + 24]
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + WHNF_CACHE + 20], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + WHNF_CACHE + 28], edx
+    sete    sil
+    and     edi, esi
+    cmovnz  r8d, [r15 + rax + WHNF_CACHE + 24]
+    test    r8d, r8d
+    jz      .Lw_init_sp
+    mov     eax, r8d
     jmp     .Lw_ret
 
 .Lw_init_sp:
@@ -1601,9 +1614,12 @@ whnf_impl:
     jl      .Lw_ret
     # Store in 2-way WHNF cache
     mov     edx, [rbp - 40]                             # orig_e
-    mov     ecx, edx
-    imul    ecx, ecx, 0x9E3779B9
-    xor     ecx, r11d
+    imul    ecx, edx, 0x9E3779B9
+    imul    r8d, r11d, 0x85EBCA6B
+    xor     ecx, r8d
+    mov     r8d, ecx
+    shr     r8d, 16
+    xor     ecx, r8d
     and     ecx, WHNF_SET_MASK
     shl     ecx, 5
     mov     r8d, [rip + g_cache_epoch]
@@ -1933,71 +1949,270 @@ is_def_eq_binding:
     ret
 
 # -----------------------------------------------------------------------------
-# Helper: is_def_eq_same_const_app(edi=t1, esi=t2) -> eax (0/1)
-# Checks if t1 and t2 are applications of the SAME Const (with equiv lvls)
-# and same number of args, and all args are def_eq.
+# Helper: uninst_type(edi=e) -> eax
+# Zero-allocation uninstantiated result type of an App/Const/FVar expression.
+# Returns 0 if head is not Const/FVar or lacks enough syntactic ForallE binders.
 # -----------------------------------------------------------------------------
-is_def_eq_same_const_app:
+uninst_type:
+    xor     ecx, ecx                                    # n = 0
+    mov     eax, edi
+.Lut_hd_lp:
+    mov     r8, rax
+    shl     r8, 5
+    mov     edx, [r15 + r8 + EXPR_ARENA]
+    cmp     edx, EXPR_APP
+    je      .Lut_hd_app
+    cmp     edx, EXPR_MDATA
+    je      .Lut_hd_mdata
+    cmp     edx, EXPR_CONST
+    je      .Lut_hd_const
+    cmp     edx, EXPR_FVAR
+    je      .Lut_hd_fvar
+    xor     eax, eax
+    ret
+.Lut_hd_app:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    inc     ecx
+    jmp     .Lut_hd_lp
+.Lut_hd_mdata:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lut_hd_lp
+.Lut_hd_const:
+    mov     edx, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
+    test    edx, edx
+    jnz     .Lut_const_ok
+    mov     edx, [r15 + r8 + EXPR_ARENA + 4]            # name
+    cmp     edx, [rip + g_par_n2d_ready]
+    jae     .Lut_const_find
+    mov     edx, [r15 + rdx * 4 + 0x3C000000]
+    test    edx, edx
+    jnz     .Lut_const_ok
+    xor     eax, eax
+    ret
+.Lut_const_find:
+    push    rcx
+    mov     edi, edx
+    call    env_find
+    pop     rcx
+    mov     edx, eax
+    test    edx, edx
+    jz      .Lut_zero
+.Lut_const_ok:
+    shl     rdx, 6
+    mov     eax, [r15 + rdx + DECL_ARENA + 16]          # decl.type
+    jmp     .Lut_pi_lp
+.Lut_hd_fvar:
+    mov     edx, [r15 + r8 + EXPR_ARENA + 4]            # fvar_id
+    test    edx, edx
+    jz      .Lut_zero
+    cmp     edx, [rip + g_lctx_sp]
+    ja      .Lut_zero
+    shl     rdx, 4
+    mov     eax, [r15 + rdx + LCTX_ARENA]               # lctx[id].type
+.Lut_pi_lp:
+    mov     r8, rax
+    shl     r8, 5
+    mov     edx, [r15 + r8 + EXPR_ARENA]
+    cmp     edx, EXPR_MDATA
+    je      .Lut_pi_mdata
+    test    ecx, ecx
+    jz      .Lut_ret
+    cmp     edx, EXPR_FORALL
+    jne     .Lut_zero
+    mov     eax, [r15 + r8 + EXPR_ARENA + 12]           # ForallE.body
+    dec     ecx
+    jmp     .Lut_pi_lp
+.Lut_pi_mdata:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lut_pi_lp
+.Lut_zero:
+    xor     eax, eax
+.Lut_ret:
+    ret
+
+# -----------------------------------------------------------------------------
+# Helper: statically_not_proof(edi=e) -> eax (1 if guaranteed NOT a proof)
+# -----------------------------------------------------------------------------
+statically_not_proof:
+    call    uninst_type
+    test    eax, eax
+    jz      .Lsnp_ret
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
+    je      .Lsnp_yes
+    mov     edi, eax
+    call    uninst_type
+    test    eax, eax
+    jz      .Lsnp_ret
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
+    jne     .Lsnp_no
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    jmp     level_is_nonzero
+.Lsnp_yes:
+    mov     eax, 1
+    ret
+.Lsnp_no:
+    xor     eax, eax
+.Lsnp_ret:
+    ret
+
+# -----------------------------------------------------------------------------
+# Helper: is_def_eq_spine(edi=e1, esi=e2, edx=const_only) -> eax (0/1)
+# Iterative right-to-left App-spine comparison:
+# 1) Fast O(k) head & arity scan (stops early if p1 == p2)
+# 2) Verify head compatibility before comparing any arguments
+# 3) Compare differing arguments RIGHT-TO-LEFT (explicit value args before
+#    heavy implicit typeclass instances!)
+# -----------------------------------------------------------------------------
+is_def_eq_spine:
     push    rbx
     push    r12
     push    r13
     push    r14
-    mov     r13d, esi                                   # save t2
-    sub     rsp, 512                                    # [rsp]=args1, [rsp+256]=args2
-    mov     rsi, rsp
-    mov     edx, 64
-    call    get_app_head_args
-    mov     r12d, eax                                   # head1
-    mov     ebx, edx                                    # n1
-    mov     edi, r13d
-    lea     rsi, [rsp + 256]
-    mov     edx, 64
-    call    get_app_head_args
-    mov     r14d, eax                                   # head2
-    cmp     edx, ebx
-    jne     .Lsca_no
-
+    sub     rsp, 24                                     # [rsp]=e1, [rsp+4]=e2 (16B aligned: 4*8+24+8=64)
+    mov     ebx, edx                                    # const_only
+    # Strip MData from e1 and e2
+    mov     r12d, edi
+.Lsp_sm1:
     mov     r8, r12
     shl     r8, 5
-    mov     r9, r14
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_sm1_done
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lsp_sm1
+.Lsp_sm1_done:
+    mov     r13d, esi
+.Lsp_sm2:
+    mov     r9, r13
     shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_sm2_done
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
+    jmp     .Lsp_sm2
+.Lsp_sm2_done:
+    cmp     r12d, r13d
+    je      .Lsp_yes
+    mov     [rsp], r12d
+    mov     [rsp + 4], r13d
+    xor     r14d, r14d                                  # k = 0
+.Lsp_hd_lp:
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lsp_hd_done
+    mov     r9, r13
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lsp_hd_done
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
+.Lsp_hm1:
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_hm1_ok
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lsp_hm1
+.Lsp_hm1_ok:
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
+.Lsp_hm2:
+    mov     r9, r13
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_hm2_ok
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
+    jmp     .Lsp_hm2
+.Lsp_hm2_ok:
+    inc     r14d
+    cmp     r12d, r13d
+    jne     .Lsp_hd_lp
+.Lsp_hd_done:
+    cmp     r12d, r13d
+    je      .Lsp_args
+    mov     r8, r12
+    shl     r8, 5
+    mov     r9, r13
+    shl     r9, 5
+    test    ebx, ebx
+    jz      .Lsp_hd_gen
+    # const_only: both must be EXPR_CONST with same name & equiv levels
     cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
-    jne     .Lsca_no
+    jne     .Lsp_no
     cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_CONST
-    jne     .Lsca_no
+    jne     .Lsp_no
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]
     cmp     eax, [r15 + r9 + EXPR_ARENA + 4]
-    jne     .Lsca_no
+    jne     .Lsp_no
     mov     edx, [r15 + r8 + EXPR_ARENA + 12]
     cmp     edx, [r15 + r9 + EXPR_ARENA + 12]
-    jne     .Lsca_no
+    jne     .Lsp_no
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     mov     esi, [r15 + r9 + EXPR_ARENA + 8]
     call    levels_equiv
     test    eax, eax
-    jz      .Lsca_no
-
-    xor     r14d, r14d
-.Lsca_loop:
-    cmp     r14d, ebx
-    jae     .Lsca_yes
-    mov     edi, [rsp + r14 * 4]
-    mov     esi, [rsp + 256 + r14 * 4]
-    cmp     edi, esi
-    je      .Lsca_next
+    jz      .Lsp_no
+    jmp     .Lsp_args
+.Lsp_hd_gen:
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    je      .Lsp_no
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    je      .Lsp_no
+    mov     edi, r12d
+    mov     esi, r13d
     call    is_def_eq
     test    eax, eax
-    jz      .Lsca_no
-.Lsca_next:
-    inc     r14d
-    jmp     .Lsca_loop
-.Lsca_yes:
+    jz      .Lsp_no
+.Lsp_args:
+    mov     r12d, [rsp]
+    mov     r13d, [rsp + 4]
+.Lsp_arg_lp:
+    test    r14d, r14d
+    jz      .Lsp_yes
+    mov     r8, r12
+    shl     r8, 5
+    mov     r9, r13
+    shl     r9, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    mov     esi, [r15 + r9 + EXPR_ARENA + 8]
+    cmp     edi, esi
+    je      .Lsp_arg_next
+    call    is_def_eq
+    test    eax, eax
+    jz      .Lsp_no
+    mov     r8, r12
+    shl     r8, 5
+    mov     r9, r13
+    shl     r9, 5
+.Lsp_arg_next:
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
+.Lsp_am1:
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_am1_ok
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lsp_am1
+.Lsp_am1_ok:
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
+.Lsp_am2:
+    mov     r9, r13
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
+    jne     .Lsp_am2_ok
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
+    jmp     .Lsp_am2
+.Lsp_am2_ok:
+    dec     r14d
+    jmp     .Lsp_arg_lp
+.Lsp_yes:
     mov     eax, 1
-    jmp     .Lsca_ret
-.Lsca_no:
+    jmp     .Lsp_ret
+.Lsp_no:
     xor     eax, eax
-.Lsca_ret:
-    add     rsp, 512
+.Lsp_ret:
+    add     rsp, 24
     pop     r14
     pop     r13
     pop     r12
@@ -2051,62 +2266,77 @@ is_def_eq_core:
     mov     r12d, edi
     mov     r13d, esi
 
-    # Check 2-way IsDefEq cache (cache_gen = 0 if neither has FVars, else g_lctx_gen)
-    xor     edx, edx
-    mov     eax, [r15 + r8 + EXPR_ARENA + 28]
-    or      eax, [r15 + r9 + EXPR_ARENA + 28]
-    test    eax, 1
-    jz      .Lde_gen_ok
-    mov     edx, [rip + g_lctx_gen]
+    # Check 2-way IsDefEq cache (exact per-pair cache_gen via ctx_for2)
+    mov     edi, r12d
+    mov     esi, r13d
+    call    ctx_for2
+    mov     edx, eax
     and     edx, 0x7FFFFFFF
-.Lde_gen_ok:
     mov     [rbp - 48], edx
 
     imul    eax, r12d, 0x85EBCA6B
     imul    ecx, r13d, 0xC2B2AE35
     xor     eax, ecx
-    xor     eax, edx
+    imul    ecx, edx, 0x9E3779B9
+    xor     eax, ecx
+    mov     ecx, eax
+    shr     ecx, 16
+    xor     eax, ecx
     and     eax, DEFEQ_SET_MASK
     shl     eax, 5
     mov     ecx, [rip + g_cache_epoch]
     shl     ecx, 1
     mov     r8d, [rip + g_trans_epoch]
     lea     r8d, [r8d * 2 + 1]
-    cmp     [r15 + rax + DEFEQ_CACHE + 4], r12d
-    jne     .Lde_cway1
-    cmp     [r15 + rax + DEFEQ_CACHE + 8], r13d
-    jne     .Lde_cway1
+    # Branchless cmov 2-way DEFEQ_CACHE lookup (Lab 4 Exp C)
+    mov     ebx, -1                     # miss sentinel
+    # Way 0
+    xor     edi, edi
+    xor     esi, esi
     mov     r9d, [r15 + rax + DEFEQ_CACHE]
     cmp     r9d, ecx
-    je      .Lde_chit0
+    sete    dil
     cmp     r9d, r8d
-    jne     .Lde_cway1
-.Lde_chit0:
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + DEFEQ_CACHE + 4], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + DEFEQ_CACHE + 8], r13d
+    sete    sil
+    and     edi, esi
     mov     r10d, [r15 + rax + DEFEQ_CACHE + 12]
     mov     r11d, r10d
     shr     r11d, 1
     cmp     r11d, edx
-    jne     .Lde_cway1
-    mov     eax, r10d
-    and     eax, 1
-    jmp     .Lde_ret_nocache
-.Lde_cway1:
-    cmp     [r15 + rax + DEFEQ_CACHE + 20], r12d
-    jne     .Lde_quick
-    cmp     [r15 + rax + DEFEQ_CACHE + 24], r13d
-    jne     .Lde_quick
+    sete    sil
+    and     edi, esi
+    cmovnz  ebx, r10d
+    # Way 1
+    xor     edi, edi
+    xor     esi, esi
     mov     r9d, [r15 + rax + DEFEQ_CACHE + 16]
     cmp     r9d, ecx
-    je      .Lde_chit1
+    sete    dil
     cmp     r9d, r8d
-    jne     .Lde_quick
-.Lde_chit1:
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + DEFEQ_CACHE + 20], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + DEFEQ_CACHE + 24], r13d
+    sete    sil
+    and     edi, esi
     mov     r10d, [r15 + rax + DEFEQ_CACHE + 28]
     mov     r11d, r10d
     shr     r11d, 1
     cmp     r11d, edx
-    jne     .Lde_quick
-    mov     eax, r10d
+    sete    sil
+    and     edi, esi
+    cmovnz  ebx, r10d
+    cmp     ebx, -1
+    je      .Lde_quick
+    mov     eax, ebx
     and     eax, 1
     jmp     .Lde_ret_nocache
 
@@ -2199,33 +2429,11 @@ is_def_eq_core:
     jc      .Lde_lazy_delta
     bt      eax, edx
     jc      .Lde_lazy_delta
-    # Fast check: if e1's head is a DECL_IND (inductive type constructor), it is ALWAYS a Type (never Prop)!
-    mov     eax, r12d
-.Lde_pi_hd:
-    mov     r8, rax
-    shl     r8, 5
-    mov     r9d, [r15 + r8 + EXPR_ARENA]
-    cmp     r9d, EXPR_APP
-    je      .Lde_pi_hd_a
-    cmp     r9d, EXPR_CONST
-    jne     .Lde_pi_run
-    mov     r9d, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
-    test    r9d, r9d
-    jnz     .Lde_pi_hd_chk
-    mov     r9d, [r15 + r8 + EXPR_ARENA + 4]            # name
-    cmp     r9d, [rip + g_par_n2d_ready]
-    jae     .Lde_pi_run
-    mov     r9d, [r15 + r9 * 4 + 0x3C000000]            # NAME_MAP[name]
-    test    r9d, r9d
-    jz      .Lde_pi_run
-.Lde_pi_hd_chk:
-    shl     r9, 6
-    cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_IND
-    je      .Lde_lazy_delta
-    jmp     .Lde_pi_run
-.Lde_pi_hd_a:
-    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
-    jmp     .Lde_pi_hd
+    # Zero-allocation statically_not_proof fast-path (skips ~40% of infer_type_only calls!)
+    mov     edi, r12d
+    call    statically_not_proof
+    test    eax, eax
+    jnz     .Lde_lazy_delta
 .Lde_pi_run:
     push    qword ptr [r15]
     push    qword ptr [r15 + 8]
@@ -2241,6 +2449,40 @@ is_def_eq_core:
     mov     eax, 0x304
     bt      eax, ecx
     jc      .Lde_pi_skip
+    # Zero-alloc is_prop fast-path via ForallE-peeling + uninst_type(ty1)
+    # Sound because (∀ x:A, B) : Sort(imax u v) is Prop iff B : Prop (v==0)!
+    mov     edi, ebx
+.Lde_pi_peel:
+    mov     r8, rdi
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    cmp     ecx, EXPR_FORALL
+    je      .Lde_pi_peel_fa
+    cmp     ecx, EXPR_MDATA
+    jne     .Lde_pi_ut
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Lde_pi_peel
+.Lde_pi_peel_fa:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    jmp     .Lde_pi_peel
+.Lde_pi_ut:
+    call    uninst_type
+    test    eax, eax
+    jz      .Lde_pi_infer_ty
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
+    jne     .Lde_pi_infer_ty
+    mov     r14d, [r15 + r8 + EXPR_ARENA + 4]
+    mov     edi, r14d
+    call    level_is_zero
+    test    eax, eax
+    jnz     .Lde_pi_is_prop
+    mov     edi, r14d
+    call    level_is_nonzero
+    test    eax, eax
+    jnz     .Lde_pi_skip
+.Lde_pi_infer_ty:
     mov     edi, ebx
     call    infer_type_only
     test    eax, eax
@@ -2255,6 +2497,7 @@ is_def_eq_core:
     call    level_is_zero
     test    eax, eax
     jz      .Lde_pi_skip
+.Lde_pi_is_prop:
     # t1 is a proof of Prop ty1! Check if ty1 == infer_type(t2)
     mov     edi, r13d
     call    infer_type_only
@@ -2314,7 +2557,8 @@ is_def_eq_core:
     push    rdx
     mov     edi, r12d
     mov     esi, r13d
-    call    is_def_eq_same_const_app
+    mov     edx, 1
+    call    is_def_eq_spine
     pop     rdx
     pop     rcx
     test    eax, eax
@@ -2446,18 +2690,18 @@ is_def_eq_core:
     cmp     eax, ecx
     jne     .Lde_eta_check
 
-    cmp     eax, EXPR_SORT
-    je      .Lde_s_sort
-    cmp     eax, EXPR_CONST
-    je      .Lde_s_const
     cmp     eax, EXPR_APP
     je      .Lde_s_app
+    cmp     eax, EXPR_CONST
+    je      .Lde_s_const
     cmp     eax, EXPR_LAM
     je      .Lde_s_bind
     cmp     eax, EXPR_FORALL
     je      .Lde_s_bind
     cmp     eax, EXPR_PROJ
     je      .Lde_s_proj
+    cmp     eax, EXPR_SORT
+    je      .Lde_s_sort
     jmp     .Lde_unit_eta                               # BVar/FVar/LitStr not equal
 
 .Lde_s_sort:
@@ -2481,45 +2725,13 @@ is_def_eq_core:
     jmp     .Lde_unit_eta
 
 .Lde_s_app:
-    # Unwind App spines (up to 64 args) and compare heads first, then args left-to-right!
-    sub     rsp, 512                                    # [rsp]=args1[64], [rsp+256]=args2[64]
+    # Iterative right-to-left App-spine comparison
     mov     edi, r12d
-    mov     rsi, rsp
-    mov     edx, 64
-    call    get_app_head_args
-    mov     ebx, eax                                    # head1
-    mov     r14d, edx                                   # n1
-    mov     edi, r13d
-    lea     rsi, [rsp + 256]
-    mov     edx, 64
-    call    get_app_head_args
-    # eax = head2, edx = n2
-    cmp     edx, r14d
-    jne     .Lde_s_app_fail
-    mov     edi, ebx
-    mov     esi, eax
-    call    is_def_eq
+    mov     esi, r13d
+    xor     edx, edx
+    call    is_def_eq_spine
     test    eax, eax
-    jz      .Lde_s_app_fail
-    xor     ebx, ebx
-.Lde_s_app_lp:
-    cmp     ebx, r14d
-    jae     .Lde_s_app_ok
-    mov     edi, [rsp + rbx * 4]
-    mov     esi, [rsp + 256 + rbx * 4]
-    cmp     edi, esi
-    je      .Lde_s_app_next
-    call    is_def_eq
-    test    eax, eax
-    jz      .Lde_s_app_fail
-.Lde_s_app_next:
-    inc     ebx
-    jmp     .Lde_s_app_lp
-.Lde_s_app_ok:
-    add     rsp, 512
-    jmp     .Lde_yes
-.Lde_s_app_fail:
-    add     rsp, 512
+    jnz     .Lde_yes
     jmp     .Lde_unit_eta
 
 .Lde_s_bind:
@@ -2584,7 +2796,11 @@ is_def_eq_core:
     imul    ecx, edx, 0x85EBCA6B
     imul    r9d, r8d, 0xC2B2AE35
     xor     ecx, r9d
-    xor     ecx, r11d
+    imul    r9d, r11d, 0x9E3779B9
+    xor     ecx, r9d
+    mov     r9d, ecx
+    shr     r9d, 16
+    xor     ecx, r9d
     and     ecx, DEFEQ_SET_MASK
     shl     ecx, 5
     mov     r9,  [r15 + rcx + DEFEQ_CACHE]
@@ -2747,10 +2963,12 @@ is_def_eq_struct_eta:
     mov     eax, 0x364
     bt      eax, ecx
     jc      .Ldese_fast_no
+    push    rbp
     push    rbx
     push    r12
     push    r13
     push    r14
+    sub     rsp, 16
     mov     r12d, edi
     mov     r13d, esi
     push    qword ptr [r15]
@@ -2786,13 +3004,17 @@ is_def_eq_struct_eta:
     jnz     .Ldese_no
     # Get unique constructor
     mov     edx, [r15 + r9 + DECL_ARENA + 36]           # ctors_off
-    mov     edi, [r15 + rdx]                            # ctor_name
+    mov     ebp, [r15 + rdx]                            # ctor_name
+    mov     edi, ebp
     call    env_find
     test    eax, eax
     jz      .Ldese_no
     mov     r10, rax
     shl     r10, 6
     mov     r14d, [r15 + r10 + DECL_ARENA + 40]         # num_fields
+    mov     eax, [r15 + r10 + DECL_ARENA + 36]          # num_params
+    add     eax, r14d                                   # min_args = num_params + num_fields
+    mov     [rsp + 16], eax                             # save min_args (above the 2 saved error qwords)
 
     # Check if t2 has the same type (for 0-field Unit-like eta, or general struct eta)
     # Restore error state before recursive is_def_eq calls
@@ -2817,36 +3039,59 @@ is_def_eq_struct_eta:
     jmp     .Ldese_ret
 
 .Ldese_fields:
-    # Check that at least one of t1, t2 is a constructor application (prevents infinite recursion!)
-    mov     edi, r12d
-    call    expr_get_app_head
+    # Check that at least one of t1, t2 is a fully-applied application of THIS structure's
+    # unique constructor (ctor_name == ebp, nargs >= num_params + num_fields) — prevents
+    # cross-type infinite recursion!
+    mov     edx, [rsp]                                  # min_args
+    mov     eax, r12d
+    xor     ecx, ecx
+.Ldese_h1_lp:
     mov     r8, rax
     shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    mov     esi, [r15 + r8 + EXPR_ARENA]
+    cmp     esi, EXPR_APP
+    je      .Ldese_h1_app
+    cmp     esi, EXPR_MDATA
+    je      .Ldese_h1_md
+    cmp     esi, EXPR_CONST
     jne     .Ldese_chk2
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    call    env_find
-    test    eax, eax
-    jz      .Ldese_chk2
-    mov     r9, rax
-    shl     r9, 6
-    cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_CTOR
-    je      .Ldese_do_proj
+    cmp     [r15 + r8 + EXPR_ARENA + 4], ebp
+    jne     .Ldese_chk2
+    cmp     ecx, edx
+    jae     .Ldese_do_proj
+    jmp     .Ldese_chk2
+.Ldese_h1_app:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    inc     ecx
+    jmp     .Ldese_h1_lp
+.Ldese_h1_md:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Ldese_h1_lp
 .Ldese_chk2:
-    mov     edi, r13d
-    call    expr_get_app_head
+    mov     eax, r13d
+    xor     ecx, ecx
+.Ldese_h2_lp:
     mov     r8, rax
     shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    mov     esi, [r15 + r8 + EXPR_ARENA]
+    cmp     esi, EXPR_APP
+    je      .Ldese_h2_app
+    cmp     esi, EXPR_MDATA
+    je      .Ldese_h2_md
+    cmp     esi, EXPR_CONST
     jne     .Ldese_no2
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    call    env_find
-    test    eax, eax
-    jz      .Ldese_no2
-    mov     r9, rax
-    shl     r9, 6
-    cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_CTOR
+    cmp     [r15 + r8 + EXPR_ARENA + 4], ebp
     jne     .Ldese_no2
+    cmp     ecx, edx
+    jb      .Ldese_no2
+    jmp     .Ldese_do_proj
+.Ldese_h2_app:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    inc     ecx
+    jmp     .Ldese_h2_lp
+.Ldese_h2_md:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    jmp     .Ldese_h2_lp
 
 .Ldese_do_proj:
     # Compare Proj(ebx, i, t1) == Proj(ebx, i, t2) for i = 0..r14d-1
@@ -2882,10 +3127,12 @@ is_def_eq_struct_eta:
 .Ldese_no2:
     xor     eax, eax
 .Ldese_ret:
+    add     rsp, 16
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    pop     rbp
     ret
 .Ldese_fast_no:
     xor     eax, eax
