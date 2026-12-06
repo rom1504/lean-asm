@@ -66,3 +66,17 @@ import Verify
 #print axioms VerticalSoundness.pi_formation_f1_sound
 #print axioms VerticalSoundness.axiom_decl_f1_sound
 #print axioms VerticalSoundness.axiom_env_f1_sound
+#print axioms Proofs.VerticalF2.beta_reduction_f2_sound
+#print axioms Proofs.VerticalF2.r2_inst_rev_closed_closed_sound
+#print axioms Proofs.VerticalF2.r2_def_eq_leaf_bvar_sound
+#print axioms Proofs.VerticalF2.chk_require_def_eq_types_eq_sound
+#print axioms Proofs.VerticalF2Entry.r2_inst_rev_closed_bvar0_sound
+#print axioms Proofs.VerticalF2Entry.env_insert_preserves_arena
+#print axioms VerticalSoundnessF2.chk_check_type_f2_sound
+#print axioms VerticalSoundnessF2.ensure_sort_f2_sound
+#print axioms VerticalSoundnessF2.chk_infer_sort_f2_sound
+#print axioms VerticalSoundnessF2.chk_verify_decl_pair_f2_sound
+#print axioms VerticalSoundnessF2.chk_add_decl_f2_sound
+#print axioms VerticalSoundnessF2.add_axiom_f2_sound
+#print axioms VerticalSoundnessF2.add_def_f2_sound
+#print axioms VerticalSoundnessF2.add_thm_f2_sound

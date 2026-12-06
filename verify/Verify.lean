@@ -23,6 +23,9 @@ import Proofs.VerticalCore
 import Proofs.VerticalLeaf
 import Proofs.VerticalMid
 import VerticalSoundness
+import Proofs.VerticalF2
+import Proofs.VerticalF2Entry
+import VerticalSoundnessF2
 
 /-!
   `Verify` — Top-level entry point for the `lean-asm` Formal Verification Suite.

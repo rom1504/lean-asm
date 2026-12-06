@@ -111,6 +111,119 @@ def verticalEnv : ModuleEnv := fun fidx =>
     some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type_only }
   else if fidx == FuncId.chk_name_in_list then
     some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_name_in_list }
+  -- Wave 19 Track 2 (Fragment F2 & Real Acceptance Entry Points)
+  else if fidx == FuncId.bump_cache_epoch then
+    some { numParams := 0, numResults := 0, rawBytes := rawBody_bump_cache_epoch }
+  else if fidx == FuncId.lctx_push then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_lctx_push }
+  else if fidx == FuncId.lctx_pop then
+    some { numParams := 0, numResults := 0, rawBytes := rawBody_lctx_pop }
+  else if fidx == FuncId.lctx_get_val then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_lctx_get_val }
+  else if fidx == FuncId.level_is_geq then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_is_geq }
+  else if fidx == FuncId.level_is_equiv then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_is_equiv }
+  else if fidx == FuncId.expr_mk_bvar then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_expr_mk_bvar }
+  else if fidx == FuncId.expr_mk_fvar then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_expr_mk_fvar }
+  else if fidx == FuncId.expr_mk_lam then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_expr_mk_lam }
+  else if fidx == FuncId.expr_mk_forall then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_expr_mk_forall }
+  else if fidx == FuncId.expr_mk_mdata then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_expr_mk_mdata }
+  else if fidx == FuncId.subst_next_epoch then
+    some { numParams := 0, numResults := 1, rawBytes := rawBody_subst_next_epoch }
+  else if fidx == FuncId.expr_instantiate1 then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_expr_instantiate1 }
+  else if fidx == FuncId.expr_abstract1 then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_expr_abstract1 }
+  else if fidx == FuncId.r2_lctx_save then
+    some { numParams := 0, numResults := 1, rawBytes := rawBody_r2_lctx_save }
+  else if fidx == FuncId.r2_lctx_push then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_lctx_push }
+  else if fidx == FuncId.r2_lctx_restore then
+    some { numParams := 1, numResults := 0, rawBytes := rawBody_r2_lctx_restore }
+  else if fidx == FuncId.r2_expr_tag then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag }
+  else if fidx == FuncId.r2_expr_a then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_a }
+  else if fidx == FuncId.r2_expr_b then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_b }
+  else if fidx == FuncId.r2_expr_c then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_c }
+  else if fidx == FuncId.r2_expr_d then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_d }
+  else if fidx == FuncId.r2_expr_lbr then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_lbr }
+  else if fidx == FuncId.r2_subst_bvar_leaf then
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_subst_bvar_leaf }
+  else if fidx == FuncId.r2_inst_rev_closed_rec then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_inst_rev_closed_rec }
+  else if fidx == FuncId.r2_inst_rev_closed then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_inst_rev_closed }
+  else if fidx == FuncId.r2_inst_eq_closed then
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_inst_eq_closed }
+  else if fidx == FuncId.r2_abstract_range_rec then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_abstract_range_rec }
+  else if fidx == FuncId.r2_abstract_range then
+    some { numParams := 3, numResults := 1, rawBytes := rawBody_r2_abstract_range }
+  else if fidx == FuncId.whnf_eval then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval }
+  else if fidx == FuncId.whnf_core then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_whnf_core }
+  else if fidx == FuncId.whnf then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_whnf }
+  else if fidx == FuncId.r2_def_eq_leaf then
+    some { numParams := 3, numResults := 1, rawBytes := rawBody_r2_def_eq_leaf }
+  else if fidx == FuncId.r2_is_def_eq_binding then
+    some { numParams := 3, numResults := 1, rawBytes := rawBody_r2_is_def_eq_binding }
+  else if fidx == FuncId.is_def_eq then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_is_def_eq }
+  else if fidx == FuncId.is_def_eq_types then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_is_def_eq_types }
+  else if fidx == FuncId.chk_decl_alloc then
+    some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc }
+  else if fidx == FuncId.env_insert then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert }
+  else if fidx == FuncId.ensure_sort then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort }
+  else if fidx == FuncId.chk_infer_cache_lookup then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_cache_lookup }
+  else if fidx == FuncId.chk_app_check_dom then
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_chk_app_check_dom }
+  else if fidx == FuncId.chk_infer_app then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_app }
+  else if fidx == FuncId.chk_infer_sort then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort }
+  else if fidx == FuncId.chk_inst_if_loose then
+    some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_inst_if_loose }
+  else if fidx == FuncId.chk_require_def_eq_types then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_require_def_eq_types }
+  else if fidx == FuncId.chk_count_lam_forall then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall }
+  else if fidx == FuncId.chk_lctx_cleanup then
+    some { numParams := 3, numResults := 0, rawBytes := rawBody_chk_lctx_cleanup }
+  else if fidx == FuncId.chk_infer_binder then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_infer_binder }
+  else if fidx == FuncId.chk_infer_lam then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_lam }
+  else if fidx == FuncId.chk_infer_forall then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_forall }
+  else if fidx == FuncId.chk_check_type then
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_check_type }
+  else if fidx == FuncId.chk_verify_decl_pair then
+    some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_verify_decl_pair }
+  else if fidx == FuncId.chk_add_decl then
+    some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl }
+  else if fidx == FuncId.add_axiom then
+    some { numParams := 4, numResults := 1, rawBytes := rawBody_add_axiom }
+  else if fidx == FuncId.add_def then
+    some { numParams := 6, numResults := 1, rawBytes := rawBody_add_def }
+  else if fidx == FuncId.add_thm then
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_add_thm }
   else
     none
 

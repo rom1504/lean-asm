@@ -23,5 +23,8 @@ lean_lib Spec where
 lean_lib VerticalSoundness where
   roots := #[`VerticalSoundness]
 
+lean_lib VerticalSoundnessF2 where
+  roots := #[`VerticalSoundnessF2]
+
 lean_lib Proofs where
   globs := #[.submodules `Proofs]
