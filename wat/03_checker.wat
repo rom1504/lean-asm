@@ -2212,9 +2212,6 @@
     (local $total_inds i32)
     (local $aux_app i32)
     (local $aux_app_fn i32)
-    (local $fv_expr i32)
-    (local $fv_id i32)
-    (local $lctx_addr i32)
     (local $lctx_save i32)
     (local $cur i32)
     (local $cur_lvl i32)
@@ -2539,7 +2536,6 @@
     (local $meta_m i32)
     (local $j_params i32)
     (local $prefix i32)
-    (local $i i32)
     (local $expected i32)
 
     (local.set $lctx_save (global.get $g_lctx_sp))
@@ -2627,8 +2623,6 @@
     (result i32)
 
     (local $res i32)
-    (local $i i32)
-    (local $fv_id i32)
 
     (local.set $res (call $expr_mk_const (local.get $rec_name) (local.get $rec_lvls_off) (local.get $rec_lp_len)))
     (local.set $res (call $chk_app_fvars (local.get $res) (local.get $sp_params) (local.get $num_params)))
@@ -2777,7 +2771,6 @@
     (local $f_applied i32)
     (local $sp_args i32)
     (local $res i32)
-    (local $i i32)
 
     (local.set $sp_xs (global.get $g_sp_b))
     (local.set $cur (local.get $f_ty))

@@ -503,8 +503,6 @@
     (local $kind i32)
     (local $type i32)
     (local $val i32)
-    (local $ty_ty i32)
-    (local $lvl i32)
     (local $base i32)
     (local $base_aux i32)
     (local $reclaim_lim i32)

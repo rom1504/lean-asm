@@ -24,7 +24,6 @@
   (global $g_cache_epoch  (mut i32) (i32.const 1))
   (global $g_trans_epoch  (mut i32) (i32.const 1))
   (global $g_decl_mark    (mut i32) (i32.const 0x7FFFFFFF))
-  (global $g_leaked_exprs (mut i32) (i32.const 0))
   (global $g_lsubst_epoch (mut i32) (i32.const 1))
   (global $g_quot_init    (mut i32) (i32.const 0))          ;; 1 once add_quot called
   (global $g_initialized  (mut i32) (i32.const 0))          ;; 0 on fresh zeroed memory
@@ -139,7 +138,6 @@
     (global.set $g_cache_epoch (i32.const 1))
     (global.set $g_trans_epoch (i32.const 1))
     (global.set $g_decl_mark   (i32.const 0x7FFFFFFF))
-    (global.set $g_leaked_exprs (i32.const 0))
     (global.set $g_lsubst_epoch (i32.const 1))
     (global.set $g_quot_init   (i32.const 0))
 
