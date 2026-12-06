@@ -3,8 +3,8 @@
   ;;                 Bump Allocators & Canaries
   ;; ===========================================================================
 
-  ;; 1,088 MiB = 17,408 pages of 64 KiB (demand-paged virtual memory on Linux)
-  (memory (export "memory") 17408 32768)
+  ;; 1,472 MiB = 23,552 pages of 64 KiB (demand-paged virtual memory on Linux)
+  (memory (export "memory") 23552 32768)
 
   ;; Arena pointers & counters
   (global $g_str_ptr      (mut i32) (i32.const 0x00010000))
@@ -28,7 +28,7 @@
   ;; Dynamic hash table masks (start small to avoid zero-page faults, double on >50% load)
   (global $g_name_ht_mask  (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x3FFFFF)
   (global $g_level_ht_mask (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
-  (global $g_expr_ht_mask  (mut i32) (i32.const 0x3FFFF))   ;; 262,144 slots = 1 MiB (up to 0x1FFFFFF)
+  (global $g_expr_ht_mask  (mut i32) (i32.const 0x3FFFF))   ;; 262,144 slots = 1 MiB (up to 0x3FFFFFF)
   (global $g_env_ht_mask   (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
 
   ;; ---------------------------------------------------------------------------
@@ -75,7 +75,6 @@
     (i32.store (i32.const 0x04FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x05FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x067FFFFC) (i32.const 0xDEADBEEF))
-    (i32.store (i32.const 0x267FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x2E7FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x327FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x347FFFFC) (i32.const 0xDEADBEEF))
@@ -85,6 +84,8 @@
     (i32.store (i32.const 0x3AFFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x3BFFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x41FFFFFC) (i32.const 0xDEADBEEF))
+    (i32.store (i32.const 0x53FFFFFC) (i32.const 0xDEADBEEF))
+    (i32.store (i32.const 0x5BFFFFFC) (i32.const 0xDEADBEEF))
   )
 
   (func $check_canaries (result i32)
@@ -94,7 +95,6 @@
     (if (i32.ne (i32.load (i32.const 0x04FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x05FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x067FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load (i32.const 0x267FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x2E7FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x327FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x347FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
@@ -104,6 +104,8 @@
     (if (i32.ne (i32.load (i32.const 0x3AFFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x3BFFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x41FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 0x53FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 0x5BFFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (i32.const 1)
   )
 
@@ -146,8 +148,8 @@
         (memory.fill (i32.const 0x06000000) (i32.const 0) (local.get $sz))
 
         (local.set $sz (i32.shl (i32.add (global.get $g_expr_ht_mask) (i32.const 1)) (i32.const 2)))
-        (if (i32.gt_u (local.get $sz) (i32.const 0x07FFFFFC)) (then (local.set $sz (i32.const 0x07FFFFFC))))
-        (memory.fill (i32.const 0x26800000) (i32.const 0) (local.get $sz))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x0FFFFFFC)) (then (local.set $sz (i32.const 0x0FFFFFFC))))
+        (memory.fill (i32.const 0x44000000) (i32.const 0) (local.get $sz))
 
         (local.set $sz (i32.shl (i32.add (global.get $g_env_ht_mask) (i32.const 1)) (i32.const 2)))
         (if (i32.gt_u (local.get $sz) (i32.const 0x007FFFFC)) (then (local.set $sz (i32.const 0x007FFFFC))))
