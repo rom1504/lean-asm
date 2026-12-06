@@ -26,14 +26,21 @@ inductive Instr where
   | globalGet (idx : Nat)
   | globalSet (idx : Nat)
   | i32Load (align : Nat) (offset : UInt32)
+  | i32Load8U (align : Nat) (offset : UInt32)
   | i32Store (align : Nat) (offset : UInt32)
+  | i32Store8 (align : Nat) (offset : UInt32)
+  | memoryCopy
   | i32Const (val : UInt32)
   | i32Eqz
   | i32Eq
   | i32Ne
+  | i32LtS
   | i32LtU
+  | i32GtS
   | i32GtU
+  | i32LeS
   | i32LeU
+  | i32GeS
   | i32GeU
   | i32Add
   | i32Sub
@@ -42,6 +49,7 @@ inductive Instr where
   | i32Or
   | i32Xor
   | i32Shl
+  | i32ShrS
   | i32ShrU
   | block (bt : BlockType) (body : List Instr)
   | loop (bt : BlockType) (body : List Instr)

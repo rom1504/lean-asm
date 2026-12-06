@@ -157,9 +157,17 @@ def decodeInstrs (bs : List UInt8) : Nat → Option (List Instr × UInt8 × List
             match decodeMemArg rest with
             | some (al, off, r1) => some (.i32Load al off, r1)
             | none => none
+          else if op == 0x2d then
+            match decodeMemArg rest with
+            | some (al, off, r1) => some (.i32Load8U al off, r1)
+            | none => none
           else if op == 0x36 then
             match decodeMemArg rest with
             | some (al, off, r1) => some (.i32Store al off, r1)
+            | none => none
+          else if op == 0x3a then
+            match decodeMemArg rest with
+            | some (al, off, r1) => some (.i32Store8 al off, r1)
             | none => none
           else if op == 0x41 then
             match decodeSLEB32 rest 0 0 10 with
@@ -168,9 +176,13 @@ def decodeInstrs (bs : List UInt8) : Nat → Option (List Instr × UInt8 × List
           else if op == 0x45 then some (.i32Eqz, rest)
           else if op == 0x46 then some (.i32Eq, rest)
           else if op == 0x47 then some (.i32Ne, rest)
+          else if op == 0x48 then some (.i32LtS, rest)
           else if op == 0x49 then some (.i32LtU, rest)
+          else if op == 0x4a then some (.i32GtS, rest)
           else if op == 0x4b then some (.i32GtU, rest)
+          else if op == 0x4c then some (.i32LeS, rest)
           else if op == 0x4d then some (.i32LeU, rest)
+          else if op == 0x4e then some (.i32GeS, rest)
           else if op == 0x4f then some (.i32GeU, rest)
           else if op == 0x6a then some (.i32Add, rest)
           else if op == 0x6b then some (.i32Sub, rest)
@@ -179,7 +191,12 @@ def decodeInstrs (bs : List UInt8) : Nat → Option (List Instr × UInt8 × List
           else if op == 0x72 then some (.i32Or, rest)
           else if op == 0x73 then some (.i32Xor, rest)
           else if op == 0x74 then some (.i32Shl, rest)
+          else if op == 0x75 then some (.i32ShrS, rest)
           else if op == 0x76 then some (.i32ShrU, rest)
+          else if op == 0xfc then
+            match rest with
+            | 0x0a :: 0x00 :: 0x00 :: r1 => some (.memoryCopy, r1)
+            | _ => none
           else none
         match decodeOne with
         | none => none

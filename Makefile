@@ -87,4 +87,4 @@ verify:
 	cd verify && $(LAKE) env lean CheckAxioms.lean
 	@echo "=== [4/4] Verification coverage & TCB summary ==="
 	python3 verify/extract_wasm.py --stats
-	@echo "TCB: extract_wasm.py, Wasm32 semantics (4B-aligned word memory), caller preconditions (aux count_u32<0x33000000, lctx_sp<1048570), 360 unverified funcs, wasm2c/gcc/wasmtime."
+	@echo "TCB: extract_wasm.py, Wasm32 semantics (word+byte memory, memory.copy), caller preconditions (aux/str/lctx/expr_has_lp bounds, well-founded LevelArena), 350 unverified funcs, wasm2c/gcc/wasmtime."

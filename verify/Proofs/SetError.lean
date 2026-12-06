@@ -35,8 +35,7 @@ theorem mem_load32_of_le (m : Mem) (addr : UInt32) (h : addr.toNat + 4 ≤ m.siz
   unfold Mem.load32 Mem.inBounds; simp [h]
 
 theorem mem_store32_of_le (m : Mem) (addr val : UInt32) (h : addr.toNat + 4 ≤ m.sizeBytes) :
-    m.store32 addr val = some {
-      sizeBytes := m.sizeBytes
+    m.store32 addr val = some { m with
       read32 := fun a => if a == addr then val else m.read32 a
       writeLog := addr :: m.writeLog
     } := by
@@ -52,8 +51,7 @@ private theorem eff_8 : effectiveAddr 8 0 = some 8 := by decide
 -/
 def setErrorMem (code a b : UInt32) (mem : Mem) : Mem :=
   if ((boolToU32 (mem.read32 0 == 0) ||| boolToU32 (code == 0)) != 0) then
-    {
-      sizeBytes := mem.sizeBytes
+    { mem with
       read32 := fun x =>
         if x == 8 then b else if x == 4 then a else if x == 0 then code else mem.read32 x
       writeLog := 8 :: 4 :: 0 :: mem.writeLog
