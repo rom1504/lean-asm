@@ -751,7 +751,7 @@
         (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B))))
     (local.set $caddr
       (i32.add (i32.const 0x36000000)
-        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x1FFFF)) (i32.const 4))))
+        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x3FFF)) (i32.const 4))))
     (if (i32.eq (i32.load (local.get $caddr)) (local.get $e))
       (then
         (if (i32.and
@@ -778,7 +778,7 @@
         (i32.mul (local.get $lctx_key) (i32.const 0x85EBCA6B))))
     (local.set $caddr
       (i32.add (i32.const 0x36000000)
-        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x1FFFF)) (i32.const 4))))
+        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0x3FFF)) (i32.const 4))))
     (i32.store (local.get $caddr) (local.get $e))
     (i32.store offset=4 (local.get $caddr) (local.get $lctx_key))
     (i32.store offset=8 (local.get $caddr)
@@ -786,12 +786,11 @@
     (i32.store offset=12 (local.get $caddr) (call $cache_epoch_for (local.get $e) (local.get $res)))
   )
 
-  ;; Lookup InferType cache for $e (computing lctx_key from has_fvar flag) and increment hit stat
+  ;; Lookup InferType cache for $e (computing exact lctx_key via max_fvar) and increment hit stat
   (func $chk_infer_cache_lookup (param $e i32) (result i32)
     (local $lctx_key i32)
     (local $res i32)
-    (local.set $lctx_key
-      (select (call $r2_ctx_get) (i32.const 0) (i32.and (call $chk_expr_flags (local.get $e)) (i32.const 1))))
+    (local.set $lctx_key (call $r2_ctx_for (local.get $e)))
     (local.set $res (call $chk_infer_cache_get (local.get $e) (local.get $lctx_key)))
     (if (local.get $res) (then (call $stat_inc (i32.const 0x28))))
     (local.get $res)
@@ -857,11 +856,7 @@
           (br_if $spine_done (i32.ne (call $chk_expr_tag (local.get $cur)) (i32.const 4)))
           (if (i32.ne (local.get $cur) (local.get $root))
             (then
-              (local.set $lctx_key
-                (select
-                  (local.get $cidx)
-                  (i32.const 0)
-                  (i32.and (call $chk_expr_flags (local.get $cur)) (i32.const 1))))
+              (local.set $lctx_key (call $r2_ctx_for (local.get $cur)))
               (local.set $f_ty (call $chk_infer_cache_get (local.get $cur) (local.get $lctx_key)))
               (if (local.get $f_ty)
                 (then
@@ -940,11 +935,7 @@
             ;; Pop this spine's args
             (global.set $g_sp_b (local.get $sp_args))
             ;; Store ($root -> $f_ty) in InferType Cache (tagged with bit 31 = g_chk_infer_only)
-            (local.set $lctx_key
-              (select
-                (call $r2_ctx_get)
-                (i32.const 0)
-                (i32.and (call $chk_expr_flags (local.get $root)) (i32.const 1))))
+            (local.set $lctx_key (call $r2_ctx_for (local.get $root)))
             (call $chk_infer_cache_put (local.get $root) (local.get $lctx_key) (local.get $f_ty))
 
             ;; If back at outer_sp, we are done!
@@ -1414,11 +1405,7 @@
       )
     )
 
-    (local.set $lctx_sp
-      (select
-        (call $r2_ctx_get)
-        (i32.const 0)
-        (i32.and (call $chk_expr_flags (local.get $e)) (i32.const 1))))
+    (local.set $lctx_sp (call $r2_ctx_for (local.get $e)))
     (local.set $res (call $chk_infer_cache_get (local.get $e) (local.get $lctx_sp)))
     (if (local.get $res)
       (then
