@@ -40,3 +40,10 @@ import Verify
 #print axioms Proofs.LevelAlgebra.level_mk_imax_zero_right
 #print axioms Proofs.LevelAlgebra.level_mk_imax_zero_left
 #print axioms Proofs.LevelAlgebra.level_mk_imax_one_left
+#print axioms Wasm.SymExec.safeList_sound
+#print axioms Proofs.AutoMemSafe.auto_uncond_canary_safe
+#print axioms Proofs.AutoMemSafe.auto_arena_canary_safe
+#print axioms Proofs.LevelOrder.level_is_geq_core_sound
+#print axioms Proofs.LevelOrder.level_is_geq_sound
+#print axioms Proofs.LevelOrder.level_is_equiv_sound
+#print axioms Proofs.ParAcyclicity.par_expr_decls_lt_sound

@@ -10,6 +10,9 @@ import Proofs.Lctx
 import Proofs.LevelZero
 import Proofs.MemorySafety
 import Proofs.LevelAlgebra
+import Proofs.AutoMemSafe
+import Proofs.LevelOrder
+import Proofs.ParAcyclicity
 
 /-!
   `Verify` — Top-level entry point for the `lean-asm` Formal Verification Suite.
