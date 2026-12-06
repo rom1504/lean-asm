@@ -137,8 +137,55 @@
     (local $p i32)
     (local $e i32)
     (local $c i32)
+    (local $m i32)
+    (local $v v128)
+    (local $v_sp v128)
+    (local $v_nl v128)
+    (local $v_tb v128)
+    (local $v_cr v128)
     (local.set $p (global.get $g_ndj_pos))
     (local.set $e (global.get $g_ndj_end))
+    ;; Fast 1-byte check (avoids SIMD setup for common 0- or 1-byte whitespace)
+    (if (i32.ge_u (local.get $p) (local.get $e)) (then (return)))
+    (local.set $c (i32.load8_u (local.get $p)))
+    (if (i32.gt_u (local.get $c) (i32.const 32)) (then (return)))
+    (if (i64.eqz (i64.and (i64.shr_u (i64.const 0x100002600) (i64.extend_i32_u (local.get $c))) (i64.const 1)))
+      (then (return))
+    )
+    (local.set $p (i32.add (local.get $p) (i32.const 1)))
+    ;; 16-byte v128 SIMD whitespace skip when >= 16 bytes remain and next byte is <= 0x20
+    (if (i32.and (i32.le_u (i32.add (local.get $p) (i32.const 16)) (local.get $e))
+                 (i32.le_u (i32.load8_u (local.get $p)) (i32.const 32)))
+      (then
+        (local.set $v_sp (i8x16.splat (i32.const 32)))
+        (local.set $v_nl (i8x16.splat (i32.const 10)))
+        (local.set $v_tb (i8x16.splat (i32.const 9)))
+        (local.set $v_cr (i8x16.splat (i32.const 13)))
+        (block $ws_simd_done
+          (loop $ws_simd
+            (br_if $ws_simd_done (i32.gt_u (i32.add (local.get $p) (i32.const 16)) (local.get $e)))
+            (local.set $v (v128.load align=1 (local.get $p)))
+            (local.set $m
+              (i32.xor
+                (i8x16.bitmask
+                  (v128.or
+                    (v128.or (i8x16.eq (local.get $v) (local.get $v_sp))
+                             (i8x16.eq (local.get $v) (local.get $v_nl)))
+                    (v128.or (i8x16.eq (local.get $v) (local.get $v_tb))
+                             (i8x16.eq (local.get $v) (local.get $v_cr)))))
+                (i32.const 0xFFFF)))
+            (if (i32.eqz (local.get $m))
+              (then
+                (local.set $p (i32.add (local.get $p) (i32.const 16)))
+                (br $ws_simd)
+              )
+            )
+            (global.set $g_ndj_pos (i32.add (local.get $p) (i32.ctz (local.get $m))))
+            (return)
+          )
+        )
+      )
+    )
     (block $done
       (loop $ws
         (br_if $done (i32.ge_u (local.get $p) (local.get $e)))
@@ -285,7 +332,7 @@
   )
 
   ;; Read JSON string into ($g_ndj_str_ptr, $g_ndj_str_len).
-  ;; Fast-path: 8-byte SWAR zero-copy scan into input buffer when no backslash escape is present.
+  ;; Fast-path: 16-byte Wasm v128 SIMD zero-copy scan into input buffer when no backslash escape is present.
   ;; Slow-path: unescapes into 0x40C00000..0x413FFFFF.
   ;; Returns 1 on success, 0 on error.
   (func $ndj_read_string (result i32)
@@ -297,10 +344,11 @@
     (local $pref i32)
     (local $cp i32)
     (local $lo i32)
-    (local $w i64)
-    (local $x1 i64)
-    (local $x2 i64)
-    (local $m i64)
+    (local $m i32)
+    (local $v v128)
+    (local $v_qt v128)
+    (local $v_bs v128)
+    (local $v_ctl v128)
 
     (local.set $p (global.get $g_ndj_pos))
     (local.set $e (global.get $g_ndj_end))
@@ -324,46 +372,47 @@
     (local.set $p (i32.add (local.get $p) (i32.const 1)))
     (local.set $start (local.get $p))
 
-    ;; Fast 8-byte SWAR scan for closing '"'(0x22), escape '\'(0x5C), or control char < 0x20
+    ;; Fast 16-byte v128 SIMD scan for closing '"'(0x22), escape '\'(0x5C), or control char < 0x20
     (block $escaped
-      (block $swar_done
-        (loop $swar
-          (br_if $swar_done (i32.gt_u (i32.add (local.get $p) (i32.const 8)) (local.get $e)))
-          (local.set $w (i64.load align=1 (local.get $p)))
-          (local.set $x1 (i64.xor (local.get $w) (i64.const 0x2222222222222222)))
-          (local.set $x2 (i64.xor (local.get $w) (i64.const 0x5C5C5C5C5C5C5C5C)))
-          (local.set $m
-            (i64.and
-              (i64.or
-                (i64.or
-                  (i64.and (i64.sub (local.get $x1) (i64.const 0x0101010101010101))
-                           (i64.xor (local.get $x1) (i64.const -1)))
-                  (i64.and (i64.sub (local.get $x2) (i64.const 0x0101010101010101))
-                           (i64.xor (local.get $x2) (i64.const -1))))
-                (i64.and (i64.sub (local.get $w) (i64.const 0x2020202020202020))
-                         (i64.xor (local.get $w) (i64.const -1))))
-              (i64.const 0x8080808080808080)))
-          (if (i64.eqz (local.get $m))
-            (then
-              (local.set $p (i32.add (local.get $p) (i32.const 8)))
-              (br $swar)
+      (if (i32.le_u (i32.add (local.get $p) (i32.const 16)) (local.get $e))
+        (then
+          (local.set $v_qt (i8x16.splat (i32.const 34)))
+          (local.set $v_bs (i8x16.splat (i32.const 92)))
+          (local.set $v_ctl (i8x16.splat (i32.const 31)))
+          (block $simd_done
+            (loop $simd
+              (br_if $simd_done (i32.gt_u (i32.add (local.get $p) (i32.const 16)) (local.get $e)))
+              (local.set $v (v128.load align=1 (local.get $p)))
+              (local.set $m
+                (i8x16.bitmask
+                  (v128.or
+                    (v128.or
+                      (i8x16.eq (local.get $v) (local.get $v_qt))
+                      (i8x16.eq (local.get $v) (local.get $v_bs)))
+                    (i8x16.le_u (local.get $v) (local.get $v_ctl)))))
+              (if (i32.eqz (local.get $m))
+                (then
+                  (local.set $p (i32.add (local.get $p) (i32.const 16)))
+                  (br $simd)
+                )
+              )
+              (local.set $p (i32.add (local.get $p) (i32.ctz (local.get $m))))
+              (local.set $c (i32.load8_u (local.get $p)))
+              (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
+                (then
+                  (global.set $g_ndj_str_ptr (local.get $start))
+                  (global.set $g_ndj_str_len (i32.sub (local.get $p) (local.get $start)))
+                  (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
+                  (return (i32.const 1))
+                )
+              )
+              (br_if $escaped (i32.eq (local.get $c) (i32.const 92))) ;; '\'
+              (return (call $ndj_err (i32.const 214)))
             )
           )
-          (local.set $p (i32.add (local.get $p) (i32.wrap_i64 (i64.shr_u (i64.ctz (local.get $m)) (i64.const 3)))))
-          (local.set $c (i32.load8_u (local.get $p)))
-          (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
-            (then
-              (global.set $g_ndj_str_ptr (local.get $start))
-              (global.set $g_ndj_str_len (i32.sub (local.get $p) (local.get $start)))
-              (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
-              (return (i32.const 1))
-            )
-          )
-          (br_if $escaped (i32.eq (local.get $c) (i32.const 92))) ;; '\'
-          (return (call $ndj_err (i32.const 214)))
         )
       )
-      ;; Tail byte-by-byte for final < 8 bytes
+      ;; Tail byte-by-byte for final < 16 bytes
       (loop $fast
         (if (i32.ge_u (local.get $p) (local.get $e))
           (then (return (call $ndj_err (i32.const 214))))
@@ -577,15 +626,16 @@
     (i32.const -1)
   )
 
-  ;; Fast skip of any JSON value (bounded recursion depth <= 64, 8-byte SWAR string skip)
+  ;; Fast skip of any JSON value (bounded recursion depth <= 64, 16-byte v128 SIMD string skip)
   (func $ndj_skip_value (param $depth i32) (result i32)
     (local $p i32)
     (local $e i32)
     (local $c i32)
-    (local $w i64)
-    (local $x1 i64)
-    (local $x2 i64)
-    (local $m i64)
+    (local $m i32)
+    (local $v v128)
+    (local $v_qt v128)
+    (local $v_bs v128)
+    (local $v_ctl v128)
     (if (i32.gt_u (local.get $depth) (i32.const 64))
       (then (return (call $ndj_err (i32.const 230))))
     )
@@ -606,36 +656,33 @@
       )
     )
 
-    ;; String (8-byte SWAR fast-path)
+    ;; String (16-byte v128 SIMD fast-path)
     (if (i32.eq (local.get $c) (i32.const 34))
       (then
         (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (local.set $v_qt (i8x16.splat (i32.const 34)))
+        (local.set $v_bs (i8x16.splat (i32.const 92)))
+        (local.set $v_ctl (i8x16.splat (i32.const 31)))
         (loop $s
-          ;; 8-byte SWAR scan for '"'(0x22), '\'(0x5C), or control char < 0x20
-          (block $swar_tail
-            (loop $swar
-              (br_if $swar_tail (i32.gt_u (i32.add (local.get $p) (i32.const 8)) (local.get $e)))
-              (local.set $w (i64.load align=1 (local.get $p)))
-              (local.set $x1 (i64.xor (local.get $w) (i64.const 0x2222222222222222)))
-              (local.set $x2 (i64.xor (local.get $w) (i64.const 0x5C5C5C5C5C5C5C5C)))
+          ;; 16-byte v128 SIMD scan for '"'(0x22), '\'(0x5C), or control char < 0x20
+          (block $simd_tail
+            (loop $simd
+              (br_if $simd_tail (i32.gt_u (i32.add (local.get $p) (i32.const 16)) (local.get $e)))
+              (local.set $v (v128.load align=1 (local.get $p)))
               (local.set $m
-                (i64.and
-                  (i64.or
-                    (i64.or
-                      (i64.and (i64.sub (local.get $x1) (i64.const 0x0101010101010101))
-                               (i64.xor (local.get $x1) (i64.const -1)))
-                      (i64.and (i64.sub (local.get $x2) (i64.const 0x0101010101010101))
-                               (i64.xor (local.get $x2) (i64.const -1))))
-                    (i64.and (i64.sub (local.get $w) (i64.const 0x2020202020202020))
-                             (i64.xor (local.get $w) (i64.const -1))))
-                  (i64.const 0x8080808080808080)))
-              (if (i64.eqz (local.get $m))
+                (i8x16.bitmask
+                  (v128.or
+                    (v128.or
+                      (i8x16.eq (local.get $v) (local.get $v_qt))
+                      (i8x16.eq (local.get $v) (local.get $v_bs)))
+                    (i8x16.le_u (local.get $v) (local.get $v_ctl)))))
+              (if (i32.eqz (local.get $m))
                 (then
-                  (local.set $p (i32.add (local.get $p) (i32.const 8)))
-                  (br $swar)
+                  (local.set $p (i32.add (local.get $p) (i32.const 16)))
+                  (br $simd)
                 )
               )
-              (local.set $p (i32.add (local.get $p) (i32.wrap_i64 (i64.shr_u (i64.ctz (local.get $m)) (i64.const 3)))))
+              (local.set $p (i32.add (local.get $p) (i32.ctz (local.get $m))))
               (local.set $c (i32.load8_u (local.get $p)))
               (if (i32.eq (local.get $c) (i32.const 34))
                 (then
@@ -655,7 +702,7 @@
               (return (call $ndj_err (i32.const 232)))
             )
           )
-          ;; Tail byte-by-byte for final < 8 bytes
+          ;; Tail byte-by-byte for final < 16 bytes
           (if (i32.ge_u (local.get $p) (local.get $e))
             (then (return (call $ndj_err (i32.const 232))))
           )
