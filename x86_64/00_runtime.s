@@ -21,7 +21,7 @@
 .equ PAR_SHM_SIZE,      0x00201000  # 4 KiB header + 2 MiB deferred decl_ids (524,288)
 
 .equ STREAM_BUF_OFF,    0x42000000
-.equ STREAM_BUF_CAP,    0x01FFFFF0  # ~32 MiB max single line
+.equ STREAM_BUF_CAP,    0x01FFFFC0  # ~32 MiB max single line (64B guard slack)
 .equ READ_CHUNK_SIZE,   262144      # 256 KiB
 
 .section .bss
@@ -37,6 +37,8 @@ g_end_ts:           .quad 0, 0
 .globl g_str_ptr, g_name_cnt, g_level_cnt, g_expr_cnt
 .globl g_aux_ptr, g_decl_cnt, g_lctx_sp, g_lctx_gen
 .globl g_sp_a, g_sp_b, g_cache_epoch, g_trans_epoch, g_decl_mark, g_inst1_epoch, g_quot_init
+.globl g_trans_app_epoch, g_trans_expr_epoch, g_trans_app_cnt, g_trans_expr_cnt
+.globl g_trans_app_mask, g_trans_app_shift, g_trans_expr_mask
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
 .globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch
@@ -56,6 +58,13 @@ g_trans_epoch:      .long 0
 g_decl_mark:        .long 0
 g_inst1_epoch:      .long 0
 g_quot_init:        .long 0
+g_trans_app_epoch:  .long 0
+g_trans_expr_epoch: .long 0
+g_trans_app_cnt:    .long 0
+g_trans_expr_cnt:   .long 0
+g_trans_app_mask:   .long 0
+g_trans_app_shift:  .long 0
+g_trans_expr_mask:  .long 0
 g_name_ht_mask:     .long 0
 g_level_ht_mask:    .long 0
 g_expr_ht_mask:     .long 0
@@ -176,6 +185,10 @@ canary_offsets:
     .long 0x5BFFFFFC
     .long 0x6BFFFFFC
 .equ NUM_CANARIES, 17
+
+.align 16
+.Lc_rt_nl:
+    .fill 16, 1, 10
 
 .section .text
 
@@ -435,6 +448,13 @@ kernel_init:
     mov     dword ptr [rip + g_decl_mark],     0xFFFFFFFF
     mov     dword ptr [rip + g_inst1_epoch],   0x40000001
     mov     dword ptr [rip + g_quot_init],     0
+    mov     dword ptr [rip + g_trans_app_epoch],  1
+    mov     dword ptr [rip + g_trans_expr_epoch], 1
+    mov     dword ptr [rip + g_trans_app_cnt],    0
+    mov     dword ptr [rip + g_trans_expr_cnt],   0
+    mov     dword ptr [rip + g_trans_app_mask],   0xFFFF
+    mov     dword ptr [rip + g_trans_app_shift],  48
+    mov     dword ptr [rip + g_trans_expr_mask],  0xFFFF
     mov     dword ptr [rip + g_name_ht_mask],  0xFFFF
     mov     dword ptr [rip + g_level_ht_mask], 0xFFFF
     mov     dword ptr [rip + g_expr_ht_mask],  0x3FFFF
@@ -921,30 +941,59 @@ _start:
     je      .Lread_eof
 
     # Scan newly read bytes [buf + valid_len .. buf + valid_len + nread) for '\n'
+    # using 16-byte SSE2 pcmpeqb/pmovmskb/bsf (16x fewer iterations than byte loop)
     lea     r12, [r15 + STREAM_BUF_OFF] # line_start
     lea     r13, [r12 + rbx]            # cur
     lea     r14, [r13 + rax]            # end
+    # Zero 16 guard bytes past end for safe speculative loads
+    xor     edx, edx
+    mov     [r14], rdx
+    mov     [r14 + 8], rdx
+    movdqa  xmm0, [rip + .Lc_rt_nl]
 
-.Lscan_loop:
-    cmp     r13, r14
-    jae     .Lscan_done
-    cmp     byte ptr [r13], 10          # '\n'
-    jne     .Lscan_next
+.Lscan_sse:
+    lea     rax, [r13 + 16]
+    cmp     rax, r14
+    ja      .Lscan_tail
+    movdqu  xmm1, [r13]
+    pcmpeqb xmm1, xmm0
+    pmovmskb eax, xmm1
+    test    eax, eax
+    jnz     .Lscan_sse_hit
+    add     r13, 16
+    jmp     .Lscan_sse
 
+.Lscan_sse_hit:
+    bsf     eax, eax
+    add     r13, rax
     mov     rdi, r12                    # line_ptr
     mov     rsi, r13
     sub     rsi, r12                    # line_len
     call    ndj_process_line
     test    eax, eax
     jz      .Lprocess_fail
-
+    movdqa  xmm0, [rip + .Lc_rt_nl]
     inc     r13
     mov     r12, r13
-    jmp     .Lscan_loop
+    jmp     .Lscan_sse
 
-.Lscan_next:
+.Lscan_tail:
+    cmp     r13, r14
+    jae     .Lscan_done
+    cmp     byte ptr [r13], 10          # '\n'
+    jne     .Lscan_tail_next
+    mov     rdi, r12                    # line_ptr
+    mov     rsi, r13
+    sub     rsi, r12                    # line_len
+    call    ndj_process_line
+    test    eax, eax
+    jz      .Lprocess_fail
     inc     r13
-    jmp     .Lscan_loop
+    mov     r12, r13
+    jmp     .Lscan_tail
+.Lscan_tail_next:
+    inc     r13
+    jmp     .Lscan_tail
 
 .Lscan_done:
     # Shift remaining partial line [r12..r14) to STREAM_BUF_OFF
@@ -1191,9 +1240,11 @@ par_run_phase2:
 
 # Child worker main loop (never returns — exits via SYS_EXIT_GROUP)
 # On entry: r14 = g_par_shm, r12d = total_work, ebx = nworkers, rsp is 16B-aligned
+# Uses reverse-chunk guided scheduling (heaviest target-module decls at the end
+# of the corpus run FIRST to eliminate worker tail stragglers!).
 .Lpw_entry:
     mov     r13d, ebx
-    shl     r13d, 2                     # divisor = 4 * nworkers (>= 4)
+    shl     r13d, 3                     # divisor = 8 * nworkers (>= 8)
 .Lpw_outer:
     cmp     dword ptr [r14 + 4], 0      # err_flag set by peer?
     jne     .Lpw_exit_ok
@@ -1204,15 +1255,15 @@ par_run_phase2:
     sub     ecx, eax                    # rem = total_work - next_idx
     mov     eax, ecx
     xor     edx, edx
-    div     r13d                        # guided chunk = rem / (4 * nworkers)
-    cmp     eax, 4
-    jae     .Lpw_c_ge4
-    mov     eax, 4
-.Lpw_c_ge4:
-    cmp     eax, 64
-    jbe     .Lpw_c_le64
-    mov     eax, 64
-.Lpw_c_le64:
+    div     r13d                        # guided chunk = rem / (8 * nworkers)
+    cmp     eax, 1
+    jae     .Lpw_c_ge1
+    mov     eax, 1
+.Lpw_c_ge1:
+    cmp     eax, 16
+    jbe     .Lpw_c_le16
+    mov     eax, 16
+.Lpw_c_le16:
     mov     ecx, eax                    # chunk
     lock xadd [r14], eax                # eax = start
     cmp     eax, r12d
@@ -1227,7 +1278,10 @@ par_run_phase2:
     jae     .Lpw_outer
     cmp     dword ptr [r14 + 4], 0      # fast abort if peer errored
     jne     .Lpw_exit_ok
-    mov     edi, [r14 + 16 + rbx * 4]   # decl_id
+    mov     eax, r12d
+    dec     eax
+    sub     eax, ebx                    # rev_idx = total_work - 1 - idx
+    mov     edi, [r14 + 16 + rax * 4]   # decl_id (heaviest target-module decls first)
     call    par_verify_decl
     test    eax, eax
     jz      .Lpw_err

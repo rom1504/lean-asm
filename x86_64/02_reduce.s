@@ -12,8 +12,8 @@
 .equ LCTX_ARENA,        0x39000000
 .equ WORK_STACK_A_MAX,  0x3AFFFFF0
 
-.equ WHNF_SET_MASK,     0x7FFFE     # 524,287 sets * 2 ways * 16B
-.equ DEFEQ_SET_MASK,    0x7FFFE
+.equ WHNF_SET_MASK,     0x7FFF      # 32,768 sets * 2 ways * 16B = 1 MiB (L3-resident!)
+.equ DEFEQ_SET_MASK,    0x3FFF      # 16,384 sets * 2 ways * 16B = 512 KiB (L2/L3-resident!)
 
 .equ EXPR_BVAR,         0
 .equ EXPR_FVAR,         1
@@ -36,6 +36,22 @@
 .equ DECL_IND,          6
 .equ DECL_CTOR,         7
 .equ DECL_REC,          8
+
+.section .rodata
+.align 4
+.Lw_jt:
+    .long .Lw_rebuild - .Lw_jt          # 0: EXPR_BVAR
+    .long .Lw_fvar    - .Lw_jt          # 1: EXPR_FVAR
+    .long .Lw_rebuild - .Lw_jt          # 2: EXPR_SORT
+    .long .Lw_const   - .Lw_jt          # 3: EXPR_CONST
+    .long .Lw_app     - .Lw_jt          # 4: EXPR_APP
+    .long .Lw_lam     - .Lw_jt          # 5: EXPR_LAM
+    .long .Lw_rebuild - .Lw_jt          # 6: EXPR_FORALL
+    .long .Lw_let     - .Lw_jt          # 7: EXPR_LET
+    .long .Lw_rebuild - .Lw_jt          # 8: EXPR_LIT_NAT
+    .long .Lw_rebuild - .Lw_jt          # 9: EXPR_LIT_STR
+    .long .Lw_proj    - .Lw_jt          # 10: EXPR_PROJ
+    .long .Lw_mdata   - .Lw_jt          # 11: EXPR_MDATA
 
 .section .text
 
@@ -797,44 +813,58 @@ whnf_impl:
 .Lw_init_sp:
     mov     eax, [rip + g_sp_a]
     mov     [rbp - 48], eax             # sp_base
+    mov     dword ptr [rbp - 64], 0     # did_reduce = 0
+    jmp     .Lw_loop_entry
 
+.align 16
 .Lw_loop:
+    mov     dword ptr [rbp - 64], 1     # any return to .Lw_loop means a reduction occurred
+.Lw_loop_entry:
     mov     r8, r12
     shl     r8, 5
     mov     eax, [r15 + r8 + EXPR_ARENA]
-
-    cmp     eax, EXPR_MDATA
-    je      .Lw_mdata
+    # Hybrid hot-tag direct dispatch (avoids Ivy Bridge indirect-jump BTB thrash!)
     cmp     eax, EXPR_APP
     je      .Lw_app
-    cmp     eax, EXPR_LAM
-    je      .Lw_lam
-    cmp     eax, EXPR_LET
-    je      .Lw_let
-    cmp     eax, EXPR_FVAR
-    je      .Lw_fvar
-    cmp     eax, EXPR_PROJ
-    je      .Lw_proj
     cmp     eax, EXPR_CONST
     je      .Lw_const
-    jmp     .Lw_rebuild
+    cmp     eax, EXPR_LAM
+    je      .Lw_lam
+.Lw_dispatch:
+    lea     rcx, [rip + .Lw_jt]
+    movsxd  rdx, dword ptr [rcx + rax * 4]
+    add     rdx, rcx
+    jmp     rdx
 
+.align 16
 .Lw_mdata:
     mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
     jmp     .Lw_loop
 
+.align 16
 .Lw_app:
-    # Push arg onto Work Stack A
+    # Tight register-only App spine unwind loop (zero g_sp_a memory RMW per App!)
     mov     ecx, [rip + g_sp_a]
+.Lw_app_loop:
     cmp     ecx, WORK_STACK_A_MAX
     jae     .Lw_stack_oom
     mov     edx, [r15 + r8 + EXPR_ARENA + 8]    # arg
     mov     [r15 + rcx], edx
     add     ecx, 4
-    mov     [rip + g_sp_a], ecx
     mov     r12d, [r15 + r8 + EXPR_ARENA + 4]   # fn
-    jmp     .Lw_loop
+    mov     r8, r12
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA]
+    cmp     eax, EXPR_APP
+    je      .Lw_app_loop
+    mov     [rip + g_sp_a], ecx                 # flush g_sp_a ONCE at spine head!
+    cmp     eax, EXPR_CONST
+    je      .Lw_const
+    cmp     eax, EXPR_LAM
+    je      .Lw_lam
+    jmp     .Lw_dispatch
 
+.align 16
 .Lw_lam:
     # Batched beta reduction: peel up to 64 consecutive Lams while spine is non-empty!
     mov     ecx, [rip + g_sp_a]
@@ -872,6 +902,24 @@ whnf_impl:
     jmp     .Lw_lam_peel
 .Lw_lam_inst:
     mov     [rip + g_sp_a], ecx
+    # Fast-path closed body (lbr == 0) or direct BVar(j < k): zero call overhead!
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0
+    je      .Lw_lam_done_fast
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lw_lam_call_inst
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]    # bvar idx
+    cmp     eax, edx
+    jae     .Lw_lam_call_inst
+    mov     ecx, edx
+    dec     ecx
+    sub     ecx, eax
+    mov     r12d, [rsp + rcx * 4]
+.Lw_lam_done_fast:
+    add     rsp, 256
+    jmp     .Lw_loop
+.Lw_lam_call_inst:
     mov     edi, r12d
     mov     rsi, rsp
     # edx = k >= 1
@@ -1508,18 +1556,26 @@ whnf_impl:
     jmp     .Lw_rebuild
 
 .Lw_rebuild:
-    mov     ecx, [rip + g_sp_a]
+    # Fast-path: if no reduction occurred at all (stuck App spine), return orig_e
+    # directly and restore g_sp_a without calling expr_mk_app!
+    cmp     dword ptr [rbp - 64], 0
+    jne     .Lw_reb_go
+    mov     eax, [rbp - 48]
+    mov     [rip + g_sp_a], eax
+    mov     r12d, [rbp - 40]
+    jmp     .Lw_reb_done
+.Lw_reb_go:
+    mov     r13d, [rip + g_sp_a]
     mov     ebx, [rbp - 48]                             # sp_base
+    mov     [rip + g_sp_a], ebx                         # expr_mk_app never uses g_sp_a
 .Lw_reb_loop:
-    cmp     ecx, ebx
+    cmp     r13d, ebx
     jbe     .Lw_reb_done
-    sub     ecx, 4
-    mov     [rip + g_sp_a], ecx
-    mov     esi, [r15 + rcx]
+    sub     r13d, 4
+    mov     esi, [r15 + r13]
     mov     edi, r12d
     call    expr_mk_app
     mov     r12d, eax
-    mov     ecx, [rip + g_sp_a]
     jmp     .Lw_reb_loop
 
 .Lw_reb_done:

@@ -11,7 +11,7 @@
 .equ DECL_ARENA,        0x32800000
 .equ ENV_HT,            0x34800000
 .equ INFER_CACHE,       0x36000000
-.equ INFER_SET_MASK,    0x7FFFE     # 524,287 sets * 2 ways * 16B = 16 MiB
+.equ INFER_SET_MASK,    0x7FFF      # 32,768 sets * 2 ways * 16B = 1 MiB (L3-resident!)
 .equ SUBST_CACHE,       0x38000000
 .equ LCTX_ARENA,        0x39000000
 
@@ -2586,13 +2586,13 @@ par_verify_decl:
     test    ecx, ecx
     jz      .Lpvd_ok
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 12500000
+    cmp     eax, 22000000
     ja      .Lpvd_reclaim
-    lea     edx, [ecx + 131072]
+    lea     edx, [ecx + 65536]
     cmp     eax, edx
     ja      .Lpvd_reclaim
     mov     eax, [rip + g_aux_ptr]
-    cmp     eax, 0x31800000
+    cmp     eax, 0x5B000000
     ja      .Lpvd_reclaim
     mov     edx, [rip + g_par_base_aux_ptr]
     add     edx, 0x00400000

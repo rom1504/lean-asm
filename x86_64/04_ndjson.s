@@ -96,6 +96,10 @@ k_instImplicit:     .ascii "instImplicit"
 k_lift:             .ascii "lift"
 k_ind:              .ascii "ind"
 
+.align 16
+.Lc_ndj_quote:      .fill 16, 1, 0x22
+.Lc_ndj_bslash:     .fill 16, 1, 0x5C
+
 .section .text
 
 # -----------------------------------------------------------------------------
@@ -164,12 +168,44 @@ j_peek:
     ret
 
 # j_parse_u64() -> rax
+# H4C Gold 4-digit SWAR decimal parser (zero XMM-to-GPR crossings!)
+.align 16
 j_parse_u64:
+    mov     rsi, [rip + g_jp]
+    mov     rcx, [rip + g_je]
+    cmp     rsi, rcx
+    jae     .Ljpu_zero
+    cmp     byte ptr [rsi], ' '
+    ja      .Ljpu_go
     call    j_skip_ws
     mov     rsi, [rip + g_jp]
     mov     rcx, [rip + g_je]
-    xor     eax, eax
-.Ljpu_loop:
+.Ljpu_go:
+    lea     rax, [rsi + 4]
+    cmp     rax, rcx
+    ja      .Ljpu_short
+    mov     eax, [rsi]
+    mov     edx, eax
+    sub     edx, 0x30303030
+    mov     r8d, 0x39393939
+    sub     r8d, eax
+    or      r8d, edx
+    test    r8d, 0x80808080
+    jnz     .Ljpu_short
+    # 4 digits in parallel!
+    and     eax, 0x0F0F0F0F
+    mov     edx, eax
+    and     edx, 0x00FF00FF             # [d0, d2]
+    shr     eax, 8
+    and     eax, 0x00FF00FF             # [d1, d3]
+    imul    edx, edx, 10
+    add     eax, edx                    # [d0*10+d1, d2*10+d3]
+    movzx   edx, ax
+    shr     eax, 16
+    imul    edx, edx, 100
+    add     rax, rdx                    # 4-digit value
+    add     rsi, 4
+.Ljpu_more:
     cmp     rsi, rcx
     jae     .Ljpu_done
     movzx   edx, byte ptr [rsi]
@@ -179,9 +215,111 @@ j_parse_u64:
     imul    rax, rax, 10
     add     rax, rdx
     inc     rsi
-    jmp     .Ljpu_loop
+    jmp     .Ljpu_more
+.Ljpu_short:
+    xor     eax, eax
+    cmp     rsi, rcx
+    jae     .Ljpu_done
+    movzx   edx, byte ptr [rsi]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .Ljpu_done
+    mov     eax, edx
+    inc     rsi
+    cmp     rsi, rcx
+    jae     .Ljpu_done
+    movzx   edx, byte ptr [rsi]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .Ljpu_done
+    lea     eax, [eax + eax * 4]
+    lea     eax, [edx + eax * 2]
+    inc     rsi
+    cmp     rsi, rcx
+    jae     .Ljpu_done
+    movzx   edx, byte ptr [rsi]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .Ljpu_done
+    lea     eax, [eax + eax * 4]
+    lea     eax, [edx + eax * 2]
+    inc     rsi
 .Ljpu_done:
     mov     [rip + g_jp], rsi
+    ret
+.Ljpu_zero:
+    xor     eax, eax
+    ret
+
+# fast_parse_u32: r12 = ptr (in/out), r13 = end -> eax = u32, CF=1 if no digit
+# Pure-GPR 4-digit SWAR decimal parser with zero g_jp memory traffic.
+.align 16
+fast_parse_u32:
+    lea     rax, [r12 + 4]
+    cmp     rax, r13
+    ja      .Lfpu_short
+    mov     eax, [r12]
+    mov     ecx, eax
+    sub     ecx, 0x30303030
+    mov     edx, 0x39393939
+    sub     edx, eax
+    or      edx, ecx
+    test    edx, 0x80808080
+    jnz     .Lfpu_short
+    and     eax, 0x0F0F0F0F
+    mov     ecx, eax
+    and     ecx, 0x00FF00FF
+    shr     eax, 8
+    and     eax, 0x00FF00FF
+    imul    ecx, ecx, 10
+    add     eax, ecx
+    movzx   ecx, ax
+    shr     eax, 16
+    imul    ecx, ecx, 100
+    add     eax, ecx
+    add     r12, 4
+.Lfpu_more:
+    cmp     r12, r13
+    jae     .Lfpu_ok
+    movzx   ecx, byte ptr [r12]
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .Lfpu_ok
+    lea     eax, [eax + eax * 4]
+    lea     eax, [ecx + eax * 2]
+    inc     r12
+    jmp     .Lfpu_more
+.Lfpu_short:
+    cmp     r12, r13
+    jae     .Lfpu_fail
+    movzx   eax, byte ptr [r12]
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .Lfpu_fail
+    inc     r12
+    cmp     r12, r13
+    jae     .Lfpu_ok
+    movzx   ecx, byte ptr [r12]
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .Lfpu_ok
+    lea     eax, [eax + eax * 4]
+    lea     eax, [ecx + eax * 2]
+    inc     r12
+    cmp     r12, r13
+    jae     .Lfpu_ok
+    movzx   ecx, byte ptr [r12]
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .Lfpu_ok
+    lea     eax, [eax + eax * 4]
+    lea     eax, [ecx + eax * 2]
+    inc     r12
+.Lfpu_ok:
+    clc
+    ret
+.Lfpu_fail:
+    stc
     ret
 
 # j_parse_bool() -> eax (1=true, 0=false)
@@ -215,15 +353,55 @@ hex_nibble:
     ret
 
 # j_parse_str_to_scratch() -> eax (byte length in r15 + STR_SCRATCH, or -1 on err)
+# H4C Gold 16-byte SSE2 pcmpeqb/pmovmskb string scanner + scalar tail!
+.align 16
 j_parse_str_to_scratch:
+    mov     rsi, [rip + g_jp]
+    mov     rcx, [rip + g_je]
+    cmp     rsi, rcx
+    jae     .Ljps_expect
+    cmp     byte ptr [rsi], '"'
+    jne     .Ljps_expect
+    inc     rsi
+    jmp     .Ljps_start
+.Ljps_expect:
     mov     dil, '"'
     call    j_expect
     test    eax, eax
     jz      .Ljps_err
     mov     rsi, [rip + g_jp]
     mov     rcx, [rip + g_je]
+.Ljps_start:
     lea     rdi, [r15 + STR_SCRATCH]
     xor     r8d, r8d                    # out_len
+    movdqa  xmm0, [rip + .Lc_ndj_quote]
+    movdqa  xmm1, [rip + .Lc_ndj_bslash]
+.Ljps_sse:
+    lea     rax, [rsi + 16]
+    cmp     rax, rcx
+    ja      .Ljps_loop
+    movdqu  xmm2, [rsi]
+    movdqa  xmm3, xmm2
+    movdqa  xmm4, xmm2
+    pcmpeqb xmm3, xmm0                  # == '"'
+    pcmpeqb xmm4, xmm1                  # == '\\'
+    por     xmm3, xmm4
+    pmovmskb eax, xmm3
+    movdqu  [rdi + r8], xmm2            # speculative 16B copy into STR_SCRATCH
+    test    eax, eax
+    jnz     .Ljps_sse_hit
+    add     rsi, 16
+    add     r8d, 16
+    jmp     .Ljps_sse
+.Ljps_sse_hit:
+    bsf     eax, eax
+    add     rsi, rax
+    add     r8d, eax
+    movzx   eax, byte ptr [rsi]
+    inc     rsi
+    cmp     al, '"'
+    je      .Ljps_done
+    jmp     .Ljps_esc
 .Ljps_loop:
     cmp     rsi, rcx
     jae     .Ljps_err
@@ -2054,8 +2232,397 @@ ndj_process_line:
     push    r12
     push    r13
     push    r14
-    sub     rsp, 16
+    sub     rsp, 32
+    # Save original line_ptr / line_len in [rbp-40] / [rbp-48] for fallback
+    mov     [rbp - 40], rdi
+    mov     [rbp - 48], rsi
 
+    # Fast-paths for the 5 dominant lean4export v3.1.0 line formats (>95% of corpus!)
+    # Any byte mismatch falls through cleanly to .Lnpl_slow (general JSON parser).
+    cmp     rsi, 14
+    jb      .Lnpl_slow
+    lea     r13, [rdi + rsi]            # r13 = end_ptr
+    mov     rax, [rdi]
+
+    # --- Fast path 1: {"app":{"arg":<u32>,"fn":<u32>},"ie":<u32>} ---
+    mov     rcx, 0x7B3A22707061227B     # {"app":{
+    cmp     rax, rcx
+    jne     .Lfp_chk_in
+    cmp     dword ptr [rdi + 8], 0x67726122  # "arg
+    jne     .Lnpl_slow
+    cmp     word ptr [rdi + 12], 0x3A22      # ":
+    jne     .Lnpl_slow
+    lea     r12, [rdi + 14]
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     ebx, eax                    # arg_idx
+    lea     rax, [r12 + 14]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x6E66222C      # ,"fn
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x3A22       # ":
+    jne     .Lnpl_slow
+    add     r12, 6
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     r14d, eax                   # fn_idx
+    lea     rax, [r12 + 8]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x69222C7D      # },"i
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x2265       # e"
+    jne     .Lnpl_slow
+    cmp     byte ptr [r12 + 6], ':'
+    jne     .Lnpl_slow
+    add     r12, 7
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    cmp     byte ptr [r12], '}'
+    jne     .Lnpl_slow
+    mov     r12d, eax                   # ie_idx
+    mov     edi, [r15 + r14 * 4 + EXPR_MAP]
+    mov     esi, [r15 + rbx * 4 + EXPR_MAP]
+    call    expr_mk_app
+    mov     [r15 + r12 * 4 + EXPR_MAP], eax
+    mov     eax, 1
+    jmp     .Lnpl_ret
+
+.Lfp_chk_in:
+    # --- Fast path 2: {"in":<u32>,"str":{"pre":<u32>,"str":"<no-esc>"}} ---
+    cmp     eax, 0x6E69227B             # {"in
+    jne     .Lfp_chk_bvar
+    cmp     word ptr [rdi + 4], 0x3A22  # ":
+    jne     .Lnpl_slow
+    lea     r12, [rdi + 6]
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     ebx, eax                    # in_idx
+    lea     rax, [r12 + 24]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    mov     rcx, 0x7B3A22727473222C     # ,"str":{
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    cmp     dword ptr [r12 + 8], 0x65727022  # "pre
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 12], 0x3A22      # ":
+    jne     .Lnpl_slow
+    add     r12, 14
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     r14d, eax                   # pre_idx
+    lea     rax, [r12 + 11]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    mov     rcx, 0x223A22727473222C     # ,"str":"
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    add     r12, 8
+    mov     rdx, r12                    # str_start
+    movdqa  xmm0, [rip + .Lc_ndj_quote]
+    movdqa  xmm1, [rip + .Lc_ndj_bslash]
+.Lfp_in_sse:
+    lea     rax, [r12 + 16]
+    cmp     rax, r13
+    ja      .Lfp_in_tail
+    movdqu  xmm2, [r12]
+    movdqa  xmm3, xmm2
+    pcmpeqb xmm2, xmm0
+    pcmpeqb xmm3, xmm1
+    por     xmm2, xmm3
+    pmovmskb eax, xmm2
+    test    eax, eax
+    jnz     .Lfp_in_hit
+    add     r12, 16
+    jmp     .Lfp_in_sse
+.Lfp_in_hit:
+    bsf     eax, eax
+    add     r12, rax
+    cmp     byte ptr [r12], '"'
+    jne     .Lnpl_slow                  # backslash escape -> general parser
+    jmp     .Lfp_in_end
+.Lfp_in_tail:
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    movzx   eax, byte ptr [r12]
+    cmp     al, '"'
+    je      .Lfp_in_end
+    cmp     al, '\\'
+    je      .Lnpl_slow
+    inc     r12
+    jmp     .Lfp_in_tail
+.Lfp_in_end:
+    lea     rax, [r12 + 3]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     word ptr [r12 + 1], 0x7D7D  # }}
+    jne     .Lnpl_slow
+    mov     rdi, rdx                    # str_start
+    mov     rsi, r12
+    sub     rsi, rdx                    # str_len
+    call    str_intern
+    mov     edi, [r15 + r14 * 4 + NAME_MAP]
+    mov     esi, eax
+    call    name_mk_str
+    mov     [r15 + rbx * 4 + NAME_MAP], eax
+    mov     eax, 1
+    jmp     .Lnpl_ret
+
+.Lfp_chk_bvar:
+    # --- Fast path 3: {"bvar":<u32>,"ie":<u32>} ---
+    mov     rcx, 0x3A2272617662227B     # {"bvar":
+    cmp     rax, rcx
+    jne     .Lfp_chk_const
+    lea     r12, [rdi + 8]
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     ebx, eax                    # bvar_idx
+    lea     rax, [r12 + 7]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x6569222C      # ,"ie
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x3A22       # ":
+    jne     .Lnpl_slow
+    add     r12, 6
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    cmp     byte ptr [r12], '}'
+    jne     .Lnpl_slow
+    mov     r14d, eax                   # ie_idx
+    mov     edi, ebx
+    call    expr_mk_bvar
+    mov     [r15 + r14 * 4 + EXPR_MAP], eax
+    mov     eax, 1
+    jmp     .Lnpl_ret
+
+.Lfp_chk_const:
+    # --- Fast path 4: {"const":{"name":<u32>,"us":[...]},"ie":<u32>} ---
+    mov     rcx, 0x2274736E6F63227B     # {"const"
+    cmp     rax, rcx
+    jne     .Lfp_chk_lam
+    cmp     rsi, 28
+    jb      .Lnpl_slow
+    mov     rcx, 0x22656D616E227B3A     # :{"name"
+    cmp     [rdi + 8], rcx
+    jne     .Lnpl_slow
+    cmp     byte ptr [rdi + 16], ':'
+    jne     .Lnpl_slow
+    lea     r12, [rdi + 17]
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     ebx, eax                    # name_idx
+    lea     rax, [r12 + 10]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x7375222C      # ,"us
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x3A22       # ":
+    jne     .Lnpl_slow
+    cmp     byte ptr [r12 + 6], '['
+    jne     .Lnpl_slow
+    add     r12, 7
+    xor     r14d, r14d                  # us_len = 0
+    cmp     byte ptr [r12], ']'
+    je      .Lfp_const_us_done
+.Lfp_const_us_lp:
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     edx, [r15 + rax * 4 + LEVEL_MAP]
+    lea     ecx, [r14d * 4 + ARR_SCRATCH]
+    mov     [r15 + rcx], edx
+    inc     r14d
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    cmp     byte ptr [r12], ','
+    jne     .Lfp_const_us_chk
+    inc     r12
+    jmp     .Lfp_const_us_lp
+.Lfp_const_us_chk:
+    cmp     byte ptr [r12], ']'
+    jne     .Lnpl_slow
+.Lfp_const_us_done:
+    inc     r12                         # skip ']'
+    lea     rax, [r12 + 8]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x69222C7D      # },"i
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x2265       # e"
+    jne     .Lnpl_slow
+    cmp     byte ptr [r12 + 6], ':'
+    jne     .Lnpl_slow
+    add     r12, 7
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    cmp     byte ptr [r12], '}'
+    jne     .Lnpl_slow
+    mov     r12d, eax                   # ie_idx
+    xor     esi, esi                    # us_off = 0
+    test    r14d, r14d
+    jz      .Lfp_const_mk
+    mov     edi, r14d
+    call    aux_alloc
+    mov     esi, eax
+    xor     ecx, ecx
+.Lfp_const_cp:
+    lea     edx, [ecx * 4 + ARR_SCRATCH]
+    mov     r8d, [r15 + rdx]
+    lea     edx, [esi + ecx * 4]
+    mov     [r15 + rdx], r8d
+    inc     ecx
+    cmp     ecx, r14d
+    jb      .Lfp_const_cp
+.Lfp_const_mk:
+    mov     edi, [r15 + rbx * 4 + NAME_MAP]
+    mov     edx, r14d
+    call    expr_mk_const
+    mov     [r15 + r12 * 4 + EXPR_MAP], eax
+    mov     eax, 1
+    jmp     .Lnpl_ret
+
+.Lfp_chk_lam:
+    # --- Fast path 5: {"lam":{"binderInfo":"...","body":<u32>,"name":<u32>,"type":<u32>},"ie":<u32>} ---
+    #                  {"forallE":{"binderInfo":"...","body":<u32>,"name":<u32>,"type":<u32>},"ie":<u32>}
+    mov     rcx, 0x7B3A226D616C227B     # {"lam":{
+    cmp     rax, rcx
+    je      .Lfp_is_lam
+    mov     rcx, 0x6C6C61726F66227B     # {"forall
+    cmp     rax, rcx
+    jne     .Lnpl_slow
+    cmp     rsi, 56
+    jb      .Lnpl_slow
+    cmp     dword ptr [rdi + 8], 0x7B3A2245  # E":{
+    jne     .Lnpl_slow
+    mov     dword ptr [rbp - 52], 1     # is_forall = 1
+    lea     r12, [rdi + 12]
+    jmp     .Lfp_binder_bi
+.Lfp_is_lam:
+    cmp     rsi, 52
+    jb      .Lnpl_slow
+    mov     dword ptr [rbp - 52], 0     # is_forall = 0
+    lea     r12, [rdi + 8]
+.Lfp_binder_bi:
+    mov     rcx, 0x497265646E696222     # "binderI
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    cmp     dword ptr [r12 + 8], 0x226F666E  # nfo"
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 12], 0x223A      # :"
+    jne     .Lnpl_slow
+    add     r12, 14
+    movzx   eax, byte ptr [r12]
+    cmp     al, 'd'
+    je      .Lfp_bi_def
+    cmp     al, 's'
+    je      .Lfp_bi_strict
+    cmp     al, 'i'
+    jne     .Lnpl_slow
+    cmp     byte ptr [r12 + 1], 'm'
+    je      .Lfp_bi_imp
+    cmp     byte ptr [r12 + 1], 'n'
+    jne     .Lnpl_slow
+    # instImplicit" (13 bytes)
+    cmp     byte ptr [r12 + 12], '"'
+    jne     .Lnpl_slow
+    add     r12, 13
+    mov     dword ptr [rbp - 56], 3
+    jmp     .Lfp_binder_body
+.Lfp_bi_def:
+    # default" (8 bytes)
+    cmp     byte ptr [r12 + 7], '"'
+    jne     .Lnpl_slow
+    add     r12, 8
+    mov     dword ptr [rbp - 56], 0
+    jmp     .Lfp_binder_body
+.Lfp_bi_imp:
+    # implicit" (9 bytes)
+    cmp     byte ptr [r12 + 8], '"'
+    jne     .Lnpl_slow
+    add     r12, 9
+    mov     dword ptr [rbp - 56], 1
+    jmp     .Lfp_binder_body
+.Lfp_bi_strict:
+    # strictImplicit" (15 bytes)
+    cmp     byte ptr [r12 + 14], '"'
+    jne     .Lnpl_slow
+    add     r12, 15
+    mov     dword ptr [rbp - 56], 2
+.Lfp_binder_body:
+    lea     rax, [r12 + 28]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    mov     rcx, 0x3A2279646F62222C     # ,"body":
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    add     r12, 8
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     ebx, eax                    # body_idx
+    lea     rax, [r12 + 20]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    mov     rcx, 0x3A22656D616E222C     # ,"name":
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    add     r12, 8
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     r14d, eax                   # name_idx
+    lea     rax, [r12 + 16]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    mov     rcx, 0x3A2265707974222C     # ,"type":
+    cmp     [r12], rcx
+    jne     .Lnpl_slow
+    add     r12, 8
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    mov     [rbp - 60], eax             # type_idx
+    lea     rax, [r12 + 8]
+    cmp     rax, r13
+    ja      .Lnpl_slow
+    cmp     dword ptr [r12], 0x69222C7D      # },"i
+    jne     .Lnpl_slow
+    cmp     word ptr [r12 + 4], 0x2265       # e"
+    jne     .Lnpl_slow
+    cmp     byte ptr [r12 + 6], ':'
+    jne     .Lnpl_slow
+    add     r12, 7
+    call    fast_parse_u32
+    jc      .Lnpl_slow
+    cmp     r12, r13
+    jae     .Lnpl_slow
+    cmp     byte ptr [r12], '}'
+    jne     .Lnpl_slow
+    mov     r12d, eax                   # ie_idx
+    mov     edi, [r15 + r14 * 4 + NAME_MAP]
+    mov     eax, [rbp - 60]
+    mov     esi, [r15 + rax * 4 + EXPR_MAP]
+    mov     edx, [r15 + rbx * 4 + EXPR_MAP]
+    mov     ecx, [rbp - 56]             # binfo
+    cmp     dword ptr [rbp - 52], 0
+    jne     .Lfp_mk_forall
+    call    expr_mk_lam
+    jmp     .Lfp_binder_st
+.Lfp_mk_forall:
+    call    expr_mk_forall
+.Lfp_binder_st:
+    mov     [r15 + r12 * 4 + EXPR_MAP], eax
+    mov     eax, 1
+    jmp     .Lnpl_ret
+
+.Lnpl_slow:
+    mov     rdi, [rbp - 40]
+    mov     rsi, [rbp - 48]
     mov     [rip + g_jp], rdi
     add     rdi, rsi
     mov     [rip + g_je], rdi
@@ -2439,7 +3006,7 @@ ndj_process_line:
 .Lnpl_fail:
     xor     eax, eax
 .Lnpl_ret:
-    add     rsp, 16
+    add     rsp, 32
     pop     r14
     pop     r13
     pop     r12
