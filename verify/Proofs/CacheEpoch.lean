@@ -106,21 +106,21 @@ private theorem boolToU32_or_eq (p q : Bool) :
   leaves globals unchanged.
 -/
 theorem cache_epoch_for_spec
-    (a b : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 100 rawBody_cache_epoch_for [a, b] globals mem =
+    (a b : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 100 rawBody_cache_epoch_for [a, b] globals mem =
       some ([if decide (a < globals GlobalId.g_decl_mark) &&
                 decide (b < globals GlobalId.g_decl_mark)
              then persistentEpoch globals
              else transientEpoch globals], globals, mem) := by
-  unfold execRaw persistentEpoch transientEpoch
+  unfold byteExecRaw persistentEpoch transientEpoch
   rw [decode_cache_epoch_for]
-  simp only [evalInstrs, evalInstr, setAt, initLocals, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, setAt, initLocals, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
     beq_self_eq_true, show (0 == 2) = false by rfl,
     show (1 == 2) = false by rfl, Bool.false_eq_true, ↓reduceIte,
     boolToU32_and_ne_zero]
   by_cases h : a < globals GlobalId.g_decl_mark ∧ b < globals GlobalId.g_decl_mark
-  · simp only [h.1, h.2, decide_true, Bool.and_self, ↓reduceIte, evalInstrs, evalInstr]
+  · simp only [h.1, h.2, decide_true, Bool.and_self, ↓reduceIte, byteEvalInstrs, byteEvalInstr]
   · have hfalse : (decide (a < globals GlobalId.g_decl_mark) &&
                    decide (b < globals GlobalId.g_decl_mark)) = false := by
       cases ha : decide (a < globals GlobalId.g_decl_mark)
@@ -128,7 +128,7 @@ theorem cache_epoch_for_spec
       · cases hb : decide (b < globals GlobalId.g_decl_mark)
         · rfl
         · exfalso; exact h ⟨of_decide_eq_true ha, of_decide_eq_true hb⟩
-    simp only [hfalse, Bool.false_eq_true, ↓reduceIte, evalInstrs]
+    simp only [hfalse, Bool.false_eq_true, ↓reduceIte, byteEvalInstrs]
 
 /--
   Non-collision theorem directly on actual `$cache_epoch_for` Wasm bytecode:
@@ -136,12 +136,12 @@ theorem cache_epoch_for_spec
   (`¬(a2 < mark2 ∧ b2 < mark2)`) can NEVER obtain equal epoch tags.
 -/
 theorem cache_epoch_no_collision
-    (a1 b1 a2 b2 : UInt32) (g1 g2 : Nat → UInt32) (m1 m2 : Mem)
+    (a1 b1 a2 b2 : UInt32) (g1 g2 : Nat → UInt32) (m1 m2 : ByteMem)
     (ep1 ep2 : UInt32)
     (hpers : a1 < g1 GlobalId.g_decl_mark ∧ b1 < g1 GlobalId.g_decl_mark)
     (htrans : ¬(a2 < g2 GlobalId.g_decl_mark ∧ b2 < g2 GlobalId.g_decl_mark))
-    (h1 : execRaw kernelEnv 100 rawBody_cache_epoch_for [a1, b1] g1 m1 = some ([ep1], g1, m1))
-    (h2 : execRaw kernelEnv 100 rawBody_cache_epoch_for [a2, b2] g2 m2 = some ([ep2], g2, m2)) :
+    (h1 : byteExecRaw kernelEnv 100 rawBody_cache_epoch_for [a1, b1] g1 m1 = some ([ep1], g1, m1))
+    (h2 : byteExecRaw kernelEnv 100 rawBody_cache_epoch_for [a2, b2] g2 m2 = some ([ep2], g2, m2)) :
     ep1 ≠ ep2 := by
   rw [cache_epoch_for_spec] at h1 h2
   have hp : (decide (a1 < g1 GlobalId.g_decl_mark) && decide (b1 < g1 GlobalId.g_decl_mark)) = true := by
@@ -163,13 +163,13 @@ theorem cache_epoch_no_collision
   and `[0]` otherwise; leaves globals and memory unchanged.
 -/
 theorem cache_epoch_valid_spec
-    (ep : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 100 rawBody_cache_epoch_valid [ep] globals mem =
+    (ep : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 100 rawBody_cache_epoch_valid [ep] globals mem =
       some ([boolToU32 ((ep == persistentEpoch globals) || (ep == transientEpoch globals))],
             globals, mem) := by
-  unfold execRaw persistentEpoch transientEpoch
+  unfold byteExecRaw persistentEpoch transientEpoch
   rw [decode_cache_epoch_valid]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, boolToU32_or_eq]
 
 /--
@@ -177,10 +177,10 @@ theorem cache_epoch_valid_spec
   accepted (`[1]`) by `$cache_epoch_valid` in the same global state.
 -/
 theorem cache_epoch_for_always_valid
-    (a b : UInt32) (globals : Nat → UInt32) (mem : Mem) :
+    (a b : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
     ∃ ep,
-      execRaw kernelEnv 100 rawBody_cache_epoch_for [a, b] globals mem = some ([ep], globals, mem) ∧
-      execRaw kernelEnv 100 rawBody_cache_epoch_valid [ep] globals mem = some ([1], globals, mem) := by
+      byteExecRaw kernelEnv 100 rawBody_cache_epoch_for [a, b] globals mem = some ([ep], globals, mem) ∧
+      byteExecRaw kernelEnv 100 rawBody_cache_epoch_valid [ep] globals mem = some ([1], globals, mem) := by
   rw [cache_epoch_for_spec]
   refine ⟨_, rfl, ?_⟩
   rw [cache_epoch_valid_spec]

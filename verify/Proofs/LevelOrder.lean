@@ -391,13 +391,13 @@ private theorem eff_add_zero (x : UInt32) : effectiveAddr x 0 = some x := by
   simp [h0, hx]
 
 /-- Monotone extension of a `LevelArena` (new nodes may be allocated, existing nodes keep their denotation). -/
-def ArenaExtends {m1 m2 : Mem} (A : LevelArena m1) (A' : LevelArena m2) : Prop :=
+def ArenaExtends {m1 m2 : ByteMem} (A : LevelArena m1) (A' : LevelArena m2) : Prop :=
   ∀ id, A.valid id → A'.valid id ∧ A'.denote id = A.denote id
 
-theorem ArenaExtends.refl {m : Mem} (A : LevelArena m) : ArenaExtends A A :=
+theorem ArenaExtends.refl {m : ByteMem} (A : LevelArena m) : ArenaExtends A A :=
   fun _ h => ⟨h, rfl⟩
 
-theorem ArenaExtends.trans {m1 m2 m3 : Mem}
+theorem ArenaExtends.trans {m1 m2 m3 : ByteMem}
     {A1 : LevelArena m1} {A2 : LevelArena m2} {A3 : LevelArena m3}
     (h12 : ArenaExtends A1 A2) (h23 : ArenaExtends A2 A3) : ArenaExtends A1 A3 := by
   intro id h1
@@ -433,7 +433,7 @@ private theorem nodup_length_le_bound : ∀ (N : Nat) (xs : List Nat),
       exact Nat.le_trans (nodup_length_le_bound N xs hnd hlt') (Nat.le_succ N)
 
 /-- Collect the chain of `UInt32.toNat` IDs along outer `Succ` nodes in a `LevelArena`. -/
-private def succChain {mem : Mem} (A : LevelArena mem) :
+private def succChain {mem : ByteMem} (A : LevelArena mem) :
     (k : Nat) → (id : UInt32) → A.valid id → (A.denote id).succOffset = k → List Nat
   | 0, id, _, _ => [id.toNat]
   | k + 1, id, hval, hoff =>
@@ -453,7 +453,7 @@ private def succChain {mem : Mem} (A : LevelArena mem) :
     | .imax _ _ => False.elim (by simp [hden, MathLevel.succOffset] at hoff)
     | .param _ => False.elim (by simp [hden, MathLevel.succOffset] at hoff)
 
-private theorem succChain_length {mem : Mem} (A : LevelArena mem) :
+private theorem succChain_length {mem : ByteMem} (A : LevelArena mem) :
     ∀ k id hval hoff, (succChain A k id hval hoff).length = k + 1
   | 0, _, _, _ => rfl
   | k + 1, id, hval, hoff => by
@@ -462,7 +462,7 @@ private theorem succChain_length {mem : Mem} (A : LevelArena mem) :
     · simp only [List.length_cons, succChain_length]
     all_goals (rename_i hden; simp [hden, MathLevel.succOffset] at hoff)
 
-private theorem succChain_mem_spec {mem : Mem} (A : LevelArena mem) :
+private theorem succChain_mem_spec {mem : ByteMem} (A : LevelArena mem) :
     ∀ k id hval hoff x, x ∈ succChain A k id hval hoff →
       ∃ y : UInt32, y.toNat = x ∧ A.valid y ∧ (A.denote y).succOffset ≤ k
   | 0, id, hval, hoff, x, hx => by
@@ -478,7 +478,7 @@ private theorem succChain_mem_spec {mem : Mem} (A : LevelArena mem) :
         exact ⟨y, hy, hvy, by omega⟩
     all_goals (rename_i hden; simp [hden, MathLevel.succOffset] at hoff)
 
-private theorem succChain_nodup {mem : Mem} (A : LevelArena mem) :
+private theorem succChain_nodup {mem : ByteMem} (A : LevelArena mem) :
     ∀ k id hval hoff, (succChain A k id hval hoff).Nodup
   | 0, _, _, _ => by simp [succChain]
   | k + 1, id, hval, hoff => by
@@ -494,7 +494,7 @@ private theorem succChain_nodup {mem : Mem} (A : LevelArena mem) :
     all_goals (rename_i hden; simp [hden, MathLevel.succOffset] at hoff)
 
 /-- Every valid node in a `LevelArena` has `succOffset < Kernel.levelMaxEntries` (hence `< 2^32`, no 32-bit wrap!). -/
-theorem LevelArena.succOffset_lt {mem : Mem} (A : LevelArena mem) (id : UInt32) (hval : A.valid id) :
+theorem LevelArena.succOffset_lt {mem : ByteMem} (A : LevelArena mem) (id : UInt32) (hval : A.valid id) :
     (A.denote id).succOffset < Kernel.levelMaxEntries := by
   let xs := succChain A (A.denote id).succOffset id hval rfl
   have hnd : xs.Nodup := succChain_nodup A _ id hval rfl
@@ -506,61 +506,61 @@ theorem LevelArena.succOffset_lt {mem : Mem} (A : LevelArena mem) (id : UInt32) 
   rw [succChain_length] at hlen
   omega
 
-/-- Append inversion for `evalInstrs`. -/
-theorem evalInstrs_append_elim {env : ModuleEnv} {xs ys : List Instr} :
-    ∀ {fuel : Nat} {st : State} {ctrl : Control} {st' : State},
-      evalInstrs env fuel (xs ++ ys) st = .ok ctrl st' →
-      (ctrl ≠ .normal ∧ evalInstrs env fuel xs st = .ok ctrl st') ∨
+/-- Append inversion for `byteEvalInstrs`. -/
+theorem byteEvalInstrs_append_elim {env : ModuleEnv} {xs ys : List Instr} :
+    ∀ {fuel : Nat} {st : ByteState} {ctrl : Control} {st' : ByteState},
+      byteEvalInstrs env fuel (xs ++ ys) st = .ok ctrl st' →
+      (ctrl ≠ .normal ∧ byteEvalInstrs env fuel xs st = .ok ctrl st') ∨
       (∃ st1 f2, f2 ≤ fuel ∧
-        evalInstrs env fuel xs st = .ok .normal st1 ∧
-        evalInstrs env f2 ys st1 = .ok ctrl st') := by
+        byteEvalInstrs env fuel xs st = .ok .normal st1 ∧
+        byteEvalInstrs env f2 ys st1 = .ok ctrl st') := by
   induction xs with
   | nil =>
     intro fuel st ctrl st' h
     cases fuel with
-    | zero => simp [evalInstrs] at h
+    | zero => simp [byteEvalInstrs] at h
     | succ f =>
       right
       exact ⟨st, f + 1, Nat.le_refl _, rfl, h⟩
   | cons i is ih =>
     intro fuel st ctrl st' h
     cases fuel with
-    | zero => simp [evalInstrs] at h
+    | zero => simp [byteEvalInstrs] at h
     | succ f =>
-      simp only [List.cons_append, evalInstrs] at h
-      cases hi : evalInstr env f i st with
+      simp only [List.cons_append, byteEvalInstrs] at h
+      cases hi : byteEvalInstr env f i st with
       | trap msg => rw [hi] at h; cases h
       | ok c1 st1 =>
         rw [hi] at h
         cases c1 with
         | normal =>
           rcases ih h with ⟨hne, hev1⟩ | ⟨st2, f2, hf2, hev1, hev2⟩
-          · left; exact ⟨hne, by simp [evalInstrs, hi, hev1]⟩
-          · right; exact ⟨st2, f2, by omega, by simp [evalInstrs, hi, hev1], hev2⟩
+          · left; exact ⟨hne, by simp [byteEvalInstrs, hi, hev1]⟩
+          · right; exact ⟨st2, f2, by omega, by simp [byteEvalInstrs, hi, hev1], hev2⟩
         | br d =>
-          cases h; left; exact ⟨(fun hc => by cases hc), by simp [evalInstrs, hi]⟩
+          cases h; left; exact ⟨(fun hc => by cases hc), by simp [byteEvalInstrs, hi]⟩
         | ret =>
-          cases h; left; exact ⟨(fun hc => by cases hc), by simp [evalInstrs, hi]⟩
+          cases h; left; exact ⟨(fun hc => by cases hc), by simp [byteEvalInstrs, hi]⟩
 
-/-- Single-instruction deterministic step inversion for `evalInstrs`. -/
-theorem evalInstrs_step {env : ModuleEnv} {fuel : Nat} {i : Instr} {is : List Instr}
-    {st st1 : State} {ctrl : Control} {st' : State}
-    (hstep : ∀ f, evalInstr env (f + 1) i st = .ok .normal st1)
-    (h : evalInstrs env fuel (i :: is) st = .ok ctrl st') :
-    ∃ f, fuel = f + 2 ∧ evalInstrs env (f + 1) is st1 = .ok ctrl st' := by
+/-- Single-instruction deterministic step inversion for `byteEvalInstrs`. -/
+theorem byteEvalInstrs_step {env : ModuleEnv} {fuel : Nat} {i : Instr} {is : List Instr}
+    {st st1 : ByteState} {ctrl : Control} {st' : ByteState}
+    (hstep : ∀ f, byteEvalInstr env (f + 1) i st = .ok .normal st1)
+    (h : byteEvalInstrs env fuel (i :: is) st = .ok ctrl st') :
+    ∃ f, fuel = f + 2 ∧ byteEvalInstrs env (f + 1) is st1 = .ok ctrl st' := by
   cases fuel with
-  | zero => simp [evalInstrs] at h
+  | zero => simp [byteEvalInstrs] at h
   | succ f1 =>
     cases f1 with
-    | zero => simp [evalInstrs, evalInstr] at h
+    | zero => simp [byteEvalInstrs, byteEvalInstr] at h
     | succ f =>
-      simp only [evalInstrs, hstep f] at h
+      simp only [byteEvalInstrs, hstep f] at h
       exact ⟨f, rfl, h⟩
 
-/-- Inversion for `evalInstr` on `.call fidx`. -/
-theorem evalInstr_call_elim {env : ModuleEnv} {fuel fidx : Nat}
-    {st : State} {ctrl : Control} {st' : State}
-    (h : evalInstr env fuel (.call fidx) st = .ok ctrl st') :
+/-- Inversion for `byteEvalInstr` on `.call fidx`. -/
+theorem byteEvalInstr_call_elim {env : ModuleEnv} {fuel fidx : Nat}
+    {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstr env fuel (.call fidx) st = .ok ctrl st') :
     ctrl = .normal ∧
     ∃ f spec body args callerStack ctrlC resSt retVals,
       fuel = f + 1 ∧
@@ -568,14 +568,14 @@ theorem evalInstr_call_elim {env : ModuleEnv} {fuel fidx : Nat}
       Decode.decodeBody spec.rawBytes = some body ∧
       popArgs spec.numParams st.stack = some (args, callerStack) ∧
       (ctrlC = .normal ∨ ctrlC = .ret) ∧
-      evalInstrs env f body.instrs
+      byteEvalInstrs env f body.instrs
         { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } = .ok ctrlC resSt ∧
       takeResults spec.numResults resSt.stack = some retVals ∧
       st' = { locals := st.locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack } := by
   cases fuel with
-  | zero => simp [evalInstr] at h
+  | zero => simp [byteEvalInstr] at h
   | succ f =>
-    simp only [evalInstr] at h
+    simp only [byteEvalInstr] at h
     cases henv : env fidx with
     | none => simp [henv] at h
     | some spec =>
@@ -589,7 +589,7 @@ theorem evalInstr_call_elim {env : ModuleEnv} {fuel fidx : Nat}
         | some pair =>
           rcases pair with ⟨args, callerStack⟩
           simp only [hpop] at h
-          cases hev : evalInstrs env f body.instrs
+          cases hev : byteEvalInstrs env f body.instrs
               { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } with
           | trap _ => simp [hev] at h
           | ok ctrlC resSt =>
@@ -611,58 +611,58 @@ theorem evalInstr_call_elim {env : ModuleEnv} {fuel fidx : Nat}
                 exact ⟨rfl, f, spec, body, args, callerStack, .ret, resSt, retVals,
                   by simp_all⟩
 
-/-- Inversion for `evalInstrs` on a single `.call` followed by `is`. -/
-theorem evalInstrs_call_cons_elim {env : ModuleEnv} {fuel fidx : Nat} {is : List Instr}
-    {st : State} {ctrl : Control} {st' : State}
-    (h : evalInstrs env fuel (.call fidx :: is) st = .ok ctrl st') :
+/-- Inversion for `byteEvalInstrs` on a single `.call` followed by `is`. -/
+theorem byteEvalInstrs_call_cons_elim {env : ModuleEnv} {fuel fidx : Nat} {is : List Instr}
+    {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstrs env fuel (.call fidx :: is) st = .ok ctrl st') :
     ∃ f st1, fuel = f + 1 ∧
-      evalInstr env f (.call fidx) st = .ok .normal st1 ∧
-      evalInstrs env f is st1 = .ok ctrl st' := by
+      byteEvalInstr env f (.call fidx) st = .ok .normal st1 ∧
+      byteEvalInstrs env f is st1 = .ok ctrl st' := by
   cases fuel with
-  | zero => simp [evalInstrs] at h
+  | zero => simp [byteEvalInstrs] at h
   | succ f =>
-    simp only [evalInstrs] at h
-    cases hc : evalInstr env f (.call fidx) st with
+    simp only [byteEvalInstrs] at h
+    cases hc : byteEvalInstr env f (.call fidx) st with
     | trap _ => simp [hc] at h
     | ok c1 st1 =>
-      obtain ⟨rfl, _⟩ := evalInstr_call_elim hc
+      obtain ⟨rfl, _⟩ := byteEvalInstr_call_elim hc
       simp only [hc] at h
       exact ⟨f, st1, rfl, hc, h⟩
 
-/-- Inversion for `evalInstrs` on `.ifElse .empty thenBody [] :: is` with condition `c` on stack. -/
-theorem evalInstrs_ifEmpty_elim {env : ModuleEnv} {fuel : Nat} {thenBody is : List Instr}
-    {locs gls : Nat → UInt32} {mem : Mem} {c : UInt32} {rest : List UInt32}
-    {ctrl : Control} {st' : State}
-    (h : evalInstrs env fuel (.ifElse .empty thenBody [] :: is)
+/-- Inversion for `byteEvalInstrs` on `.ifElse .empty thenBody [] :: is` with condition `c` on stack. -/
+theorem byteEvalInstrs_ifEmpty_elim {env : ModuleEnv} {fuel : Nat} {thenBody is : List Instr}
+    {locs gls : Nat → UInt32} {mem : ByteMem} {c : UInt32} {rest : List UInt32}
+    {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstrs env fuel (.ifElse .empty thenBody [] :: is)
       { locals := locs, globals := gls, mem := mem, stack := c :: rest } = .ok ctrl st') :
     (c ≠ 0 ∧ ∃ f, fuel = f + 2 ∧
-      ((∃ st1, (evalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok .normal st1 ∨
-                evalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok (.br 0) st1) ∧
-               evalInstrs env (f + 1) is st1 = .ok ctrl st') ∨
-       (ctrl = .ret ∧ evalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok .ret st') ∨
-       (∃ d, ctrl = .br d ∧ evalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok (.br (d + 1)) st'))) ∨
+      ((∃ st1, (byteEvalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok .normal st1 ∨
+                byteEvalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok (.br 0) st1) ∧
+               byteEvalInstrs env (f + 1) is st1 = .ok ctrl st') ∨
+       (ctrl = .ret ∧ byteEvalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok .ret st') ∨
+       (∃ d, ctrl = .br d ∧ byteEvalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } = .ok (.br (d + 1)) st'))) ∨
     (c = 0 ∧ ∃ f, fuel = f + 2 ∧
-      evalInstrs env (f + 1) is { locals := locs, globals := gls, mem := mem, stack := rest } = .ok ctrl st') := by
+      byteEvalInstrs env (f + 1) is { locals := locs, globals := gls, mem := mem, stack := rest } = .ok ctrl st') := by
   cases fuel with
-  | zero => simp [evalInstrs] at h
+  | zero => simp [byteEvalInstrs] at h
   | succ f1 =>
     cases f1 with
-    | zero => simp [evalInstrs, evalInstr] at h
+    | zero => simp [byteEvalInstrs, byteEvalInstr] at h
     | succ f =>
       by_cases hc : c = 0
       · subst hc
         have hcb : ((0 : UInt32) != 0) = false := rfl
-        simp only [evalInstrs, evalInstr, hcb, Bool.false_eq_true, ↓reduceIte] at h
+        simp only [byteEvalInstrs, byteEvalInstr, hcb, Bool.false_eq_true, ↓reduceIte] at h
         cases f with
-        | zero => simp [evalInstrs] at h
+        | zero => simp [byteEvalInstrs] at h
         | succ f' =>
-          simp only [evalInstrs] at h
+          simp only [byteEvalInstrs] at h
           exact Or.inr ⟨rfl, f' + 1, rfl, h⟩
       · have hcb : (c != 0) = true := bne_iff_ne.mpr hc
-        simp only [evalInstrs, evalInstr, hcb, ↓reduceIte] at h
+        simp only [byteEvalInstrs, byteEvalInstr, hcb, ↓reduceIte] at h
         left
         refine ⟨hc, f, rfl, ?_⟩
-        cases ht : evalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } with
+        cases ht : byteEvalInstrs env f thenBody { locals := locs, globals := gls, mem := mem, stack := rest } with
         | trap _ => rw [ht] at h; cases h
         | ok ct st1 =>
           rw [ht] at h
@@ -678,12 +678,12 @@ theorem evalInstrs_ifEmpty_elim {env : ModuleEnv} {fuel : Nat} {thenBody is : Li
     it produces the exact same `.ok ctrl st'` at any fuel `f2 ≥ f1`. -/
 theorem eval_fuel_mono (env : ModuleEnv) :
     ∀ (f1 : Nat),
-      (∀ (i : Instr) (st : State) (ctrl : Control) (st' : State) (f2 : Nat),
-        f1 ≤ f2 → evalInstr env f1 i st = .ok ctrl st' → evalInstr env f2 i st = .ok ctrl st') ∧
-      (∀ (is : List Instr) (st : State) (ctrl : Control) (st' : State) (f2 : Nat),
-        f1 ≤ f2 → evalInstrs env f1 is st = .ok ctrl st' → evalInstrs env f2 is st = .ok ctrl st')
-  | 0 => ⟨fun _ _ _ _ _ _ h => by simp [evalInstr] at h,
-          fun _ _ _ _ _ _ h => by simp [evalInstrs] at h⟩
+      (∀ (i : Instr) (st : ByteState) (ctrl : Control) (st' : ByteState) (f2 : Nat),
+        f1 ≤ f2 → byteEvalInstr env f1 i st = .ok ctrl st' → byteEvalInstr env f2 i st = .ok ctrl st') ∧
+      (∀ (is : List Instr) (st : ByteState) (ctrl : Control) (st' : ByteState) (f2 : Nat),
+        f1 ≤ f2 → byteEvalInstrs env f1 is st = .ok ctrl st' → byteEvalInstrs env f2 is st = .ok ctrl st')
+  | 0 => ⟨fun _ _ _ _ _ _ h => by simp [byteEvalInstr] at h,
+          fun _ _ _ _ _ _ h => by simp [byteEvalInstrs] at h⟩
   | f1 + 1 => by
     have ⟨ihI, ihIs⟩ := eval_fuel_mono env f1
     constructor
@@ -697,18 +697,18 @@ theorem eval_fuel_mono (env : ModuleEnv) :
       | i32Eqz | i32Eq | i32Ne | i32LtS | i32LtU | i32GtS | i32GtU
       | i32LeS | i32LeU | i32GeS | i32GeU | i32Add | i32Sub | i32Mul
       | i32And | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU =>
-        simpa [evalInstr] using h
+        simpa [byteEvalInstr] using h
       | block bt body =>
-        simp only [evalInstr] at h ⊢
-        cases hb : evalInstrs env f1 body st with
+        simp only [byteEvalInstr] at h ⊢
+        cases hb : byteEvalInstrs env f1 body st with
         | trap _ => rw [hb] at h; cases h
         | ok c1 st1 =>
           rw [hb] at h
           rw [ihIs body st c1 st1 f2' hle' hb]
           exact h
       | loop bt body =>
-        simp only [evalInstr] at h ⊢
-        cases hb : evalInstrs env f1 body st with
+        simp only [byteEvalInstr] at h ⊢
+        cases hb : byteEvalInstrs env f1 body st with
         | trap _ => rw [hb] at h; cases h
         | ok c1 st1 =>
           rw [hb] at h
@@ -721,20 +721,20 @@ theorem eval_fuel_mono (env : ModuleEnv) :
             | succ d' => exact h
           | ret => exact h
       | ifElse bt thenBody elseBody =>
-        simp only [evalInstr] at h ⊢
+        simp only [byteEvalInstr] at h ⊢
         cases hs : st.stack with
         | nil => rw [hs] at h; cases h
         | cons c rest =>
           rw [hs] at h
           dsimp only at h ⊢
-          cases hb : evalInstrs env f1 (if (c != 0) = true then thenBody else elseBody) { st with stack := rest } with
+          cases hb : byteEvalInstrs env f1 (if (c != 0) = true then thenBody else elseBody) { st with stack := rest } with
           | trap _ => rw [hb] at h; cases h
           | ok c1 st1 =>
             rw [hb] at h
             rw [ihIs _ _ c1 st1 f2' hle' hb]
             exact h
       | call fidx =>
-        simp only [evalInstr] at h ⊢
+        simp only [byteEvalInstr] at h ⊢
         cases henv : env fidx with
         | none => simp [henv] at h
         | some spec =>
@@ -748,7 +748,7 @@ theorem eval_fuel_mono (env : ModuleEnv) :
             | some pair =>
               rcases pair with ⟨args, callerStack⟩
               simp only [hpop] at h ⊢
-              cases hb : evalInstrs env f1 body.instrs
+              cases hb : byteEvalInstrs env f1 body.instrs
                   { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } with
               | trap _ => simp [hb] at h
               | ok c1 st1 =>
@@ -759,10 +759,10 @@ theorem eval_fuel_mono (env : ModuleEnv) :
       obtain ⟨f2', rfl⟩ : ∃ f2', f2 = f2' + 1 := ⟨f2 - 1, by omega⟩
       have hle' : f1 ≤ f2' := by omega
       cases is with
-      | nil => simpa [evalInstrs] using h
+      | nil => simpa [byteEvalInstrs] using h
       | cons i rest =>
-        simp only [evalInstrs] at h ⊢
-        cases hi : evalInstr env f1 i st with
+        simp only [byteEvalInstrs] at h ⊢
+        cases hi : byteEvalInstr env f1 i st with
         | trap _ => rw [hi] at h; cases h
         | ok c1 st1 =>
           rw [hi] at h
@@ -771,24 +771,24 @@ theorem eval_fuel_mono (env : ModuleEnv) :
           | normal => exact ihIs rest st1 ctrl st' f2' hle' h
           | br _ | ret => exact h
 
-theorem evalInstr_fuel_mono {env : ModuleEnv} {f1 f2 : Nat} {i : Instr} {st : State} {ctrl : Control} {st' : State}
-    (hle : f1 ≤ f2) (h : evalInstr env f1 i st = .ok ctrl st') :
-    evalInstr env f2 i st = .ok ctrl st' :=
+theorem byteEvalInstr_fuel_mono {env : ModuleEnv} {f1 f2 : Nat} {i : Instr} {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (hle : f1 ≤ f2) (h : byteEvalInstr env f1 i st = .ok ctrl st') :
+    byteEvalInstr env f2 i st = .ok ctrl st' :=
   (eval_fuel_mono env f1).1 i st ctrl st' f2 hle h
 
-theorem evalInstrs_fuel_mono {env : ModuleEnv} {f1 f2 : Nat} {is : List Instr} {st : State} {ctrl : Control} {st' : State}
-    (hle : f1 ≤ f2) (h : evalInstrs env f1 is st = .ok ctrl st') :
-    evalInstrs env f2 is st = .ok ctrl st' :=
+theorem byteEvalInstrs_fuel_mono {env : ModuleEnv} {f1 f2 : Nat} {is : List Instr} {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (hle : f1 ≤ f2) (h : byteEvalInstrs env f1 is st = .ok ctrl st') :
+    byteEvalInstrs env f2 is st = .ok ctrl st' :=
   (eval_fuel_mono env f1).2 is st ctrl st' f2 hle h
 
-/-- Deterministic uniqueness of `evalInstrs` across different fuel levels. -/
-theorem evalInstrs_det {env : ModuleEnv} {f1 f2 : Nat} {is : List Instr} {st : State}
-    {c1 c2 : Control} {st1 st2 : State}
-    (h1 : evalInstrs env f1 is st = .ok c1 st1)
-    (h2 : evalInstrs env f2 is st = .ok c2 st2) :
+/-- Deterministic uniqueness of `byteEvalInstrs` across different fuel levels. -/
+theorem byteEvalInstrs_det {env : ModuleEnv} {f1 f2 : Nat} {is : List Instr} {st : ByteState}
+    {c1 c2 : Control} {st1 st2 : ByteState}
+    (h1 : byteEvalInstrs env f1 is st = .ok c1 st1)
+    (h2 : byteEvalInstrs env f2 is st = .ok c2 st2) :
     c1 = c2 ∧ st1 = st2 := by
-  have h1' := evalInstrs_fuel_mono (Nat.le_max_left f1 f2) h1
-  have h2' := evalInstrs_fuel_mono (Nat.le_max_right f1 f2) h2
+  have h1' := byteEvalInstrs_fuel_mono (Nat.le_max_left f1 f2) h1
+  have h2' := byteEvalInstrs_fuel_mono (Nat.le_max_right f1 f2) h2
   rw [h1'] at h2'
   injection h2' with hc hs
   exact ⟨hc, hs⟩
@@ -798,15 +798,15 @@ theorem evalInstrs_det {env : ModuleEnv} {f1 f2 : Nat} {is : List Instr} {st : S
 -- =============================================================================
 
 /-- Arbitrary-fuel soundness of the `$level_get_base` loop (works for ANY `env` and ANY `fuel`). -/
-theorem eval_level_get_base_loop_sound (env : ModuleEnv) (mem : Mem) (A : LevelArena mem) :
-    ∀ fuel (st : State) ctrl st',
+theorem eval_level_get_base_loop_sound (env : ModuleEnv) (mem : ByteMem) (A : LevelArena mem) :
+    ∀ fuel (st : ByteState) ctrl st',
       st.mem = mem → st.stack = [] → A.valid (st.locals 0) →
-      evalInstr env fuel (.loop .empty levelGetBaseLoopBody) st = .ok ctrl st' →
+      byteEvalInstr env fuel (.loop .empty levelGetBaseLoopBody) st = .ok ctrl st' →
       ctrl = .normal ∧ st'.mem = mem ∧ st'.globals = st.globals ∧ st'.stack = [] ∧
       A.valid (st'.locals 0) ∧ A.denote (st'.locals 0) = (A.denote (st.locals 0)).base := by
   intro fuel
   induction fuel with
-  | zero => intro _ _ _ _ _ _ h; simp [evalInstr] at h
+  | zero => intro _ _ _ _ _ _ h; simp [byteEvalInstr] at h
   | succ f ih =>
     intro st ctrl st' hm hstk hval h
     rcases st with ⟨locs, gls, m, stk⟩
@@ -815,8 +815,8 @@ theorem eval_level_get_base_loop_sound (env : ModuleEnv) (mem : Mem) (A : LevelA
     have hbd := A.valid_bound (locs 0) hval
     have hld0 := levelAddr_load0 mem (locs 0) A.mem_ok hbd
     have hspec := A.node_spec (locs 0) hval
-    simp only [evalInstr] at h
-    cases hb : evalInstrs env f levelGetBaseLoopBody { locals := locs, globals := gls, mem := mem, stack := [] } with
+    simp only [byteEvalInstr] at h
+    cases hb : byteEvalInstrs env f levelGetBaseLoopBody { locals := locs, globals := gls, mem := mem, stack := [] } with
     | trap _ => rw [hb] at h; cases h
     | ok cb stb =>
       rw [hb] at h
@@ -828,16 +828,16 @@ theorem eval_level_get_base_loop_sound (env : ModuleEnv) (mem : Mem) (A : LevelA
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) = some 1 := htag ▸ hld0
         have hld4' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31)) + 4) =
             some (mem.read32 (levelAddr (locs 0) + 4)) := hld4
-        have hdet : evalInstrs env 20 levelGetBaseLoopBody
+        have hdet : byteEvalInstrs env 20 levelGetBaseLoopBody
             { locals := locs, globals := gls, mem := mem, stack := [] } =
             .ok (.br 0) {
               locals := setAt (setAt locs 1 (levelAddr (locs 0))) 0 (mem.read32 (levelAddr (locs 0) + 4)),
               globals := gls, mem := mem, stack := [] } := by
           unfold levelGetBaseLoopBody
-          simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte,
+          simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
             eff_add_zero, hld0', hld4', boolToU32_ne_zero]
           rfl
-        obtain ⟨rfl, rfl⟩ := evalInstrs_det hb hdet
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hb hdet
         have hrec := ih _ ctrl st' rfl rfl (by simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact hva) h
         obtain ⟨hc, hm', hg', hs', hv', hd'⟩ := hrec
         refine ⟨hc, hm', hg', hs', hv', ?_⟩
@@ -852,30 +852,30 @@ theorem eval_level_get_base_loop_sound (env : ModuleEnv) (mem : Mem) (A : LevelA
           beq_eq_false_iff_ne.mpr htagNe
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) =
             some (mem.read32 (levelAddr (locs 0))) := hld0
-        have hdet : evalInstrs env 20 levelGetBaseLoopBody
+        have hdet : byteEvalInstrs env 20 levelGetBaseLoopBody
             { locals := locs, globals := gls, mem := mem, stack := [] } =
             .ok .normal { locals := setAt locs 1 (levelAddr (locs 0)), globals := gls, mem := mem, stack := [] } := by
           unfold levelGetBaseLoopBody
-          simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte,
+          simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
             eff_add_zero, hld0', hbeqF, boolToU32_ne_zero]
           rfl
-        obtain ⟨rfl, rfl⟩ := evalInstrs_det hb hdet
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hb hdet
         cases h
         refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
         · simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hval
         · simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, hden, MathLevel.base]
 
 /-- Arbitrary-fuel soundness of the `$level_get_offset` loop (works for ANY `env` and ANY `fuel`). -/
-theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : Mem) (A : LevelArena mem) :
-    ∀ fuel (st : State) ctrl st',
+theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : ByteMem) (A : LevelArena mem) :
+    ∀ fuel (st : ByteState) ctrl st',
       st.mem = mem → st.stack = [] → A.valid (st.locals 0) →
       (st.locals 2).toNat + (A.denote (st.locals 0)).succOffset < 2 ^ 32 →
-      evalInstr env fuel (.loop .empty levelGetOffsetLoopBody) st = .ok ctrl st' →
+      byteEvalInstr env fuel (.loop .empty levelGetOffsetLoopBody) st = .ok ctrl st' →
       ctrl = .normal ∧ st'.mem = mem ∧ st'.globals = st.globals ∧ st'.stack = [] ∧
       (st'.locals 2).toNat = (st.locals 2).toNat + (A.denote (st.locals 0)).succOffset := by
   intro fuel
   induction fuel with
-  | zero => intro _ _ _ _ _ _ _ h; simp [evalInstr] at h
+  | zero => intro _ _ _ _ _ _ _ h; simp [byteEvalInstr] at h
   | succ f ih =>
     intro st ctrl st' hm hstk hval hlt h
     rcases st with ⟨locs, gls, m, stk⟩
@@ -884,8 +884,8 @@ theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : Mem) (A : Leve
     have hbd := A.valid_bound (locs 0) hval
     have hld0 := levelAddr_load0 mem (locs 0) A.mem_ok hbd
     have hspec := A.node_spec (locs 0) hval
-    simp only [evalInstr] at h
-    cases hb : evalInstrs env f levelGetOffsetLoopBody { locals := locs, globals := gls, mem := mem, stack := [] } with
+    simp only [byteEvalInstr] at h
+    cases hb : byteEvalInstrs env f levelGetOffsetLoopBody { locals := locs, globals := gls, mem := mem, stack := [] } with
     | trap _ => rw [hb] at h; cases h
     | ok cb stb =>
       rw [hb] at h
@@ -897,17 +897,17 @@ theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : Mem) (A : Leve
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) = some 1 := htag ▸ hld0
         have hld4' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31)) + 4) =
             some (mem.read32 (levelAddr (locs 0) + 4)) := hld4
-        let stNext : State := {
+        let stNext : ByteState := {
           locals := setAt (setAt (setAt locs 1 (levelAddr (locs 0))) 0
               (mem.read32 (levelAddr (locs 0) + 4))) 2 (locs 2 + 1)
           globals := gls, mem := mem, stack := [] }
-        have hdet : evalInstrs env 26 levelGetOffsetLoopBody
+        have hdet : byteEvalInstrs env 26 levelGetOffsetLoopBody
             { locals := locs, globals := gls, mem := mem, stack := [] } = .ok (.br 0) stNext := by
           unfold levelGetOffsetLoopBody
-          simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte,
+          simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
             eff_add_zero, hld0', hld4', boolToU32_ne_zero]
           rfl
-        obtain ⟨rfl, rfl⟩ := evalInstrs_det hb hdet
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hb hdet
         rw [hden, MathLevel.succOffset] at hlt
         have hadd1 : (locs 2 + 1).toNat = (locs 2).toNat + 1 := by
           rw [UInt32.toNat_add]; have h1 : (1 : UInt32).toNat = 1 := rfl
@@ -929,14 +929,14 @@ theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : Mem) (A : Leve
           beq_eq_false_iff_ne.mpr htagNe
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) =
             some (mem.read32 (levelAddr (locs 0))) := hld0
-        have hdet : evalInstrs env 26 levelGetOffsetLoopBody
+        have hdet : byteEvalInstrs env 26 levelGetOffsetLoopBody
             { locals := locs, globals := gls, mem := mem, stack := [] } =
             .ok .normal { locals := setAt locs 1 (levelAddr (locs 0)), globals := gls, mem := mem, stack := [] } := by
           unfold levelGetOffsetLoopBody
-          simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte,
+          simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
             eff_add_zero, hld0', hbeqF, boolToU32_ne_zero]
           rfl
-        obtain ⟨rfl, rfl⟩ := evalInstrs_det hb hdet
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hb hdet
         cases h
         refine ⟨rfl, rfl, rfl, rfl, ?_⟩
         simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, hden, MathLevel.succOffset, Nat.add_zero]
@@ -945,35 +945,35 @@ theorem eval_level_get_offset_loop_sound (env : ModuleEnv) (mem : Mem) (A : Leve
 theorem eval_level_get_base_call_sound {env : ModuleEnv}
     (h_base : env Generated.FuncId.level_get_base =
       some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_base })
-    {fuel : Nat} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {l : UInt32} {rest : List UInt32} {ctrl : Control} {st' : State}
+    {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {l : UInt32} {rest : List UInt32} {ctrl : Control} {st' : ByteState}
     (hl : A.valid l)
-    (h : evalInstr env fuel (.call Generated.FuncId.level_get_base)
+    (h : byteEvalInstr env fuel (.call Generated.FuncId.level_get_base)
       { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st') :
     ctrl = .normal ∧ st'.locals = locs ∧ st'.globals = gls ∧ st'.mem = mem ∧
     ∃ base, st'.stack = base :: rest ∧ A.valid base ∧ A.denote base = (A.denote l).base := by
   obtain ⟨rfl, f, spec, body, args, callerStack, ctrlC, resSt, retVals,
-    _, henv, hdec, hpop, hctrlC, hev, htake, rfl⟩ := evalInstr_call_elim h
+    _, henv, hdec, hpop, hctrlC, hev, htake, rfl⟩ := byteEvalInstr_call_elim h
   rw [h_base] at henv; cases henv
   rw [decode_level_get_base] at hdec; cases hdec
   simp only [popArgs, List.nil_append] at hpop; cases hpop
   cases f with
-  | zero => simp [evalInstrs] at hev
+  | zero => simp [byteEvalInstrs] at hev
   | succ f1 =>
-    simp only [evalInstrs] at hev
-    cases hlp : evalInstr env f1 (.loop .empty levelGetBaseLoopBody)
+    simp only [byteEvalInstrs] at hev
+    cases hlp : byteEvalInstr env f1 (.loop .empty levelGetBaseLoopBody)
         { locals := initLocals [l], globals := gls, mem := mem, stack := [] } with
     | trap _ => rw [hlp] at hev; cases hev
     | ok c1 st1 =>
       rw [hlp] at hev
       obtain ⟨rfl, hm1, hg1, hs1, hv1, hd1⟩ := eval_level_get_base_loop_sound env mem A f1 _ c1 st1 rfl rfl hl hlp
       cases f1 with
-      | zero => simp [evalInstrs] at hev
+      | zero => simp [byteEvalInstrs] at hev
       | succ f2 =>
         cases f2 with
-        | zero => simp [evalInstrs, evalInstr] at hev
+        | zero => simp [byteEvalInstrs, byteEvalInstr] at hev
         | succ f3 =>
-          simp only [evalInstrs, evalInstr, hs1] at hev
+          simp only [byteEvalInstrs, byteEvalInstr, hs1] at hev
           cases hev
           simp only [takeResults, Option.some.injEq] at htake
           subst htake
@@ -983,23 +983,23 @@ theorem eval_level_get_base_call_sound {env : ModuleEnv}
 theorem eval_level_get_offset_call_sound {env : ModuleEnv}
     (h_off : env Generated.FuncId.level_get_offset =
       some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_offset })
-    {fuel : Nat} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {l : UInt32} {rest : List UInt32} {ctrl : Control} {st' : State}
+    {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {l : UInt32} {rest : List UInt32} {ctrl : Control} {st' : ByteState}
     (hl : A.valid l)
-    (h : evalInstr env fuel (.call Generated.FuncId.level_get_offset)
+    (h : byteEvalInstr env fuel (.call Generated.FuncId.level_get_offset)
       { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st') :
     ctrl = .normal ∧ st'.locals = locs ∧ st'.globals = gls ∧ st'.mem = mem ∧
     ∃ off, st'.stack = off :: rest ∧ off.toNat = (A.denote l).succOffset := by
   obtain ⟨rfl, f, spec, body, args, callerStack, ctrlC, resSt, retVals,
-    _, henv, hdec, hpop, hctrlC, hev, htake, rfl⟩ := evalInstr_call_elim h
+    _, henv, hdec, hpop, hctrlC, hev, htake, rfl⟩ := byteEvalInstr_call_elim h
   rw [h_off] at henv; cases henv
   rw [decode_level_get_offset] at hdec; cases hdec
   simp only [popArgs, List.nil_append] at hpop; cases hpop
   cases f with
-  | zero => simp [evalInstrs] at hev
+  | zero => simp [byteEvalInstrs] at hev
   | succ f1 =>
-    simp only [evalInstrs] at hev
-    cases hlp : evalInstr env f1 (.loop .empty levelGetOffsetLoopBody)
+    simp only [byteEvalInstrs] at hev
+    cases hlp : byteEvalInstr env f1 (.loop .empty levelGetOffsetLoopBody)
         { locals := initLocals [l], globals := gls, mem := mem, stack := [] } with
     | trap _ => rw [hlp] at hev; cases hev
     | ok c1 st1 =>
@@ -1012,12 +1012,12 @@ theorem eval_level_get_offset_call_sound {env : ModuleEnv}
       obtain ⟨rfl, hm1, hg1, hs1, ho1⟩ :=
         eval_level_get_offset_loop_sound env mem A f1 _ c1 st1 rfl rfl hl hlt0 hlp
       cases f1 with
-      | zero => simp [evalInstrs] at hev
+      | zero => simp [byteEvalInstrs] at hev
       | succ f2 =>
         cases f2 with
-        | zero => simp [evalInstrs, evalInstr] at hev
+        | zero => simp [byteEvalInstrs, byteEvalInstr] at hev
         | succ f3 =>
-          simp only [evalInstrs, evalInstr, hs1] at hev
+          simp only [byteEvalInstrs, byteEvalInstr, hs1] at hev
           cases hev
           simp only [takeResults, Option.some.injEq] at htake
           subst htake
@@ -1043,7 +1043,7 @@ def tagOf : MathLevel → UInt32
   | .imax _ _  => 3
   | .param _   => 4
 
-theorem LevelArena.read_tag {mem : Mem} (A : LevelArena mem) {id : UInt32} (hval : A.valid id) :
+theorem LevelArena.read_tag {mem : ByteMem} (A : LevelArena mem) {id : UInt32} (hval : A.valid id) :
     mem.read32 (levelAddr id) = tagOf (A.denote id) := by
   have hspec := A.node_spec id hval
   cases hden : A.denote id <;> rw [hden] at hspec <;> simp only [tagOf]
@@ -1053,7 +1053,7 @@ theorem LevelArena.read_tag {mem : Mem} (A : LevelArena mem) {id : UInt32} (hval
   · exact hspec.1
   · exact hspec
 
-theorem LevelArena.succ_child {mem : Mem} (A : LevelArena mem) {id : UInt32}
+theorem LevelArena.succ_child {mem : ByteMem} (A : LevelArena mem) {id : UInt32}
     (hval : A.valid id) (htag : tagOf (A.denote id) = 1) :
     ∃ inner, A.denote id = .succ inner ∧
       A.valid (mem.read32 (levelAddr id + 4)) ∧
@@ -1066,7 +1066,7 @@ theorem LevelArena.succ_child {mem : Mem} (A : LevelArena mem) {id : UInt32}
   | zero | max _ _ | imax _ _ | param _ =>
     rw [hden] at htag; cases htag
 
-theorem LevelArena.max_children {mem : Mem} (A : LevelArena mem) {id : UInt32}
+theorem LevelArena.max_children {mem : ByteMem} (A : LevelArena mem) {id : UInt32}
     (hval : A.valid id) (htag : tagOf (A.denote id) = 2) :
     ∃ a b, A.denote id = .max a b ∧
       A.valid (mem.read32 (levelAddr id + 4)) ∧
@@ -1081,7 +1081,7 @@ theorem LevelArena.max_children {mem : Mem} (A : LevelArena mem) {id : UInt32}
   | zero | succ _ | imax _ _ | param _ =>
     rw [hden] at htag; cases htag
 
-theorem LevelArena.imax_children {mem : Mem} (A : LevelArena mem) {id : UInt32}
+theorem LevelArena.imax_children {mem : ByteMem} (A : LevelArena mem) {id : UInt32}
     (hval : A.valid id) (htag : tagOf (A.denote id) = 3) :
     ∃ a b, A.denote id = .imax a b ∧
       A.valid (mem.read32 (levelAddr id + 4)) ∧
@@ -1103,11 +1103,33 @@ namespace Proofs.LevelOrder
 open Wasm Kernel Generated Generated.Deep Proofs.SetError Proofs.LevelZero Proofs.LevelAlgebra
 
 /--
+  Exact decoded AST of `$level_mk_succ_n` (30 bytes) from `rawBody_level_mk_succ_n` (proved by `rfl`).
+-/
+def levelMkSuccNLoopBody : List Instr := [
+  .localGet 1, .i32Eqz, .brIf 1,
+  .localGet 0, .call Deep.FuncId.level_mk_succ, .localSet 0,
+  .localGet 1, .i32Const 1, .i32Sub, .localSet 1,
+  .br 0
+]
+
+def levelMkSuccNInstrs : List Instr := [
+  .block .empty [.loop .empty levelMkSuccNLoopBody],
+  .localGet 0
+]
+
+theorem decode_level_mk_succ_n :
+    Decode.decodeBody rawBody_level_mk_succ_n = some {
+      numLocals := 0
+      instrs := levelMkSuccNInstrs
+    } := by rfl
+
+/--
   Module environment contract for verifying `$level_is_geq_core`, `$level_is_geq`, and `$level_is_equiv`:
   - Uses the EXACT raw Wasm32 bytecode of `$level_is_geq_core`, `$level_is_geq`, `$level_is_equiv`,
-    `$level_get_base`, and `$level_get_offset` from `build/lean_kernel_wasi.wasm`.
-  - Parameterizes over the semantic contracts of the two arena-allocating callees
-    (`$level_mk_succ_n` and `$level_normalize`).
+    `$level_get_base`, `$level_get_offset`, AND `$level_mk_succ_n` from `build/lean_kernel_wasi.wasm`.
+  - `$level_mk_succ_n` is discharged directly from its 30-byte bytecode via `LevelOrderEnv.h_mk_succ_n`,
+    leaving only the two arena-allocating primitives (`$level_mk_succ` and `$level_normalize`) as
+    explicitly tracked callee contracts (see `verify/OBLIGATIONS.md`).
 -/
 structure LevelOrderEnv (env : ModuleEnv) : Prop where
   h_geq_core : env Deep.FuncId.level_is_geq_core =
@@ -1120,22 +1142,223 @@ structure LevelOrderEnv (env : ModuleEnv) : Prop where
     some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_base }
   h_get_offset : env Generated.FuncId.level_get_offset =
     some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_offset }
-  h_mk_succ_n : ∀ fuel locs gls mem (A : LevelArena mem) l n rest ctrl st',
+  h_mk_succ_n_code : env Deep.FuncId.level_mk_succ_n =
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_mk_succ_n }
+  h_mk_succ : ∀ fuel locs gls mem (A : LevelArena mem) l rest ctrl st',
     A.valid l →
-    evalInstr env fuel (.call Deep.FuncId.level_mk_succ_n)
-      { locals := locs, globals := gls, mem := mem, stack := n :: l :: rest } = .ok ctrl st' →
+    byteEvalInstr env fuel (.call Deep.FuncId.level_mk_succ)
+      { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st' →
     ctrl = .normal ∧ st'.locals = locs ∧
     ∃ (res : UInt32) (A' : LevelArena st'.mem),
       st'.stack = res :: rest ∧ ArenaExtends A A' ∧
-      A'.valid res ∧ A'.denote res = (A.denote l).addSucc n.toNat
+      A'.valid res ∧ A'.denote res = .succ (A.denote l)
   h_normalize : ∀ fuel locs gls mem (A : LevelArena mem) l rest ctrl st',
     A.valid l →
-    evalInstr env fuel (.call Deep.FuncId.level_normalize)
+    byteEvalInstr env fuel (.call Deep.FuncId.level_normalize)
       { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st' →
     ctrl = .normal ∧ st'.locals = locs ∧
     ∃ (res : UInt32) (A' : LevelArena st'.mem),
       st'.stack = res :: rest ∧ ArenaExtends A A' ∧
       A'.valid res ∧ (A'.denote res).equiv (A.denote l)
+
+private theorem mathLevel_addSucc_succ (l : MathLevel) (n : Nat) :
+    (MathLevel.succ l).addSucc n = l.addSucc (n + 1) := by
+  induction n with
+  | zero => rfl
+  | succ k ih => simp only [MathLevel.addSucc, ih]
+
+/--
+  Discharged loop soundness for `$level_mk_succ_n` directly over its real 30-byte bytecode:
+  every terminating execution of the loop in `$level_mk_succ_n` extends `LevelArena` and
+  computes `(A.denote (st.locals 0)).addSucc (st.locals 1).toNat`.
+-/
+private theorem eval_level_mk_succ_n_loop_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
+    ∀ fuel st (A : LevelArena st.mem) ctrl st',
+      st.stack = [] →
+      A.valid (st.locals 0) →
+      byteEvalInstr env fuel (.loop .empty levelMkSuccNLoopBody) st = .ok ctrl st' →
+      ctrl = .br 0 ∧ st'.stack = [] ∧
+      ∃ (A' : LevelArena st'.mem),
+        ArenaExtends A A' ∧ A'.valid (st'.locals 0) ∧
+        A'.denote (st'.locals 0) = (A.denote (st.locals 0)).addSucc (st.locals 1).toNat := by
+  intro fuel
+  induction fuel with
+  | zero => intro _ _ _ _ _ _ h; simp [byteEvalInstr] at h
+  | succ f ih =>
+    intro st A ctrl st' hstk hval hloop
+    simp only [byteEvalInstr] at hloop
+    -- Unroll the loop body: [.localGet 1, .i32Eqz, .brIf 1, ...]
+    have hbody : ∀ {cb stb},
+        byteEvalInstrs env f levelMkSuccNLoopBody st = .ok cb stb →
+        (st.locals 1 = 0 ∧ cb = .br 1 ∧ stb = st) ∨
+        (st.locals 1 ≠ 0 ∧ cb = .br 0 ∧ stb.stack = [] ∧
+         ∃ (res : UInt32) (A1 : LevelArena stb.mem),
+           stb.locals 0 = res ∧ stb.locals 1 = st.locals 1 - 1 ∧
+           ArenaExtends A A1 ∧ A1.valid res ∧ A1.denote res = .succ (A.denote (st.locals 0))) := by
+      intro cb stb h
+      cases st with | mk locs gls mem stk =>
+      simp only at hstk hval h ⊢; subst hstk
+      have hpre1 : byteEvalInstrs env 6 [.localGet 1, .i32Eqz]
+          { locals := locs, globals := gls, mem := mem, stack := [] } =
+          .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (locs 1 == 0)] } := rfl
+      have hstep1 : ∀ f0, byteEvalInstr env (f0 + 1) (.localGet 1)
+          { locals := locs, globals := gls, mem := mem, stack := [] } =
+          .ok .normal { locals := locs, globals := gls, mem := mem, stack := [locs 1] } := fun _ => rfl
+      obtain ⟨f1, _, h1⟩ := byteEvalInstrs_step hstep1 h
+      have hstep2 : ∀ f0, byteEvalInstr env (f0 + 1) .i32Eqz
+          { locals := locs, globals := gls, mem := mem, stack := [locs 1] } =
+          .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (locs 1 == 0)] } := fun _ => rfl
+      obtain ⟨f2, _, h2⟩ := byteEvalInstrs_step hstep2 h1
+      by_cases h0 : locs 1 = 0
+      · have hbr : ∀ f0, byteEvalInstr env (f0 + 1) (.brIf 1)
+            { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (locs 1 == 0)] } =
+            .ok (.br 1) { locals := locs, globals := gls, mem := mem, stack := [] } := by
+          intro _; simp [byteEvalInstr, h0, boolToU32]
+        cases f2 with
+        | zero => simp [byteEvalInstrs, byteEvalInstr] at h2
+        | succ f2' =>
+          simp only [byteEvalInstrs, hbr, ByteEvalResult.ok.injEq] at h2
+          exact Or.inl ⟨h0, h2.1.symm, h2.2.symm⟩
+      · have hbeq : (locs 1 == 0) = false := beq_false_of_ne h0
+        have hnbr : ∀ f0, byteEvalInstr env (f0 + 1) (.brIf 1)
+            { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (locs 1 == 0)] } =
+            .ok .normal { locals := locs, globals := gls, mem := mem, stack := [] } := by
+          intro _; simp [byteEvalInstr, hbeq, boolToU32]
+        obtain ⟨f3, _, h3⟩ := byteEvalInstrs_step hnbr h2
+        have hget0 : ∀ f0, byteEvalInstr env (f0 + 1) (.localGet 0)
+            { locals := locs, globals := gls, mem := mem, stack := [] } =
+            .ok .normal { locals := locs, globals := gls, mem := mem, stack := [locs 0] } := fun _ => rfl
+        obtain ⟨f4, _, h4⟩ := byteEvalInstrs_step hget0 h3
+        simp only [byteEvalInstrs] at h4
+        cases hcall : byteEvalInstr env f4 (.call Deep.FuncId.level_mk_succ)
+            { locals := locs, globals := gls, mem := mem, stack := [locs 0] } with
+        | trap _ => simp [hcall] at h4
+        | ok cc stc =>
+          obtain ⟨rfl, hlocc, res', A1', hstkc, hext1, hval1, hden1⟩ :=
+            H.h_mk_succ f4 locs gls mem A (locs 0) [] cc stc hval hcall
+          simp only [hcall] at h4
+          cases stc with | mk locsc glsc memc stkc =>
+          simp only at hlocc hstkc; rw [hlocc, hstkc] at h4
+          have hset0 : ∀ f0, byteEvalInstr env (f0 + 1) (.localSet 0)
+              { locals := locs, globals := glsc, mem := memc, stack := [res'] } =
+              .ok .normal { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [] } := fun _ => rfl
+          obtain ⟨f5, _, h5⟩ := byteEvalInstrs_step hset0 h4
+          have hget1 : ∀ f0, byteEvalInstr env (f0 + 1) (.localGet 1)
+              { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [] } =
+              .ok .normal { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [locs 1] } := by
+            intro _; simp [byteEvalInstr, setAt]
+          obtain ⟨f6, _, h6⟩ := byteEvalInstrs_step hget1 h5
+          have hc1 : ∀ f0, byteEvalInstr env (f0 + 1) (.i32Const 1)
+              { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [locs 1] } =
+              .ok .normal { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [1, locs 1] } := fun _ => rfl
+          obtain ⟨f7, _, h7⟩ := byteEvalInstrs_step hc1 h6
+          have hsub : ∀ f0, byteEvalInstr env (f0 + 1) .i32Sub
+              { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [1, locs 1] } =
+              .ok .normal { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [locs 1 - 1] } := fun _ => rfl
+          obtain ⟨f8, _, h8⟩ := byteEvalInstrs_step hsub h7
+          have hset1 : ∀ f0, byteEvalInstr env (f0 + 1) (.localSet 1)
+              { locals := setAt locs 0 res', globals := glsc, mem := memc, stack := [locs 1 - 1] } =
+              .ok .normal { locals := setAt (setAt locs 0 res') 1 (locs 1 - 1), globals := glsc, mem := memc, stack := [] } := fun _ => rfl
+          obtain ⟨f9, _, h9⟩ := byteEvalInstrs_step hset1 h8
+          cases f9 with
+          | zero => simp [byteEvalInstrs, byteEvalInstr] at h9
+          | succ f9' =>
+            simp only [byteEvalInstrs, byteEvalInstr, ByteEvalResult.ok.injEq] at h9
+            rcases h9 with ⟨rfl, rfl⟩
+            exact Or.inr ⟨h0, rfl, rfl, res', A1', by simp [setAt], by simp [setAt], hext1, hval1, hden1⟩
+    cases hbe : byteEvalInstrs env f levelMkSuccNLoopBody st with
+    | trap _ => simp [hbe] at hloop
+    | ok cb stb =>
+      rcases hbody hbe with ⟨h0, rfl, rfl⟩ | ⟨hne, rfl, hstkb, res, A1, hl0, hl1, hext1, hval1, hden1⟩
+      · simp only [hbe, ByteEvalResult.ok.injEq] at hloop
+        rcases hloop with ⟨rfl, rfl⟩
+        refine ⟨rfl, hstk, A, ArenaExtends.refl A, hval, ?_⟩
+        rw [h0]; rfl
+      · simp only [hbe] at hloop
+        have hvalb : A1.valid (stb.locals 0) := by rw [hl0]; exact hval1
+        obtain ⟨rfl, hstk', A2, hext2, hval2, hden2⟩ := ih stb A1 ctrl st' hstkb hvalb hloop
+        refine ⟨rfl, hstk', A2, ArenaExtends.trans hext1 hext2, hval2, ?_⟩
+        rw [hden2, hl0, hden1, hl1]
+        have hpos : 1 ≤ (st.locals 1).toNat := by
+          have : (st.locals 1).toNat ≠ 0 := fun hz => hne (by
+            apply UInt32.toNat_inj.mp; exact hz)
+          omega
+        have hsubNat : (st.locals 1 - 1).toNat = (st.locals 1).toNat - 1 := by
+          rw [UInt32.toNat_sub_of_le (st.locals 1) 1 (UInt32.le_iff_toNat_le.mpr (by exact hpos))]
+          rfl
+        rw [hsubNat, mathLevel_addSucc_succ]
+        congr 1; omega
+
+/--
+  Discharged soundness of `$level_mk_succ_n` directly against its exact 30-byte Wasm32 bytecode
+  `rawBody_level_mk_succ_n` over `ByteMem` (zero unproven hypothesis for `$level_mk_succ_n`!).
+-/
+theorem LevelOrderEnv.h_mk_succ_n {env : ModuleEnv} (H : LevelOrderEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l n rest ctrl st',
+    A.valid l →
+    byteEvalInstr env fuel (.call Deep.FuncId.level_mk_succ_n)
+      { locals := locs, globals := gls, mem := mem, stack := n :: l :: rest } = .ok ctrl st' →
+    ctrl = .normal ∧ st'.locals = locs ∧
+    ∃ (res : UInt32) (A' : LevelArena st'.mem),
+      st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+      A'.valid res ∧ A'.denote res = (A.denote l).addSucc n.toNat := by
+  intro fuel locs gls mem A l n rest ctrl st' hval hcall
+  cases fuel with
+  | zero => simp [byteEvalInstr] at hcall
+  | succ f =>
+    simp only [byteEvalInstr, H.h_mk_succ_n_code, decode_level_mk_succ_n,
+      popArgs, List.nil_append, List.cons_append] at hcall
+    cases hbody : byteEvalInstrs env f levelMkSuccNInstrs
+        { locals := initLocals [l, n], globals := gls, mem := mem, stack := [] } with
+    | trap _ => simp [hbody] at hcall
+    | ok cb stb =>
+      cases cb with
+      | br _ => simp [hbody] at hcall
+      | normal | ret =>
+        simp only [hbody] at hcall
+        -- Step through `.block .empty [.loop .empty levelMkSuccNLoopBody]` then `.localGet 0`
+        cases f with
+        | zero => simp [byteEvalInstrs] at hbody
+        | succ f1 =>
+          simp only [levelMkSuccNInstrs, byteEvalInstrs] at hbody
+          cases hblk : byteEvalInstr env f1 (.block .empty [.loop .empty levelMkSuccNLoopBody])
+              { locals := initLocals [l, n], globals := gls, mem := mem, stack := [] } with
+          | trap _ => simp [hblk] at hbody
+          | ok c1 st1 =>
+            have hblk_res : c1 = .normal ∧ st1.stack = [] ∧
+                ∃ (A' : LevelArena st1.mem), ArenaExtends A A' ∧ A'.valid (st1.locals 0) ∧
+                A'.denote (st1.locals 0) = (A.denote l).addSucc n.toNat := by
+              cases f1 with
+              | zero => simp [byteEvalInstr] at hblk
+              | succ f2 =>
+                simp only [byteEvalInstr] at hblk
+                cases f2 with
+                | zero => simp [byteEvalInstrs] at hblk
+                | succ f3 =>
+                  simp only [byteEvalInstrs] at hblk
+                  cases hlp : byteEvalInstr env f3 (.loop .empty levelMkSuccNLoopBody)
+                      { locals := initLocals [l, n], globals := gls, mem := mem, stack := [] } with
+                  | trap _ => simp [hlp] at hblk
+                  | ok cl stl =>
+                    obtain ⟨rfl, hstkl, A', hext, hval', hden'⟩ :=
+                      eval_level_mk_succ_n_loop_sound H f3 _ A cl stl rfl hval hlp
+                    simp only [hlp, ByteEvalResult.ok.injEq] at hblk
+                    rcases hblk with ⟨rfl, rfl⟩
+                    exact ⟨rfl, hstkl, A', hext, hval', hden'⟩
+            obtain ⟨rfl, hstk1, A', hext, hval', hden'⟩ := hblk_res
+            simp only [hblk] at hbody
+            cases f1 with
+            | zero => simp [byteEvalInstrs] at hbody
+            | succ f2 =>
+              cases f2 with
+              | zero => simp [byteEvalInstrs, byteEvalInstr] at hbody
+              | succ _ =>
+                simp only [byteEvalInstrs, byteEvalInstr, ByteEvalResult.ok.injEq] at hbody
+                rcases hbody with ⟨hcb, rfl⟩
+                simp only [hstk1, takeResults, List.cons_append, List.nil_append,
+                  ByteEvalResult.ok.injEq] at hcall
+                rcases hcall with ⟨rfl, rfl⟩
+                exact ⟨rfl, rfl, st1.locals 0, A', rfl, hext, hval', hden'⟩
 
 /-- Local-variable invariant preserved across chunks 2–6 of `$level_is_geq_core`. -/
 def CoreLocs (l1 l2 : UInt32) (ml1 ml2 : MathLevel) (locs : Nat → UInt32) : Prop :=
@@ -1143,20 +1366,20 @@ def CoreLocs (l1 l2 : UInt32) (ml1 ml2 : MathLevel) (locs : Nat → UInt32) : Pr
   locs 2 = levelAddr l1 ∧ locs 3 = levelAddr l2 ∧
   locs 4 = tagOf ml1 ∧ locs 5 = tagOf ml2
 
-/-- Deterministic straight-line prefix elimination via `evalInstrs_append_elim` + `evalInstrs_det`. -/
-theorem evalInstrs_det_prefix {env : ModuleEnv} {xs ys : List Instr} {fuel f0 : Nat}
-    {st st1 : State} {ctrl : Control} {st' : State}
-    (hpre : evalInstrs env f0 xs st = .ok .normal st1)
-    (h : evalInstrs env fuel (xs ++ ys) st = .ok ctrl st') :
-    ∃ f2, f2 ≤ fuel ∧ evalInstrs env f2 ys st1 = .ok ctrl st' := by
-  rcases evalInstrs_append_elim h with ⟨hne, hev1⟩ | ⟨st2, f2, hf2, hev1, hev2⟩
-  · obtain ⟨hc, _⟩ := evalInstrs_det hev1 hpre
+/-- Deterministic straight-line prefix elimination via `byteEvalInstrs_append_elim` + `byteEvalInstrs_det`. -/
+theorem byteEvalInstrs_det_prefix {env : ModuleEnv} {xs ys : List Instr} {fuel f0 : Nat}
+    {st st1 : ByteState} {ctrl : Control} {st' : ByteState}
+    (hpre : byteEvalInstrs env f0 xs st = .ok .normal st1)
+    (h : byteEvalInstrs env fuel (xs ++ ys) st = .ok ctrl st') :
+    ∃ f2, f2 ≤ fuel ∧ byteEvalInstrs env f2 ys st1 = .ok ctrl st' := by
+  rcases byteEvalInstrs_append_elim h with ⟨hne, hev1⟩ | ⟨st2, f2, hf2, hev1, hev2⟩
+  · obtain ⟨hc, _⟩ := byteEvalInstrs_det hev1 hpre
     exact absurd hc hne
-  · obtain ⟨_, rfl⟩ := evalInstrs_det hev1 hpre
+  · obtain ⟨_, rfl⟩ := byteEvalInstrs_det hev1 hpre
     exact ⟨f2, hf2, hev2⟩
 
 /-- Soundness postcondition for a chunk of `$level_is_geq_core`. -/
-def ChunkPost {mem : Mem} (A : LevelArena mem) (l1 l2 : UInt32) (ctrl : Control) (st' : State) : Prop :=
+def ChunkPost {mem : ByteMem} (A : LevelArena mem) (l1 l2 : UInt32) (ctrl : Control) (st' : ByteState) : Prop :=
   (ctrl = .normal ∧ st'.stack = [] ∧ CoreLocs l1 l2 (A.denote l1) (A.denote l2) st'.locals ∧
     ∃ A' : LevelArena st'.mem, ArenaExtends A A') ∨
   (ctrl = .ret ∧ ∃ A' : LevelArena st'.mem, ArenaExtends A A' ∧
@@ -1166,36 +1389,36 @@ def ChunkPost {mem : Mem} (A : LevelArena mem) (l1 l2 : UInt32) (ctrl : Control)
 def GeqCoreCallHyp (env : ModuleEnv) (fuelBound : Nat) : Prop :=
   ∀ f locs gls mem (A : LevelArena mem) l1 l2 rest ctrl st',
     f ≤ fuelBound → A.valid l1 → A.valid l2 →
-    evalInstr env f (.call Deep.FuncId.level_is_geq_core)
+    byteEvalInstr env f (.call Deep.FuncId.level_is_geq_core)
       { locals := locs, globals := gls, mem := mem, stack := l2 :: l1 :: rest } = .ok ctrl st' →
     ctrl = .normal ∧ st'.locals = locs ∧
     ∃ (res : UInt32) (A' : LevelArena st'.mem),
       st'.stack = res :: rest ∧ ArenaExtends A A' ∧
       (res ≠ 0 → (A.denote l1).geq (A.denote l2))
 
-private theorem evalInstrs_ret_elim {env : ModuleEnv} {fuel : Nat} {st : State} {ctrl : Control} {st' : State}
-    (h : evalInstrs env fuel [.ret] st = .ok ctrl st') : ctrl = .ret ∧ st' = st := by
+private theorem byteEvalInstrs_ret_elim {env : ModuleEnv} {fuel : Nat} {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstrs env fuel [.ret] st = .ok ctrl st') : ctrl = .ret ∧ st' = st := by
   cases fuel with
-  | zero => simp [evalInstrs] at h
+  | zero => simp [byteEvalInstrs] at h
   | succ f =>
     cases f with
-    | zero => simp [evalInstrs, evalInstr] at h
-    | succ f' => simp [evalInstrs, evalInstr] at h; exact ⟨h.1.symm, h.2.symm⟩
+    | zero => simp [byteEvalInstrs, byteEvalInstr] at h
+    | succ f' => simp [byteEvalInstrs, byteEvalInstr] at h; exact ⟨h.1.symm, h.2.symm⟩
 
-private theorem evalInstrs_const_ret_elim {env : ModuleEnv} {fuel : Nat} {v : UInt32} {st : State}
-    {ctrl : Control} {st' : State}
-    (h : evalInstrs env fuel [.i32Const v, .ret] st = .ok ctrl st') :
+private theorem byteEvalInstrs_const_ret_elim {env : ModuleEnv} {fuel : Nat} {v : UInt32} {st : ByteState}
+    {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstrs env fuel [.i32Const v, .ret] st = .ok ctrl st') :
     ctrl = .ret ∧ st' = { st with stack := v :: st.stack } := by
-  have h1 : ∀ f, evalInstr env (f + 1) (.i32Const v) st = .ok .normal { st with stack := v :: st.stack } :=
+  have h1 : ∀ f, byteEvalInstr env (f + 1) (.i32Const v) st = .ok .normal { st with stack := v :: st.stack } :=
     fun _ => rfl
-  obtain ⟨f, _, h2⟩ := evalInstrs_step h1 h
-  exact evalInstrs_ret_elim h2
+  obtain ⟨f, _, h2⟩ := byteEvalInstrs_step h1 h
+  exact byteEvalInstrs_ret_elim h2
 
-private theorem evalInstrs_nil_elim {env : ModuleEnv} {fuel : Nat} {st : State} {ctrl : Control} {st' : State}
-    (h : evalInstrs env fuel [] st = .ok ctrl st') : ctrl = .normal ∧ st' = st := by
+private theorem byteEvalInstrs_nil_elim {env : ModuleEnv} {fuel : Nat} {st : ByteState} {ctrl : Control} {st' : ByteState}
+    (h : byteEvalInstrs env fuel [] st = .ok ctrl st') : ctrl = .normal ∧ st' = st := by
   cases fuel with
-  | zero => simp [evalInstrs] at h
-  | succ _ => simp [evalInstrs] at h; exact ⟨h.1.symm, h.2.symm⟩
+  | zero => simp [byteEvalInstrs] at h
+  | succ _ => simp [byteEvalInstrs] at h; exact ⟨h.1.symm, h.2.symm⟩
 
 private theorem boolToU32_eq_zero_iff (b : Bool) : boolToU32 b = 0 ↔ b = false := by
   cases b <;> decide
@@ -1214,33 +1437,33 @@ private theorem u32_and_ne_zero_imp {a b : UInt32} (h : (a &&& b) ≠ 0) : a ≠
 
 /-- Soundness of Chunk 1 of `$level_is_geq_core` (reflexivity, `Zero` bottom, and tag loading). -/
 private theorem geqCoreChunk1_sound {env : ModuleEnv} {fuel : Nat}
-    {l1 l2 : UInt32} {gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hl1 : A.valid l1) (hl2 : A.valid l2)
-    (h : evalInstrs env fuel geqCoreChunk1
+    (h : byteEvalInstrs env fuel geqCoreChunk1
       { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     ChunkPost A l1 l2 ctrl st' := by
   by_cases heq : l1 = l2
   · subst heq
-    have hdet : evalInstrs env 20 geqCoreChunk1
+    have hdet : byteEvalInstrs env 20 geqCoreChunk1
         { locals := initLocals [l1, l1], globals := gls, mem := mem, stack := [] } =
         .ok .ret { locals := initLocals [l1, l1], globals := gls, mem := mem, stack := [1] } := by
       unfold geqCoreChunk1
-      simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
         List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
-    obtain ⟨rfl, rfl⟩ := evalInstrs_det h hdet
+    obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det h hdet
     exact Or.inr ⟨rfl, A, ArenaExtends.refl A, fun _ _ _ => MathLevel.geq_refl _⟩
   · by_cases hz : l2 = 0
     · subst hz
       have hbeqF : (l1 == 0) = false := beq_eq_false_iff_ne.mpr heq
-      have hdet : evalInstrs env 20 geqCoreChunk1
+      have hdet : byteEvalInstrs env 20 geqCoreChunk1
           { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [] } =
           .ok .ret { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [1] } := by
         unfold geqCoreChunk1
-        simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+        simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
           List.getElem?_cons_succ, Option.getD_some, hbeqF, beq_self_eq_true,
           boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte]
-      obtain ⟨rfl, rfl⟩ := evalInstrs_det h hdet
+      obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det h hdet
       have hden0 : A.denote 0 = .zero := (A.zero_iff 0 hl2).mpr rfl
       exact Or.inr ⟨rfl, A, ArenaExtends.refl A, fun _ _ _ => by rw [hden0]; exact MathLevel.geq_zero _⟩
     · have hbeqF : (l1 == l2) = false := beq_eq_false_iff_ne.mpr heq
@@ -1251,15 +1474,15 @@ private theorem geqCoreChunk1_sound {env : ModuleEnv} {fuel : Nat}
         levelAddr_load0 mem l2 A.mem_ok (A.valid_bound l2 hl2)
       let locsFinal := setAt (setAt (setAt (setAt (initLocals [l1, l2]) 2 (levelAddr l1)) 3 (levelAddr l2))
         4 (mem.read32 (levelAddr l1))) 5 (mem.read32 (levelAddr l2))
-      have hdet : evalInstrs env 35 geqCoreChunk1
+      have hdet : byteEvalInstrs env 35 geqCoreChunk1
           { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locsFinal, globals := gls, mem := mem, stack := [] } := by
         unfold geqCoreChunk1
-        simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+        simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
           List.getElem?_cons_succ, Option.getD_some, hbeqF, hzF, beq_self_eq_true, Nat.reduceBEq,
           boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld1, hld2]
         rfl
-      obtain ⟨rfl, rfl⟩ := evalInstrs_det h hdet
+      obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det h hdet
       left
       refine ⟨rfl, rfl, ?_, A, ArenaExtends.refl A⟩
       refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
@@ -1269,11 +1492,11 @@ private theorem geqCoreChunk1_sound {env : ModuleEnv} {fuel : Nat}
 /-- Soundness of Chunk 2 of `$level_is_geq_core` (`Succ/Succ` stripping + `Max` right-split). -/
 private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
     (hrec : GeqCoreCallHyp env fuelBound)
-    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hf : fuel ≤ fuelBound) (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hcl : CoreLocs l1 l2 (A.denote l1) (A.denote l2) locs)
-    (h : evalInstrs env fuel geqCoreChunk2 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
+    (h : byteEvalInstrs env fuel geqCoreChunk2 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     ChunkPost A l1 l2 ctrl st' := by
   obtain ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩ := hcl
   let partB : List Instr := [
@@ -1286,11 +1509,11 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       .call Deep.FuncId.level_is_geq_core, .ret
     ] []
   ]
-  have hpreA : evalInstrs env 15 [.localGet 4, .i32Const 1, .i32Eq, .localGet 5, .i32Const 1, .i32Eq, .i32And]
+  have hpreA : byteEvalInstrs env 15 [.localGet 4, .i32Const 1, .i32Eq, .localGet 5, .i32Const 1, .i32Eq, .i32And]
       { locals := locs, globals := gls, mem := mem, stack := [] } =
       .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l1) == 1) &&& boolToU32 (tagOf (A.denote l2) == 1)] } := by
-    simp [evalInstrs, evalInstr, ht1, ht2]
-  have hA : evalInstrs env fuel
+    simp [byteEvalInstrs, byteEvalInstr, ht1, ht2]
+  have hA : byteEvalInstrs env fuel
       ([.localGet 4, .i32Const 1, .i32Eq, .localGet 5, .i32Const 1, .i32Eq, .i32And] ++
         ([.ifElse .empty [
           .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
@@ -1298,8 +1521,8 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
           .call Deep.FuncId.level_is_geq_core, .ret
         ] []] ++ partB))
       { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st' := h
-  obtain ⟨f1, hf1, h1⟩ := evalInstrs_det_prefix hpreA hA
-  rcases evalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
+  obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpreA hA
+  rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
   · obtain ⟨h1eq, h2eq⟩ := (u32_and_bool_ne_zero _ _).mp hcond
     have ht1' : tagOf (A.denote l1) = 1 := beq_iff_eq.mp h1eq
     have ht2' : tagOf (A.denote l2) = 1 := beq_iff_eq.mp h2eq
@@ -1307,45 +1530,45 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
     obtain ⟨i2, hden2, hv2, hd2⟩ := A.succ_child hl2 ht2'
     have hld1 := levelAddr_load4 mem l1 A.mem_ok (A.valid_bound l1 hl1)
     have hld2 := levelAddr_load4 mem l2 A.mem_ok (A.valid_bound l2 hl2)
-    have hpreLoad : evalInstrs env 15
+    have hpreLoad : byteEvalInstrs env 15
         [.localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
         { locals := locs, globals := gls, mem := mem, stack := [] } =
         .ok .normal { locals := locs, globals := gls, mem := mem, stack := [mem.read32 (levelAddr l2 + 4), mem.read32 (levelAddr l1 + 4)] } := by
-      simp [evalInstrs, evalInstr, ha1, ha2, eff_add_zero, hld1, hld2]
+      simp [byteEvalInstrs, byteEvalInstr, ha1, ha2, eff_add_zero, hld1, hld2]
     rcases hthen with ⟨st1, htb | htb, _⟩ | ⟨rfl, htb⟩ | ⟨d, rfl, htb⟩
-    · obtain ⟨f3, hf3, hcall⟩ := evalInstrs_det_prefix hpreLoad htb
-      obtain ⟨f4, st2, rfl, hc, hret⟩ := evalInstrs_call_cons_elim hcall
-      obtain ⟨hcr, _⟩ := evalInstrs_ret_elim hret; cases hcr
-    · obtain ⟨f3, hf3, hcall⟩ := evalInstrs_det_prefix hpreLoad htb
-      obtain ⟨f4, st2, rfl, hc, hret⟩ := evalInstrs_call_cons_elim hcall
-      obtain ⟨hcr, _⟩ := evalInstrs_ret_elim hret; cases hcr
-    · obtain ⟨f3, hf3, hcall⟩ := evalInstrs_det_prefix hpreLoad htb
-      obtain ⟨f4, st2, rfl, hc, hret⟩ := evalInstrs_call_cons_elim hcall
+    · obtain ⟨f3, hf3, hcall⟩ := byteEvalInstrs_det_prefix hpreLoad htb
+      obtain ⟨f4, st2, rfl, hc, hret⟩ := byteEvalInstrs_call_cons_elim hcall
+      obtain ⟨hcr, _⟩ := byteEvalInstrs_ret_elim hret; cases hcr
+    · obtain ⟨f3, hf3, hcall⟩ := byteEvalInstrs_det_prefix hpreLoad htb
+      obtain ⟨f4, st2, rfl, hc, hret⟩ := byteEvalInstrs_call_cons_elim hcall
+      obtain ⟨hcr, _⟩ := byteEvalInstrs_ret_elim hret; cases hcr
+    · obtain ⟨f3, hf3, hcall⟩ := byteEvalInstrs_det_prefix hpreLoad htb
+      obtain ⟨f4, st2, rfl, hc, hret⟩ := byteEvalInstrs_call_cons_elim hcall
       obtain ⟨_, _, res, A', hstk2, hext, hsound⟩ := hrec f4 locs gls mem A _ _ [] .normal st2 (by omega) hv1 hv2 hc
-      obtain ⟨_, rfl⟩ := evalInstrs_ret_elim hret
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_ret_elim hret
       refine Or.inr ⟨rfl, A', hext, fun r htk hne => ?_⟩
       rw [hstk2] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
       subst htk
       rw [hden1, hden2]
       exact MathLevel.geq_succ_succ (by rw [← hd1, ← hd2]; exact hsound hne)
-    · obtain ⟨f3, hf3, hcall⟩ := evalInstrs_det_prefix hpreLoad htb
-      obtain ⟨f4, st2, rfl, hc, hret⟩ := evalInstrs_call_cons_elim hcall
-      obtain ⟨hcr, _⟩ := evalInstrs_ret_elim hret; cases hcr
-  · have hpreB : evalInstrs env 10 [.localGet 5, .i32Const 2, .i32Eq]
+    · obtain ⟨f3, hf3, hcall⟩ := byteEvalInstrs_det_prefix hpreLoad htb
+      obtain ⟨f4, st2, rfl, hc, hret⟩ := byteEvalInstrs_call_cons_elim hcall
+      obtain ⟨hcr, _⟩ := byteEvalInstrs_ret_elim hret; cases hcr
+  · have hpreB : byteEvalInstrs env 10 [.localGet 5, .i32Const 2, .i32Eq]
         { locals := locs, globals := gls, mem := mem, stack := [] } =
         .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l2) == 2)] } := by
-      simp [evalInstrs, evalInstr, ht2]
-    obtain ⟨f3, hf3, h3⟩ := evalInstrs_det_prefix hpreB helse
-    rcases evalInstrs_ifEmpty_elim h3 with ⟨hcond2, f4, rfl, hthen2⟩ | ⟨_, f4, rfl, helse2⟩
+      simp [byteEvalInstrs, byteEvalInstr, ht2]
+    obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreB helse
+    rcases byteEvalInstrs_ifEmpty_elim h3 with ⟨hcond2, f4, rfl, hthen2⟩ | ⟨_, f4, rfl, helse2⟩
     · have ht2' : tagOf (A.denote l2) = 2 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hcond2)
       obtain ⟨a, b, hden2, hva, hvb, hda, hdb⟩ := A.max_children hl2 ht2'
       have hldA := levelAddr_load4 mem l2 A.mem_ok (A.valid_bound l2 hl2)
-      have hpre1 : evalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
+      have hpre1 : byteEvalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
           { locals := locs, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs, globals := gls, mem := mem, stack := [mem.read32 (levelAddr l2 + 4), l1] } := by
-        simp [evalInstrs, evalInstr, hl0, ha2, eff_add_zero, hldA]
+        simp [byteEvalInstrs, byteEvalInstr, hl0, ha2, eff_add_zero, hldA]
       have hbody : ∀ {cb stb},
-          evalInstrs env f4 [
+          byteEvalInstrs env f4 [
             .localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
             .call Deep.FuncId.level_is_geq_core, .i32Eqz,
             .ifElse .empty [.i32Const 0, .ret] [],
@@ -1355,23 +1578,23 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
           cb = .ret ∧ ∃ A' : LevelArena stb.mem, ArenaExtends A A' ∧
             ∀ r, takeResults 1 stb.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2) := by
         intro cb stb hb
-        obtain ⟨f5, hf5, h5⟩ := evalInstrs_det_prefix hpre1 hb
-        obtain ⟨f6, st1, rfl, hc1, h6⟩ := evalInstrs_call_cons_elim h5
+        obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpre1 hb
+        obtain ⟨f6, st1, rfl, hc1, h6⟩ := byteEvalInstrs_call_cons_elim h5
         obtain ⟨_, hloc1, r1, A1, hstk1, hext1, hsound1⟩ :=
           hrec f6 locs gls mem A l1 _ [] .normal st1 (by omega) hl1 hva hc1
-        have hstepEqz : ∀ f, evalInstr env (f + 1) .i32Eqz st1 =
+        have hstepEqz : ∀ f, byteEvalInstr env (f + 1) .i32Eqz st1 =
             .ok .normal { st1 with stack := [boolToU32 (r1 == 0)] } := by
-          intro f; simp [evalInstr, hstk1]
-        obtain ⟨f7, rfl, h7⟩ := evalInstrs_step hstepEqz h6
-        rcases evalInstrs_ifEmpty_elim h7 with ⟨hc0, f8, hf8, hret0⟩ | ⟨hc0, f8, hf8, hcont⟩
+          intro f; simp [byteEvalInstr, hstk1]
+        obtain ⟨f7, rfl, h7⟩ := byteEvalInstrs_step hstepEqz h6
+        rcases byteEvalInstrs_ifEmpty_elim h7 with ⟨hc0, f8, hf8, hret0⟩ | ⟨hc0, f8, hf8, hcont⟩
         · rcases hret0 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-          · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
-          · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
-          · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+          · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
+          · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
+          · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
             exact ⟨rfl, A1, hext1, fun r htk hne => by
               simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
               exact absurd htk.symm hne⟩
-          · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
+          · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
         · have hr1ne : r1 ≠ 0 := beq_eq_false_iff_ne.mp ((boolToU32_eq_zero_iff _).mp hc0)
           have hgeqA : (A.denote l1).geq a := by rw [← hda]; exact hsound1 hr1ne
           obtain ⟨hl1_1, hden1_1⟩ := hext1 l1 hl1
@@ -1381,15 +1604,15 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
           have hvb1 : A1.valid (st1.mem.read32 (levelAddr l2 + 8)) := hspec2.2.2.1
           have hdb1 : A1.denote (st1.mem.read32 (levelAddr l2 + 8)) = b := hspec2.2.2.2.2
           have hldB := levelAddr_load8 st1.mem l2 A1.mem_ok (A1.valid_bound l2 hl2_1)
-          have hpre2 : evalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0]
+          have hpre2 : byteEvalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0]
               { locals := st1.locals, globals := st1.globals, mem := st1.mem, stack := [] } =
               .ok .normal { locals := st1.locals, globals := st1.globals, mem := st1.mem, stack := [st1.mem.read32 (levelAddr l2 + 8), l1] } := by
-            simp [evalInstrs, evalInstr, hloc1, hl0, ha2, eff_add_zero, hldB]
-          obtain ⟨f9, hf9, h9⟩ := evalInstrs_det_prefix hpre2 hcont
-          obtain ⟨f10, st2, rfl, hc2, h10⟩ := evalInstrs_call_cons_elim h9
+            simp [byteEvalInstrs, byteEvalInstr, hloc1, hl0, ha2, eff_add_zero, hldB]
+          obtain ⟨f9, hf9, h9⟩ := byteEvalInstrs_det_prefix hpre2 hcont
+          obtain ⟨f10, st2, rfl, hc2, h10⟩ := byteEvalInstrs_call_cons_elim h9
           obtain ⟨_, _, r2, A2, hstk2, hext2, hsound2⟩ :=
             hrec f10 st1.locals st1.globals st1.mem A1 l1 _ [] .normal st2 (by omega) hl1_1 hvb1 hc2
-          obtain ⟨rfl, rfl⟩ := evalInstrs_ret_elim h10
+          obtain ⟨rfl, rfl⟩ := byteEvalInstrs_ret_elim h10
           refine ⟨rfl, A2, hext1.trans hext2, fun r htk hne => ?_⟩
           rw [hstk2] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
           subst htk
@@ -1403,27 +1626,27 @@ private theorem geqCoreChunk2_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       · obtain ⟨_, A', hext, hsound⟩ := hbody htb
         exact Or.inr ⟨rfl, A', hext, hsound⟩
       · obtain ⟨hc, _⟩ := hbody htb; cases hc
-    · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim helse2
+    · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim helse2
       exact Or.inl ⟨rfl, rfl, ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩, A, ArenaExtends.refl A⟩
 
 /-- Soundness of Chunk 3 of `$level_is_geq_core` (Wave 13 `Succ^o2(max(a, b))` right-distribution rule!). -/
 private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {fuelBound fuel : Nat}
     (hrec : GeqCoreCallHyp env fuelBound)
-    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hf : fuel ≤ fuelBound) (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hcl : CoreLocs l1 l2 (A.denote l1) (A.denote l2) locs)
-    (h : evalInstrs env fuel geqCoreChunk3 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
+    (h : byteEvalInstrs env fuel geqCoreChunk3 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     ChunkPost A l1 l2 ctrl st' := by
   obtain ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩ := hcl
-  have hpre : evalInstrs env 10 [.localGet 5, .i32Const 1, .i32Eq]
+  have hpre : byteEvalInstrs env 10 [.localGet 5, .i32Const 1, .i32Eq]
       { locals := locs, globals := gls, mem := mem, stack := [] } =
       .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l2) == 1)] } := by
-    simp [evalInstrs, evalInstr, ht2]
-  obtain ⟨f1, hf1, h1⟩ := evalInstrs_det_prefix hpre h
-  rcases evalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
+    simp [byteEvalInstrs, byteEvalInstr, ht2]
+  obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre h
+  rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
   · have hbody : ∀ {cb stb},
-        evalInstrs env f2 [
+        byteEvalInstrs env f2 [
           .localGet 1, .call Generated.FuncId.level_get_base, .localSet 7,
           .i32Const 0x05000000, .localGet 7, .i32Const 4, .i32Shl, .i32Add, .localSet 10,
           .localGet 10, .i32Load 2 0, .i32Const 2, .i32Eq,
@@ -1443,17 +1666,17 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
         (cb = .ret ∧ ∃ A' : LevelArena stb.mem, ArenaExtends A A' ∧
           ∀ r, takeResults 1 stb.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2)) := by
       intro cb stb hb
-      have hstep0 : ∀ f, evalInstr env (f + 1) (.localGet 1)
+      have hstep0 : ∀ f, byteEvalInstr env (f + 1) (.localGet 1)
           { locals := locs, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs, globals := gls, mem := mem, stack := [l2] } := by
-        intro f; simp [evalInstr, hl1']
-      obtain ⟨f3, rfl, h3⟩ := evalInstrs_step hstep0 hb
-      obtain ⟨f4, st1, hf4, hcBase, h4⟩ := evalInstrs_call_cons_elim h3
+        intro f; simp [byteEvalInstr, hl1']
+      obtain ⟨f3, rfl, h3⟩ := byteEvalInstrs_step hstep0 hb
+      obtain ⟨f4, st1, hf4, hcBase, h4⟩ := byteEvalInstrs_call_cons_elim h3
       obtain ⟨_, hloc1, hgl1, hmem1, b2, hstk1, hvb2, hdb2⟩ :=
         eval_level_get_base_call_sound H.h_get_base A hl2 hcBase
       have hldB2 := levelAddr_load0 mem b2 A.mem_ok (A.valid_bound b2 hvb2)
       let locs2 := setAt (setAt locs 7 b2) 10 (levelAddr b2)
-      have hpreAddr : evalInstrs env 20
+      have hpreAddr : byteEvalInstrs env 20
           [.localSet 7, .i32Const 0x05000000, .localGet 7, .i32Const 4, .i32Shl, .i32Add, .localSet 10,
            .localGet 10, .i32Load 2 0, .i32Const 2, .i32Eq] st1 =
           .ok .normal { locals := locs2, globals := gls, mem := mem, stack := [boolToU32 (mem.read32 (levelAddr b2) == 2)] } := by
@@ -1461,16 +1684,16 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
         dsimp only at hloc1 hgl1 hmem1 hstk1
         subst hloc1; subst hgl1; subst hmem1; subst hstk1
         have hldB2' : m1s.load32 ((0x05000000 : UInt32) + (b2 <<< (4 &&& 31))) = some (m1s.read32 (levelAddr b2)) := hldB2
-        simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte, eff_add_zero, hldB2']
+        simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte, eff_add_zero, hldB2']
         rfl
-      obtain ⟨f5, hf5, h5⟩ := evalInstrs_det_prefix hpreAddr h4
-      rcases evalInstrs_ifEmpty_elim h5 with ⟨hmaxCond, f6, rfl, hmaxThen⟩ | ⟨_, f6, rfl, hmaxElse⟩
+      obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreAddr h4
+      rcases byteEvalInstrs_ifEmpty_elim h5 with ⟨hmaxCond, f6, rfl, hmaxThen⟩ | ⟨_, f6, rfl, hmaxElse⟩
       · have htB2 : tagOf (A.denote b2) = 2 := by
           rw [← A.read_tag hvb2]
           exact beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hmaxCond)
         obtain ⟨a, b, hdenB2, hva, hvb, hda, hdb⟩ := A.max_children hvb2 htB2
         have hinner : ∀ {ci sti},
-            evalInstrs env f6 [
+            byteEvalInstrs env f6 [
               .localGet 1, .call Generated.FuncId.level_get_offset, .localSet 9,
               .localGet 0,
               .localGet 10, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 9, .call Deep.FuncId.level_mk_succ_n,
@@ -1483,45 +1706,45 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
             ci = .ret ∧ ∃ A' : LevelArena sti.mem, ArenaExtends A A' ∧
               ∀ r, takeResults 1 sti.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2) := by
           intro ci sti hi
-          have hstepL1 : ∀ f, evalInstr env (f + 1) (.localGet 1)
+          have hstepL1 : ∀ f, byteEvalInstr env (f + 1) (.localGet 1)
               { locals := locs2, globals := gls, mem := mem, stack := [] } =
               .ok .normal { locals := locs2, globals := gls, mem := mem, stack := [l2] } := by
-            intro f; simp [evalInstr, locs2, setAt, hl1']
-          obtain ⟨f7, rfl, h7⟩ := evalInstrs_step hstepL1 hi
-          obtain ⟨f8, stOff, hf8, hcOff, h8⟩ := evalInstrs_call_cons_elim h7
+            intro f; simp [byteEvalInstr, locs2, setAt, hl1']
+          obtain ⟨f7, rfl, h7⟩ := byteEvalInstrs_step hstepL1 hi
+          obtain ⟨f8, stOff, hf8, hcOff, h8⟩ := byteEvalInstrs_call_cons_elim h7
           obtain ⟨_, hlocO, hglO, hmemO, o2, hstkO, ho2⟩ :=
             eval_level_get_offset_call_sound H.h_get_offset A hl2 hcOff
           let locs3 := setAt locs2 9 o2
           have hldA := levelAddr_load4 mem b2 A.mem_ok (A.valid_bound b2 hvb2)
-          have hpreSucc1 : evalInstrs env 15
+          have hpreSucc1 : byteEvalInstrs env 15
               [.localSet 9, .localGet 0, .localGet 10, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 9] stOff =
               .ok .normal { locals := locs3, globals := gls, mem := mem, stack := [o2, mem.read32 (levelAddr b2 + 4), l1] } := by
             rcases stOff with ⟨lo, go, mo, so⟩
             dsimp only at hlocO hglO hmemO hstkO
             subst hlocO; subst hglO; subst hmemO; subst hstkO
-            simp [evalInstrs, evalInstr, locs3, locs2, setAt, hl0, eff_add_zero, hldA]
-          obtain ⟨f9, hf9, h9⟩ := evalInstrs_det_prefix hpreSucc1 h8
-          obtain ⟨f10, stS1, rfl, hcS1, h10⟩ := evalInstrs_call_cons_elim h9
+            simp [byteEvalInstrs, byteEvalInstr, locs3, locs2, setAt, hl0, eff_add_zero, hldA]
+          obtain ⟨f9, hf9, h9⟩ := byteEvalInstrs_det_prefix hpreSucc1 h8
+          obtain ⟨f10, stS1, rfl, hcS1, h10⟩ := byteEvalInstrs_call_cons_elim h9
           obtain ⟨_, hlocS1, sa, A1, hstkS1, hext1, hvSa, hdSa⟩ :=
             H.h_mk_succ_n f10 locs3 gls mem A _ o2 [l1] .normal stS1 hva hcS1
           obtain ⟨hl1_1, hd1_1⟩ := hext1 l1 hl1
-          obtain ⟨f11, stG1, rfl, hcG1, h11⟩ := evalInstrs_call_cons_elim h10
+          obtain ⟨f11, stG1, rfl, hcG1, h11⟩ := byteEvalInstrs_call_cons_elim h10
           obtain ⟨_, hlocG1, r1, A2, hstkG1, hext2, hsound1⟩ :=
             hrec f11 stS1.locals stS1.globals stS1.mem A1 l1 sa [] .normal stG1 (by omega) hl1_1 hvSa (by
               rw [← hstkS1]; exact hcG1)
-          have hstepEqz : ∀ f, evalInstr env (f + 1) .i32Eqz stG1 =
+          have hstepEqz : ∀ f, byteEvalInstr env (f + 1) .i32Eqz stG1 =
               .ok .normal { stG1 with stack := [boolToU32 (r1 == 0)] } := by
-            intro f; simp [evalInstr, hstkG1]
-          obtain ⟨f12, rfl, h12⟩ := evalInstrs_step hstepEqz h11
-          rcases evalInstrs_ifEmpty_elim h12 with ⟨hc0, f13, hf13, hret0⟩ | ⟨hc0, f13, hf13, hcont⟩
+            intro f; simp [byteEvalInstr, hstkG1]
+          obtain ⟨f12, rfl, h12⟩ := byteEvalInstrs_step hstepEqz h11
+          rcases byteEvalInstrs_ifEmpty_elim h12 with ⟨hc0, f13, hf13, hret0⟩ | ⟨hc0, f13, hf13, hcont⟩
           · rcases hret0 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-            · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
-            · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
-            · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+            · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
+            · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
+            · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
               exact ⟨rfl, A2, hext1.trans hext2, fun r htk hne => by
                 simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
                 exact absurd htk.symm hne⟩
-            · obtain ⟨hcr, _⟩ := evalInstrs_const_ret_elim h0; cases hcr
+            · obtain ⟨hcr, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hcr
           · have hr1ne : r1 ≠ 0 := beq_eq_false_iff_ne.mp ((boolToU32_eq_zero_iff _).mp hc0)
             have hgeqA : (A.denote l1).geq (a.addSucc o2.toNat) := by
               rw [← hd1_1, ← hda, ← hdSa]; exact hsound1 hr1ne
@@ -1533,21 +1756,21 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
             have hvb_2 : A2.valid (stG1.mem.read32 (levelAddr b2 + 8)) := hspecB2.2.2.1
             have hdb_2 : A2.denote (stG1.mem.read32 (levelAddr b2 + 8)) = b := hspecB2.2.2.2.2
             have hldB := levelAddr_load8 stG1.mem b2 A2.mem_ok (A2.valid_bound b2 hvb2_2)
-            have hpreSucc2 : evalInstrs env 15
+            have hpreSucc2 : byteEvalInstrs env 15
                 [.localGet 0, .localGet 10, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 9]
                 { locals := stG1.locals, globals := stG1.globals, mem := stG1.mem, stack := [] } =
                 .ok .normal { locals := stG1.locals, globals := stG1.globals, mem := stG1.mem, stack := [o2, stG1.mem.read32 (levelAddr b2 + 8), l1] } := by
-              simp [evalInstrs, evalInstr, hlocG1, hlocS1, locs3, locs2, setAt, hl0, eff_add_zero, hldB]
-            obtain ⟨f14, hf14, h14⟩ := evalInstrs_det_prefix hpreSucc2 hcont
-            obtain ⟨f15, stS2, rfl, hcS2, h15⟩ := evalInstrs_call_cons_elim h14
+              simp [byteEvalInstrs, byteEvalInstr, hlocG1, hlocS1, locs3, locs2, setAt, hl0, eff_add_zero, hldB]
+            obtain ⟨f14, hf14, h14⟩ := byteEvalInstrs_det_prefix hpreSucc2 hcont
+            obtain ⟨f15, stS2, rfl, hcS2, h15⟩ := byteEvalInstrs_call_cons_elim h14
             obtain ⟨_, hlocS2, sb, A3, hstkS2, hext3, hvSb, hdSb⟩ :=
               H.h_mk_succ_n f15 stG1.locals stG1.globals stG1.mem A2 _ o2 [l1] .normal stS2 hvb_2 hcS2
             obtain ⟨hl1_3, hd1_3⟩ := hext3 l1 hl1_2
-            obtain ⟨f16, stG2, rfl, hcG2, h16⟩ := evalInstrs_call_cons_elim h15
+            obtain ⟨f16, stG2, rfl, hcG2, h16⟩ := byteEvalInstrs_call_cons_elim h15
             obtain ⟨_, _, r2, A4, hstkG2, hext4, hsound2⟩ :=
               hrec f16 stS2.locals stS2.globals stS2.mem A3 l1 sb [] .normal stG2 (by omega) hl1_3 hvSb (by
                 rw [← hstkS2]; exact hcG2)
-            obtain ⟨rfl, rfl⟩ := evalInstrs_ret_elim h16
+            obtain ⟨rfl, rfl⟩ := byteEvalInstrs_ret_elim h16
             refine ⟨rfl, A4, hext12.trans (hext3.trans hext4), fun r htk hne => ?_⟩
             rw [hstkG2] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
             subst htk
@@ -1563,7 +1786,7 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
         · obtain ⟨_, A', hext, hsound⟩ := hinner hi
           exact Or.inr ⟨rfl, A', hext, hsound⟩
         · obtain ⟨hc, _⟩ := hinner hi; cases hc
-      · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hmaxElse
+      · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hmaxElse
         left
         refine ⟨rfl, rfl, ?_, A, ArenaExtends.refl A⟩
         exact ⟨by simp [locs2, setAt, hl0], by simp [locs2, setAt, hl1'],
@@ -1571,7 +1794,7 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
                by simp [locs2, setAt, ht1], by simp [locs2, setAt, ht2]⟩
     rcases hthen with ⟨st1, hb | hb, hrest⟩ | ⟨rfl, hb⟩ | ⟨_, rfl, hb⟩
     · rcases hbody hb with ⟨_, hstk1, hcl1, A1, hext1⟩ | ⟨hc, _⟩
-      · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hrest
+      · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hrest
         exact Or.inl ⟨rfl, hstk1, hcl1, A1, hext1⟩
       · cases hc
     · rcases hbody hb with ⟨hc, _⟩ | ⟨hc, _⟩ <;> cases hc
@@ -1579,30 +1802,30 @@ private theorem geqCoreChunk3_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
       · cases hc
       · exact Or.inr ⟨rfl, A', hext, hsound⟩
     · rcases hbody hb with ⟨hc, _⟩ | ⟨hc, _⟩ <;> cases hc
-  · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim helse
+  · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim helse
     exact Or.inl ⟨rfl, rfl, ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩, A, ArenaExtends.refl A⟩
 
 /-- Soundness of Chunk 4 of `$level_is_geq_core` (`IMax` right-rules). -/
 private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
     (hrec : GeqCoreCallHyp env fuelBound)
-    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hf : fuel ≤ fuelBound) (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hcl : CoreLocs l1 l2 (A.denote l1) (A.denote l2) locs)
-    (h : evalInstrs env fuel geqCoreChunk4 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
+    (h : byteEvalInstrs env fuel geqCoreChunk4 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     ChunkPost A l1 l2 ctrl st' := by
   obtain ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩ := hcl
-  have hpre : evalInstrs env 10 [.localGet 5, .i32Const 3, .i32Eq]
+  have hpre : byteEvalInstrs env 10 [.localGet 5, .i32Const 3, .i32Eq]
       { locals := locs, globals := gls, mem := mem, stack := [] } =
       .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l2) == 3)] } := by
-    simp [evalInstrs, evalInstr, ht2]
-  obtain ⟨f1, hf1, h1⟩ := evalInstrs_det_prefix hpre h
-  rcases evalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
+    simp [byteEvalInstrs, byteEvalInstr, ht2]
+  obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre h
+  rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
   · have ht2' : tagOf (A.denote l2) = 3 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hcond)
     obtain ⟨x2, y2, hden2, hvx2, hvy2, hdx2, hdy2⟩ := A.imax_children hl2 ht2'
-    have hpart2 : ∀ {fA} {mA : Mem} (AA : LevelArena mA) {gA : Nat → UInt32} {cA stA},
+    have hpart2 : ∀ {fA} {mA : ByteMem} (AA : LevelArena mA) {gA : Nat → UInt32} {cA stA},
         fA ≤ f2 → ArenaExtends A AA →
-        evalInstrs env fA [
+        byteEvalInstrs env fA [
           .localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
           .call Deep.FuncId.level_is_geq_core,
           .localGet 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0,
@@ -1618,12 +1841,12 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       rw [hd2A, hden2] at hspec2
       have hvx2A := hspec2.2.1; have hdx2A := hspec2.2.2.2.1
       have hldX2 := levelAddr_load4 mA l2 AA.mem_ok (AA.valid_bound l2 hl2A)
-      have hpreX2 : evalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
+      have hpreX2 : byteEvalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
           { locals := locs, globals := gA, mem := mA, stack := [] } =
           .ok .normal { locals := locs, globals := gA, mem := mA, stack := [mA.read32 (levelAddr l2 + 4), l1] } := by
-        simp [evalInstrs, evalInstr, hl0, ha2, eff_add_zero, hldX2]
-      obtain ⟨fA1, hfA1, hA1⟩ := evalInstrs_det_prefix hpreX2 hb
-      obtain ⟨fA2, stB, rfl, hcX2, hA2⟩ := evalInstrs_call_cons_elim hA1
+        simp [byteEvalInstrs, byteEvalInstr, hl0, ha2, eff_add_zero, hldX2]
+      obtain ⟨fA1, hfA1, hA1⟩ := byteEvalInstrs_det_prefix hpreX2 hb
+      obtain ⟨fA2, stB, rfl, hcX2, hA2⟩ := byteEvalInstrs_call_cons_elim hA1
       obtain ⟨_, hlocB, rX, AB, hstkB, hextB, hsoundX⟩ :=
         hrec fA2 locs gA mA AA l1 _ [] .normal stB (by omega) hl1A hvx2A hcX2
       have hextAB := hextA.trans hextB
@@ -1633,35 +1856,35 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       rw [hd2B, hden2] at hspec2B
       have hvy2B := hspec2B.2.2.1; have hdy2B := hspec2B.2.2.2.2
       have hldY2 := levelAddr_load8 stB.mem l2 AB.mem_ok (AB.valid_bound l2 hl2B)
-      have hpreY2 : evalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0] stB =
+      have hpreY2 : byteEvalInstrs env 12 [.localGet 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0] stB =
           .ok .normal { stB with stack := [stB.mem.read32 (levelAddr l2 + 8), l1, rX] } := by
         rcases stB with ⟨lB, gB, mB, sB⟩
         dsimp only at hlocB hstkB; subst hlocB; subst hstkB
-        simp [evalInstrs, evalInstr, hl0, ha2, eff_add_zero, hldY2]
-      obtain ⟨fA3, hfA3, hA3⟩ := evalInstrs_det_prefix hpreY2 hA2
-      obtain ⟨fA4, stC, rfl, hcY2, hA4⟩ := evalInstrs_call_cons_elim hA3
+        simp [byteEvalInstrs, byteEvalInstr, hl0, ha2, eff_add_zero, hldY2]
+      obtain ⟨fA3, hfA3, hA3⟩ := byteEvalInstrs_det_prefix hpreY2 hA2
+      obtain ⟨fA4, stC, rfl, hcY2, hA4⟩ := byteEvalInstrs_call_cons_elim hA3
       obtain ⟨_, hlocC, rY, AC, hstkC, hextC, hsoundY⟩ :=
         hrec fA4 stB.locals stB.globals stB.mem AB l1 _ [rX] .normal stC (by omega) hl1B hvy2B hcY2
-      have hstepAnd : ∀ f, evalInstr env (f + 1) .i32And stC =
+      have hstepAnd : ∀ f, byteEvalInstr env (f + 1) .i32And stC =
           .ok .normal { stC with stack := [rX &&& rY] } := by
-        intro f; simp [evalInstr, hstkC]
-      obtain ⟨fA5, rfl, hA5⟩ := evalInstrs_step hstepAnd hA4
-      rcases evalInstrs_ifEmpty_elim hA5 with ⟨hand, fA6, hfA6, hret1⟩ | ⟨_, fA6, hfA6, hnil⟩
+        intro f; simp [byteEvalInstr, hstkC]
+      obtain ⟨fA5, rfl, hA5⟩ := byteEvalInstrs_step hstepAnd hA4
+      rcases byteEvalInstrs_ifEmpty_elim hA5 with ⟨hand, fA6, hfA6, hret1⟩ | ⟨_, fA6, hfA6, hnil⟩
       · obtain ⟨hrX, hrY⟩ := u32_and_ne_zero_imp hand
         have hgeqX : (A.denote l1).geq x2 := by rw [← hd1A, ← hdx2A]; exact hsoundX hrX
         have hgeqY : (A.denote l1).geq y2 := by rw [← hd1B, ← hdy2B]; exact hsoundY hrY
         rcases hret1 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-        · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+        · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
           refine Or.inr ⟨rfl, AC, hextAB.trans hextC, fun _ _ _ => ?_⟩
           rw [hden2]; exact MathLevel.geq_imax_right_of_both hgeqX hgeqY
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-      · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hnil
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+      · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hnil
         exact Or.inl ⟨rfl, rfl, by rw [hlocC, hlocB]; exact ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩,
           AC, hextAB.trans hextC⟩
     have hbody : ∀ {cb stb},
-        evalInstrs env f2 [
+        byteEvalInstrs env f2 [
           .localGet 4, .i32Const 3, .i32Eq,
           .ifElse .empty [
             .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
@@ -1682,23 +1905,23 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
         ] { locals := locs, globals := gls, mem := mem, stack := [] } = .ok cb stb →
         ChunkPost A l1 l2 cb stb := by
       intro cb stb hb
-      have hpre1 : evalInstrs env 10 [.localGet 4, .i32Const 3, .i32Eq]
+      have hpre1 : byteEvalInstrs env 10 [.localGet 4, .i32Const 3, .i32Eq]
           { locals := locs, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l1) == 3)] } := by
-        simp [evalInstrs, evalInstr, ht1]
-      obtain ⟨f3, hf3, h3⟩ := evalInstrs_det_prefix hpre1 hb
-      rcases evalInstrs_ifEmpty_elim h3 with ⟨hc1, f4, rfl, himax⟩ | ⟨_, f4, rfl, hskip⟩
+        simp [byteEvalInstrs, byteEvalInstr, ht1]
+      obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpre1 hb
+      rcases byteEvalInstrs_ifEmpty_elim h3 with ⟨hc1, f4, rfl, himax⟩ | ⟨_, f4, rfl, hskip⟩
       · have ht1' : tagOf (A.denote l1) = 3 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hc1)
         obtain ⟨x1, y1, hden1, hvx1, hvy1, hdx1, hdy1⟩ := A.imax_children hl1 ht1'
         have hldX1 := levelAddr_load4 mem l1 A.mem_ok (A.valid_bound l1 hl1)
         have hldX2 := levelAddr_load4 mem l2 A.mem_ok (A.valid_bound l2 hl2)
-        have hpreX : evalInstrs env 15
+        have hpreX : byteEvalInstrs env 15
             [.localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
             { locals := locs, globals := gls, mem := mem, stack := [] } =
             .ok .normal { locals := locs, globals := gls, mem := mem, stack := [mem.read32 (levelAddr l2 + 4), mem.read32 (levelAddr l1 + 4)] } := by
-          simp [evalInstrs, evalInstr, ha1, ha2, eff_add_zero, hldX1, hldX2]
+          simp [byteEvalInstrs, byteEvalInstr, ha1, ha2, eff_add_zero, hldX1, hldX2]
         have himaxBody : ∀ {ci sti},
-            evalInstrs env f4 [
+            byteEvalInstrs env f4 [
               .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
               .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
               .call Deep.FuncId.level_is_geq_core,
@@ -1712,8 +1935,8 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
             (ci = .ret ∧ ∃ AA : LevelArena sti.mem, ArenaExtends A AA ∧
               ∀ r, takeResults 1 sti.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2)) := by
           intro ci sti hi
-          obtain ⟨f5, hf5, h5⟩ := evalInstrs_det_prefix hpreX hi
-          obtain ⟨f6, st1, rfl, hcX, h6⟩ := evalInstrs_call_cons_elim h5
+          obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreX hi
+          obtain ⟨f6, st1, rfl, hcX, h6⟩ := byteEvalInstrs_call_cons_elim h5
           obtain ⟨_, hloc1, rX, A1, hstk1, hext1, hsoundX⟩ :=
             hrec f6 locs gls mem A _ _ [] .normal st1 (by omega) hvx1 hvx2 hcX
           obtain ⟨hl1_1, hd1_1⟩ := hext1 l1 hl1
@@ -1722,32 +1945,32 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
           have hsp2 := A1.node_spec l2 hl2_1; rw [hd2_1, hden2] at hsp2
           have hldY1 := levelAddr_load8 st1.mem l1 A1.mem_ok (A1.valid_bound l1 hl1_1)
           have hldY2 := levelAddr_load8 st1.mem l2 A1.mem_ok (A1.valid_bound l2 hl2_1)
-          have hpreY : evalInstrs env 15
+          have hpreY : byteEvalInstrs env 15
               [.localGet 2, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 3, .i32Const 8, .i32Add, .i32Load 2 0] st1 =
               .ok .normal { st1 with stack := [st1.mem.read32 (levelAddr l2 + 8), st1.mem.read32 (levelAddr l1 + 8), rX] } := by
             rcases st1 with ⟨l1s, g1s, m1s, s1s⟩
             dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
-            simp [evalInstrs, evalInstr, ha1, ha2, eff_add_zero, hldY1, hldY2]
-          obtain ⟨f7, hf7, h7⟩ := evalInstrs_det_prefix hpreY h6
-          obtain ⟨f8, st2, rfl, hcY, h8⟩ := evalInstrs_call_cons_elim h7
+            simp [byteEvalInstrs, byteEvalInstr, ha1, ha2, eff_add_zero, hldY1, hldY2]
+          obtain ⟨f7, hf7, h7⟩ := byteEvalInstrs_det_prefix hpreY h6
+          obtain ⟨f8, st2, rfl, hcY, h8⟩ := byteEvalInstrs_call_cons_elim h7
           obtain ⟨_, hloc2, rY, A2, hstk2, hext2, hsoundY⟩ :=
             hrec f8 st1.locals st1.globals st1.mem A1 _ _ [rX] .normal st2 (by omega) hsp1.2.2.1 hsp2.2.2.1 hcY
-          have hstepAnd : ∀ f, evalInstr env (f + 1) .i32And st2 =
+          have hstepAnd : ∀ f, byteEvalInstr env (f + 1) .i32And st2 =
               .ok .normal { st2 with stack := [rX &&& rY] } := by
-            intro f; simp [evalInstr, hstk2]
-          obtain ⟨f9, rfl, h9⟩ := evalInstrs_step hstepAnd h8
-          rcases evalInstrs_ifEmpty_elim h9 with ⟨hand, f10, hf10, hret1⟩ | ⟨_, f10, hf10, hnil⟩
+            intro f; simp [byteEvalInstr, hstk2]
+          obtain ⟨f9, rfl, h9⟩ := byteEvalInstrs_step hstepAnd h8
+          rcases byteEvalInstrs_ifEmpty_elim h9 with ⟨hand, f10, hf10, hret1⟩ | ⟨_, f10, hf10, hnil⟩
           · obtain ⟨hrX, hrY⟩ := u32_and_ne_zero_imp hand
             have hgeqX : x1.geq x2 := by rw [← hdx1, ← hdx2]; exact hsoundX hrX
             have hgeqY : y1.geq y2 := by rw [← hsp1.2.2.2.2, ← hsp2.2.2.2.2]; exact hsoundY hrY
             rcases hret1 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
               refine Or.inr ⟨rfl, A2, hext1.trans hext2, fun _ _ _ => ?_⟩
               rw [hden1, hden2]; exact MathLevel.geq_imax_imax hgeqX hgeqY
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-          · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hnil
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+          · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hnil
             exact Or.inl ⟨rfl, by rw [hloc2, hloc1], rfl, A2, hext1.trans hext2⟩
         rcases himax with ⟨st1, hi | hi, hrest⟩ | ⟨rfl, hi⟩ | ⟨_, rfl, hi⟩
         · rcases himaxBody hi with ⟨_, hloc1, hstk1, A1, hext1⟩ | ⟨hc, _⟩
@@ -1763,7 +1986,7 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       · exact hpart2 A (by omega) (ArenaExtends.refl A) hskip
     rcases hthen with ⟨st1, hb | hb, hrest⟩ | ⟨rfl, hb⟩ | ⟨_, rfl, hb⟩
     · rcases hbody hb with ⟨_, hstk1, hcl1, A1, hext1⟩ | ⟨hc, _⟩
-      · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hrest
+      · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hrest
         exact Or.inl ⟨rfl, hstk1, hcl1, A1, hext1⟩
       · cases hc
     · rcases hbody hb with ⟨hc, _⟩ | ⟨hc, _⟩ <;> cases hc
@@ -1771,29 +1994,29 @@ private theorem geqCoreChunk4_sound {env : ModuleEnv} {fuelBound fuel : Nat}
       · cases hc
       · exact Or.inr ⟨rfl, A1, hext1, hsound⟩
     · rcases hbody hb with ⟨hc, _⟩ | ⟨hc, _⟩ <;> cases hc
-  · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim helse
+  · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim helse
     exact Or.inl ⟨rfl, rfl, ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩, A, ArenaExtends.refl A⟩
 
 /-- Soundness of Chunk 5 of `$level_is_geq_core` (`Max` left-split + `IMax` left-reduction). -/
 private theorem geqCoreChunk5_sound {env : ModuleEnv} {fuelBound fuel : Nat}
     (hrec : GeqCoreCallHyp env fuelBound)
-    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hf : fuel ≤ fuelBound) (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hcl : CoreLocs l1 l2 (A.denote l1) (A.denote l2) locs)
-    (h : evalInstrs env fuel geqCoreChunk5 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
+    (h : byteEvalInstrs env fuel geqCoreChunk5 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     ChunkPost A l1 l2 ctrl st' := by
   obtain ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩ := hcl
-  have hpreA : evalInstrs env 10 [.localGet 4, .i32Const 2, .i32Eq]
+  have hpreA : byteEvalInstrs env 10 [.localGet 4, .i32Const 2, .i32Eq]
       { locals := locs, globals := gls, mem := mem, stack := [] } =
       .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l1) == 2)] } := by
-    simp [evalInstrs, evalInstr, ht1]
-  obtain ⟨f1, hf1, h1⟩ := evalInstrs_det_prefix hpreA h
-  rcases evalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
+    simp [byteEvalInstrs, byteEvalInstr, ht1]
+  obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpreA h
+  rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨hcond, f2, rfl, hthen⟩ | ⟨_, f2, rfl, helse⟩
   · have ht1' : tagOf (A.denote l1) = 2 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hcond)
     obtain ⟨a, b, hden1, hva, hvb, hda, hdb⟩ := A.max_children hl1 ht1'
     have hbody : ∀ {cb stb},
-        evalInstrs env f2 [
+        byteEvalInstrs env f2 [
           .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 1,
           .call Deep.FuncId.level_is_geq_core,
           .ifElse .empty [.i32Const 1, .ret] [],
@@ -1804,37 +2027,37 @@ private theorem geqCoreChunk5_sound {env : ModuleEnv} {fuelBound fuel : Nat}
           ∀ r, takeResults 1 stb.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2) := by
       intro cb stb hb
       have hldA := levelAddr_load4 mem l1 A.mem_ok (A.valid_bound l1 hl1)
-      have hpre1 : evalInstrs env 12 [.localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 1]
+      have hpre1 : byteEvalInstrs env 12 [.localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 1]
           { locals := locs, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs, globals := gls, mem := mem, stack := [l2, mem.read32 (levelAddr l1 + 4)] } := by
-        simp [evalInstrs, evalInstr, ha1, hl1', eff_add_zero, hldA]
-      obtain ⟨f3, hf3, h3⟩ := evalInstrs_det_prefix hpre1 hb
-      obtain ⟨f4, st1, rfl, hc1, h4⟩ := evalInstrs_call_cons_elim h3
+        simp [byteEvalInstrs, byteEvalInstr, ha1, hl1', eff_add_zero, hldA]
+      obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpre1 hb
+      obtain ⟨f4, st1, rfl, hc1, h4⟩ := byteEvalInstrs_call_cons_elim h3
       obtain ⟨_, hloc1, r1, A1, hstk1, hext1, hsound1⟩ :=
         hrec f4 locs gls mem A _ l2 [] .normal st1 (by omega) hva hl2 hc1
       rcases st1 with ⟨l1s, g1s, m1s, s1s⟩
       dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
-      rcases evalInstrs_ifEmpty_elim h4 with ⟨hr1, f5, rfl, hret1⟩ | ⟨_, f5, rfl, hcont⟩
+      rcases byteEvalInstrs_ifEmpty_elim h4 with ⟨hr1, f5, rfl, hret1⟩ | ⟨_, f5, rfl, hcont⟩
       · rcases hret1 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-        · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+        · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
           refine ⟨rfl, A1, hext1, fun _ _ _ => ?_⟩
           rw [hden1]; exact MathLevel.geq_max_left (Or.inl (by rw [← hda]; exact hsound1 hr1))
-        · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
       · obtain ⟨hl1_1, hd1_1⟩ := hext1 l1 hl1
         obtain ⟨hl2_1, hd2_1⟩ := hext1 l2 hl2
         have hsp1 := A1.node_spec l1 hl1_1; rw [hd1_1, hden1] at hsp1
         have hldB := levelAddr_load8 m1s l1 A1.mem_ok (A1.valid_bound l1 hl1_1)
-        have hpre2 : evalInstrs env 12 [.localGet 2, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 1]
+        have hpre2 : byteEvalInstrs env 12 [.localGet 2, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 1]
             { locals := l1s, globals := g1s, mem := m1s, stack := [] } =
             .ok .normal { locals := l1s, globals := g1s, mem := m1s, stack := [l2, m1s.read32 (levelAddr l1 + 8)] } := by
-          simp [evalInstrs, evalInstr, ha1, hl1', eff_add_zero, hldB]
-        obtain ⟨f6, hf6, h6⟩ := evalInstrs_det_prefix hpre2 hcont
-        obtain ⟨f7, st2, rfl, hc2, h7⟩ := evalInstrs_call_cons_elim h6
+          simp [byteEvalInstrs, byteEvalInstr, ha1, hl1', eff_add_zero, hldB]
+        obtain ⟨f6, hf6, h6⟩ := byteEvalInstrs_det_prefix hpre2 hcont
+        obtain ⟨f7, st2, rfl, hc2, h7⟩ := byteEvalInstrs_call_cons_elim h6
         obtain ⟨_, _, r2, A2, hstk2, hext2, hsound2⟩ :=
           hrec f7 l1s g1s m1s A1 _ l2 [] .normal st2 (by omega) hsp1.2.2.1 hl2_1 hc2
-        obtain ⟨rfl, rfl⟩ := evalInstrs_ret_elim h7
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_ret_elim h7
         refine ⟨rfl, A2, hext1.trans hext2, fun r htk hne => ?_⟩
         rw [hstk2] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
         subst htk
@@ -1845,109 +2068,109 @@ private theorem geqCoreChunk5_sound {env : ModuleEnv} {fuelBound fuel : Nat}
     · obtain ⟨hc, _⟩ := hbody hb; cases hc
     · obtain ⟨_, A', hext, hsound⟩ := hbody hb; exact Or.inr ⟨rfl, A', hext, hsound⟩
     · obtain ⟨hc, _⟩ := hbody hb; cases hc
-  · have hpreB : evalInstrs env 10 [.localGet 4, .i32Const 3, .i32Eq]
+  · have hpreB : byteEvalInstrs env 10 [.localGet 4, .i32Const 3, .i32Eq]
         { locals := locs, globals := gls, mem := mem, stack := [] } =
         .ok .normal { locals := locs, globals := gls, mem := mem, stack := [boolToU32 (tagOf (A.denote l1) == 3)] } := by
-      simp [evalInstrs, evalInstr, ht1]
-    obtain ⟨f3, hf3, h3⟩ := evalInstrs_det_prefix hpreB helse
-    rcases evalInstrs_ifEmpty_elim h3 with ⟨hc3, f4, rfl, hthen3⟩ | ⟨_, f4, rfl, helse3⟩
+      simp [byteEvalInstrs, byteEvalInstr, ht1]
+    obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreB helse
+    rcases byteEvalInstrs_ifEmpty_elim h3 with ⟨hc3, f4, rfl, hthen3⟩ | ⟨_, f4, rfl, helse3⟩
     · have ht1' : tagOf (A.denote l1) = 3 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hc3)
       obtain ⟨x1, y1, hden1, _, hvy1, _, hdy1⟩ := A.imax_children hl1 ht1'
       have hldY := levelAddr_load8 mem l1 A.mem_ok (A.valid_bound l1 hl1)
-      have hpreY : evalInstrs env 12 [.localGet 2, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 1]
+      have hpreY : byteEvalInstrs env 12 [.localGet 2, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 1]
           { locals := locs, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs, globals := gls, mem := mem, stack := [l2, mem.read32 (levelAddr l1 + 8)] } := by
-        simp [evalInstrs, evalInstr, ha1, hl1', eff_add_zero, hldY]
+        simp [byteEvalInstrs, byteEvalInstr, ha1, hl1', eff_add_zero, hldY]
       rcases hthen3 with ⟨_, hb | hb, _⟩ | ⟨rfl, hb⟩ | ⟨_, rfl, hb⟩
-      · obtain ⟨f5, _, h5⟩ := evalInstrs_det_prefix hpreY hb
-        obtain ⟨_, _, rfl, _, hret⟩ := evalInstrs_call_cons_elim h5
-        obtain ⟨hc, _⟩ := evalInstrs_ret_elim hret; cases hc
-      · obtain ⟨f5, _, h5⟩ := evalInstrs_det_prefix hpreY hb
-        obtain ⟨_, _, rfl, _, hret⟩ := evalInstrs_call_cons_elim h5
-        obtain ⟨hc, _⟩ := evalInstrs_ret_elim hret; cases hc
-      · obtain ⟨f5, hf5, h5⟩ := evalInstrs_det_prefix hpreY hb
-        obtain ⟨f6, st1, rfl, hcY, hret⟩ := evalInstrs_call_cons_elim h5
+      · obtain ⟨f5, _, h5⟩ := byteEvalInstrs_det_prefix hpreY hb
+        obtain ⟨_, _, rfl, _, hret⟩ := byteEvalInstrs_call_cons_elim h5
+        obtain ⟨hc, _⟩ := byteEvalInstrs_ret_elim hret; cases hc
+      · obtain ⟨f5, _, h5⟩ := byteEvalInstrs_det_prefix hpreY hb
+        obtain ⟨_, _, rfl, _, hret⟩ := byteEvalInstrs_call_cons_elim h5
+        obtain ⟨hc, _⟩ := byteEvalInstrs_ret_elim hret; cases hc
+      · obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreY hb
+        obtain ⟨f6, st1, rfl, hcY, hret⟩ := byteEvalInstrs_call_cons_elim h5
         obtain ⟨_, _, r1, A1, hstk1, hext1, hsound1⟩ :=
           hrec f6 locs gls mem A _ l2 [] .normal st1 (by omega) hvy1 hl2 hcY
-        obtain ⟨_, rfl⟩ := evalInstrs_ret_elim hret
+        obtain ⟨_, rfl⟩ := byteEvalInstrs_ret_elim hret
         refine Or.inr ⟨rfl, A1, hext1, fun r htk hne => ?_⟩
         rw [hstk1] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
         subst htk
         rw [hden1]; exact MathLevel.geq_imax_left (by rw [← hdy1]; exact hsound1 hne)
-      · obtain ⟨f5, _, h5⟩ := evalInstrs_det_prefix hpreY hb
-        obtain ⟨_, _, rfl, _, hret⟩ := evalInstrs_call_cons_elim h5
-        obtain ⟨hc, _⟩ := evalInstrs_ret_elim hret; cases hc
-    · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim helse3
+      · obtain ⟨f5, _, h5⟩ := byteEvalInstrs_det_prefix hpreY hb
+        obtain ⟨_, _, rfl, _, hret⟩ := byteEvalInstrs_call_cons_elim h5
+        obtain ⟨hc, _⟩ := byteEvalInstrs_ret_elim hret; cases hc
+    · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim helse3
       exact Or.inl ⟨rfl, rfl, ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩, A, ArenaExtends.refl A⟩
 
 /-- Soundness of Chunk 6 of `$level_is_geq_core` (base/offset comparison + `o1 > 0` base & left `Succ^o1(max)` + fallback `0`). -/
 private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {fuelBound fuel : Nat}
     (hrec : GeqCoreCallHyp env fuelBound)
-    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : Mem} (A : LevelArena mem)
-    {ctrl : Control} {st' : State}
+    {l1 l2 : UInt32} {locs gls : Nat → UInt32} {mem : ByteMem} (A : LevelArena mem)
+    {ctrl : Control} {st' : ByteState}
     (hf : fuel ≤ fuelBound) (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hcl : CoreLocs l1 l2 (A.denote l1) (A.denote l2) locs)
-    (h : evalInstrs env fuel geqCoreChunk6 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
+    (h : byteEvalInstrs env fuel geqCoreChunk6 { locals := locs, globals := gls, mem := mem, stack := [] } = .ok ctrl st') :
     (ctrl = .normal ∨ ctrl = .ret) →
     ∃ A' : LevelArena st'.mem, ArenaExtends A A' ∧
       ∀ res, takeResults 1 st'.stack = some [res] → res ≠ 0 → (A.denote l1).geq (A.denote l2) := by
   intro hctrl
   obtain ⟨hl0, hl1', ha1, ha2, ht1, ht2⟩ := hcl
-  have hs1 : ∀ f, evalInstr env (f + 1) (.localGet 0)
+  have hs1 : ∀ f, byteEvalInstr env (f + 1) (.localGet 0)
       { locals := locs, globals := gls, mem := mem, stack := [] } =
       .ok .normal { locals := locs, globals := gls, mem := mem, stack := [l1] } := by
-    intro f; simp [evalInstr, hl0]
-  obtain ⟨f1, rfl, h1⟩ := evalInstrs_step hs1 h
-  obtain ⟨f2, stB1, hf2, hcB1, h2⟩ := evalInstrs_call_cons_elim h1
+    intro f; simp [byteEvalInstr, hl0]
+  obtain ⟨f1, rfl, h1⟩ := byteEvalInstrs_step hs1 h
+  obtain ⟨f2, stB1, hf2, hcB1, h2⟩ := byteEvalInstrs_call_cons_elim h1
   obtain ⟨_, hlB1, hgB1, hmB1, b1, hstkB1, hvb1, hdb1⟩ :=
     eval_level_get_base_call_sound H.h_get_base A hl1 hcB1
   let locs1 := setAt locs 6 b1
-  have hpreO1 : evalInstrs env 10 [.localSet 6, .localGet 0] stB1 =
+  have hpreO1 : byteEvalInstrs env 10 [.localSet 6, .localGet 0] stB1 =
       .ok .normal { locals := locs1, globals := gls, mem := mem, stack := [l1] } := by
     rcases stB1 with ⟨lb, gb, mb, sb⟩; dsimp only at hlB1 hgB1 hmB1 hstkB1
     subst hlB1; subst hgB1; subst hmB1; subst hstkB1
-    simp [evalInstrs, evalInstr, locs1, setAt, hl0]
-  obtain ⟨f3, hf3, h3⟩ := evalInstrs_det_prefix hpreO1 h2
-  obtain ⟨f4, stO1, rfl, hcO1, h4⟩ := evalInstrs_call_cons_elim h3
+    simp [byteEvalInstrs, byteEvalInstr, locs1, setAt, hl0]
+  obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreO1 h2
+  obtain ⟨f4, stO1, rfl, hcO1, h4⟩ := byteEvalInstrs_call_cons_elim h3
   obtain ⟨_, hlO1, hgO1, hmO1, o1, hstkO1, ho1⟩ :=
     eval_level_get_offset_call_sound H.h_get_offset A hl1 hcO1
   let locs2 := setAt locs1 8 o1
-  have hpreB2 : evalInstrs env 10 [.localSet 8, .localGet 1] stO1 =
+  have hpreB2 : byteEvalInstrs env 10 [.localSet 8, .localGet 1] stO1 =
       .ok .normal { locals := locs2, globals := gls, mem := mem, stack := [l2] } := by
     rcases stO1 with ⟨lo, go, mo, so⟩; dsimp only at hlO1 hgO1 hmO1 hstkO1
     subst hlO1; subst hgO1; subst hmO1; subst hstkO1
-    simp [evalInstrs, evalInstr, locs2, locs1, setAt, hl1']
-  obtain ⟨f5, hf5, h5⟩ := evalInstrs_det_prefix hpreB2 h4
-  obtain ⟨f6, stB2, rfl, hcB2, h6⟩ := evalInstrs_call_cons_elim h5
+    simp [byteEvalInstrs, byteEvalInstr, locs2, locs1, setAt, hl1']
+  obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreB2 h4
+  obtain ⟨f6, stB2, rfl, hcB2, h6⟩ := byteEvalInstrs_call_cons_elim h5
   obtain ⟨_, hlB2, hgB2, hmB2, b2, hstkB2, hvb2, hdb2⟩ :=
     eval_level_get_base_call_sound H.h_get_base A hl2 hcB2
   let locs3 := setAt locs2 7 b2
-  have hpreO2 : evalInstrs env 10 [.localSet 7, .localGet 1] stB2 =
+  have hpreO2 : byteEvalInstrs env 10 [.localSet 7, .localGet 1] stB2 =
       .ok .normal { locals := locs3, globals := gls, mem := mem, stack := [l2] } := by
     rcases stB2 with ⟨lb, gb, mb, sb⟩; dsimp only at hlB2 hgB2 hmB2 hstkB2
     subst hlB2; subst hgB2; subst hmB2; subst hstkB2
-    simp [evalInstrs, evalInstr, locs3, locs2, locs1, setAt, hl1']
-  obtain ⟨f7, hf7, h7⟩ := evalInstrs_det_prefix hpreO2 h6
-  obtain ⟨f8, stO2, rfl, hcO2, h8⟩ := evalInstrs_call_cons_elim h7
+    simp [byteEvalInstrs, byteEvalInstr, locs3, locs2, locs1, setAt, hl1']
+  obtain ⟨f7, hf7, h7⟩ := byteEvalInstrs_det_prefix hpreO2 h6
+  obtain ⟨f8, stO2, rfl, hcO2, h8⟩ := byteEvalInstrs_call_cons_elim h7
   obtain ⟨_, hlO2, hgO2, hmO2, o2, hstkO2, ho2⟩ :=
     eval_level_get_offset_call_sound H.h_get_offset A hl2 hcO2
   let locs4 := setAt locs3 9 o2
-  have hpreCmp : evalInstrs env 12 [.localSet 9, .localGet 6, .localGet 7, .i32Eq] stO2 =
+  have hpreCmp : byteEvalInstrs env 12 [.localSet 9, .localGet 6, .localGet 7, .i32Eq] stO2 =
       .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [boolToU32 (b1 == b2)] } := by
     rcases stO2 with ⟨lo, go, mo, so⟩; dsimp only at hlO2 hgO2 hmO2 hstkO2
     subst hlO2; subst hgO2; subst hmO2; subst hstkO2
-    simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt]
-  obtain ⟨f9, hf9, h9⟩ := evalInstrs_det_prefix hpreCmp h8
-  rcases evalInstrs_ifEmpty_elim h9 with ⟨hbeq, f10, rfl, hretGe⟩ | ⟨_, f10, rfl, hnext1⟩
+    simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt]
+  obtain ⟨f9, hf9, h9⟩ := byteEvalInstrs_det_prefix hpreCmp h8
+  rcases byteEvalInstrs_ifEmpty_elim h9 with ⟨hbeq, f10, rfl, hretGe⟩ | ⟨_, f10, rfl, hnext1⟩
   · have hb12 : b1 = b2 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hbeq)
-    have hdetGe : evalInstrs env 10 [.localGet 8, .localGet 9, .i32GeU, .ret]
+    have hdetGe : byteEvalInstrs env 10 [.localGet 8, .localGet 9, .i32GeU, .ret]
         { locals := locs4, globals := gls, mem := mem, stack := [] } =
         .ok .ret { locals := locs4, globals := gls, mem := mem, stack := [boolToU32 (o2 ≤ o1)] } := by
-      simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt]
+      simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt]
     rcases hretGe with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-    · obtain ⟨hc, _⟩ := evalInstrs_det h0 hdetGe; cases hc
-    · obtain ⟨hc, _⟩ := evalInstrs_det h0 hdetGe; cases hc
-    · obtain ⟨_, rfl⟩ := evalInstrs_det h0 hdetGe
+    · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hdetGe; cases hc
+    · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hdetGe; cases hc
+    · obtain ⟨_, rfl⟩ := byteEvalInstrs_det h0 hdetGe
       refine ⟨A, ArenaExtends.refl A, fun r htk hne => ?_⟩
       simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
       subst htk
@@ -1955,14 +2178,14 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
       have holeNat : (A.denote l2).succOffset ≤ (A.denote l1).succOffset := by
         rw [← ho1, ← ho2]; exact UInt32.le_iff_toNat_le.mp hole
       exact MathLevel.geq_same_base (by rw [← hdb1, ← hdb2, hb12]) holeNat
-    · obtain ⟨hc, _⟩ := evalInstrs_det h0 hdetGe; cases hc
-  · have hpreZ2 : evalInstrs env 10 [.localGet 7, .i32Eqz]
+    · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hdetGe; cases hc
+  · have hpreZ2 : byteEvalInstrs env 10 [.localGet 7, .i32Eqz]
         { locals := locs4, globals := gls, mem := mem, stack := [] } =
         .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [boolToU32 (b2 == 0)] } := by
-      simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt]
-    obtain ⟨f11, hf11, h11⟩ := evalInstrs_det_prefix hpreZ2 hnext1
+      simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt]
+    obtain ⟨f11, hf11, h11⟩ := byteEvalInstrs_det_prefix hpreZ2 hnext1
     have htail : ∀ {fT}, fT ≤ f11 →
-        evalInstrs env fT [
+        byteEvalInstrs env fT [
           .localGet 8, .i32Const 0, .i32GtU,
           .ifElse .empty [
             .localGet 6, .localGet 1, .call Deep.FuncId.level_is_geq_core,
@@ -1982,14 +2205,14 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
         ∃ A' : LevelArena st'.mem, ArenaExtends A A' ∧
           ∀ res, takeResults 1 st'.stack = some [res] → res ≠ 0 → (A.denote l1).geq (A.denote l2) := by
       intro fT hfT hT
-      have hpreGt : evalInstrs env 10 [.localGet 8, .i32Const 0, .i32GtU]
+      have hpreGt : byteEvalInstrs env 10 [.localGet 8, .i32Const 0, .i32GtU]
           { locals := locs4, globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [boolToU32 (0 < o1)] } := by
-        simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt]
-      obtain ⟨fT1, hfT1, hT1⟩ := evalInstrs_det_prefix hpreGt hT
-      rcases evalInstrs_ifEmpty_elim hT1 with ⟨hgt, fT2, rfl, hgtThen⟩ | ⟨_, fT2, rfl, hgtElse⟩
+        simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt]
+      obtain ⟨fT1, hfT1, hT1⟩ := byteEvalInstrs_det_prefix hpreGt hT
+      rcases byteEvalInstrs_ifEmpty_elim hT1 with ⟨hgt, fT2, rfl, hgtThen⟩ | ⟨_, fT2, rfl, hgtElse⟩
       · have hgtBody : ∀ {cb stb},
-            evalInstrs env fT2 [
+            byteEvalInstrs env fT2 [
               .localGet 6, .localGet 1, .call Deep.FuncId.level_is_geq_core,
               .ifElse .empty [.i32Const 1, .ret] [],
               .i32Const 0x05000000, .localGet 6, .i32Const 4, .i32Shl, .i32Add, .localSet 10,
@@ -2006,39 +2229,39 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
             (cb = .ret ∧ ∃ A' : LevelArena stb.mem, ArenaExtends A A' ∧
               ∀ r, takeResults 1 stb.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2)) := by
           intro cb stb hb
-          have hpreB1L2 : evalInstrs env 10 [.localGet 6, .localGet 1]
+          have hpreB1L2 : byteEvalInstrs env 10 [.localGet 6, .localGet 1]
               { locals := locs4, globals := gls, mem := mem, stack := [] } =
               .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [l2, b1] } := by
-            simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt, hl1']
-          obtain ⟨fG1, hfG1, hG1⟩ := evalInstrs_det_prefix hpreB1L2 hb
-          obtain ⟨fG2, st1, rfl, hcB1L2, hG2⟩ := evalInstrs_call_cons_elim hG1
+            simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt, hl1']
+          obtain ⟨fG1, hfG1, hG1⟩ := byteEvalInstrs_det_prefix hpreB1L2 hb
+          obtain ⟨fG2, st1, rfl, hcB1L2, hG2⟩ := byteEvalInstrs_call_cons_elim hG1
           obtain ⟨_, hloc1, r1, A1, hstk1, hext1, hsound1⟩ :=
             hrec fG2 locs4 gls mem A b1 l2 [] .normal st1 (by omega) hvb1 hl2 hcB1L2
           rcases st1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
-          rcases evalInstrs_ifEmpty_elim hG2 with ⟨hr1, fG3, rfl, hret1⟩ | ⟨_, fG3, rfl, hcont1⟩
+          rcases byteEvalInstrs_ifEmpty_elim hG2 with ⟨hr1, fG3, rfl, hret1⟩ | ⟨_, fG3, rfl, hcont1⟩
           · rcases hret1 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
               exact Or.inr ⟨rfl, A1, hext1, fun _ _ _ =>
                 MathLevel.geq_of_base_geq (by rw [← hdb1]; exact hsound1 hr1)⟩
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
           · obtain ⟨hvb1_1, hdb1_1⟩ := hext1 b1 hvb1
             obtain ⟨hl2_1, hd2_1⟩ := hext1 l2 hl2
             have hldB1 := levelAddr_load0 m1s b1 A1.mem_ok (A1.valid_bound b1 hvb1_1)
             let locs5 := setAt locs4 10 (levelAddr b1)
-            have hpreAddr1 : evalInstrs env 20
+            have hpreAddr1 : byteEvalInstrs env 20
                 [.i32Const 0x05000000, .localGet 6, .i32Const 4, .i32Shl, .i32Add, .localSet 10,
                  .localGet 10, .i32Load 2 0, .i32Const 2, .i32Eq]
                 { locals := locs4, globals := g1s, mem := m1s, stack := [] } =
                 .ok .normal { locals := locs5, globals := g1s, mem := m1s, stack := [boolToU32 (m1s.read32 (levelAddr b1) == 2)] } := by
               have hldB1' : m1s.load32 ((0x05000000 : UInt32) + (b1 <<< (4 &&& 31))) =
                   some (m1s.read32 (levelAddr b1)) := hldB1
-              simp only [evalInstrs, evalInstr, locs5, locs4, locs3, locs2, locs1, setAt,
+              simp only [byteEvalInstrs, byteEvalInstr, locs5, locs4, locs3, locs2, locs1, setAt,
                 beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, eff_add_zero, hldB1']
               rfl
-            obtain ⟨fG4, hfG4, hG4⟩ := evalInstrs_det_prefix hpreAddr1 hcont1
-            rcases evalInstrs_ifEmpty_elim hG4 with ⟨hmax1, fG5, rfl, hmaxThen1⟩ | ⟨_, fG5, rfl, hmaxElse1⟩
+            obtain ⟨fG4, hfG4, hG4⟩ := byteEvalInstrs_det_prefix hpreAddr1 hcont1
+            rcases byteEvalInstrs_ifEmpty_elim hG4 with ⟨hmax1, fG5, rfl, hmaxThen1⟩ | ⟨_, fG5, rfl, hmaxElse1⟩
             · have htB1 : tagOf (A1.denote b1) = 2 := by
                 rw [← A1.read_tag hvb1_1]
                 exact beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hmax1)
@@ -2046,7 +2269,7 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
               have hl1eq : A.denote l1 = (MathLevel.max a b).addSucc o1.toNat := by
                 rw [MathLevel.eq_addSucc_base_offset (A.denote l1), ← hdb1, ← hdb1_1, hdenB1, ho1]
               have hleftMax : ∀ {cm stm},
-                  evalInstrs env fG5 [
+                  byteEvalInstrs env fG5 [
                     .localGet 10, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 8, .call Deep.FuncId.level_mk_succ_n,
                     .localGet 1, .call Deep.FuncId.level_is_geq_core,
                     .ifElse .empty [.i32Const 1, .ret] [],
@@ -2057,55 +2280,55 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
                     ∀ r, takeResults 1 stm.stack = some [r] → r ≠ 0 → (A.denote l1).geq (A.denote l2) := by
                 intro cm stm hm
                 have hldA := levelAddr_load4 m1s b1 A1.mem_ok (A1.valid_bound b1 hvb1_1)
-                have hpreS1 : evalInstrs env 12 [.localGet 10, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 8]
+                have hpreS1 : byteEvalInstrs env 12 [.localGet 10, .i32Const 4, .i32Add, .i32Load 2 0, .localGet 8]
                     { locals := locs5, globals := g1s, mem := m1s, stack := [] } =
                     .ok .normal { locals := locs5, globals := g1s, mem := m1s, stack := [o1, m1s.read32 (levelAddr b1 + 4)] } := by
-                  simp [evalInstrs, evalInstr, locs5, locs4, locs3, locs2, locs1, setAt, eff_add_zero, hldA]
-                obtain ⟨fM1, hfM1, hM1⟩ := evalInstrs_det_prefix hpreS1 hm
-                obtain ⟨fM2, stS1, rfl, hcS1, hM2⟩ := evalInstrs_call_cons_elim hM1
+                  simp [byteEvalInstrs, byteEvalInstr, locs5, locs4, locs3, locs2, locs1, setAt, eff_add_zero, hldA]
+                obtain ⟨fM1, hfM1, hM1⟩ := byteEvalInstrs_det_prefix hpreS1 hm
+                obtain ⟨fM2, stS1, rfl, hcS1, hM2⟩ := byteEvalInstrs_call_cons_elim hM1
                 obtain ⟨_, hlocS1, sa, A2, hstkS1, hext2, hvSa, hdSa⟩ :=
                   H.h_mk_succ_n fM2 locs5 g1s m1s A1 _ o1 [] .normal stS1 hva hcS1
-                have hstepL2 : ∀ f, evalInstr env (f + 1) (.localGet 1) stS1 =
+                have hstepL2 : ∀ f, byteEvalInstr env (f + 1) (.localGet 1) stS1 =
                     .ok .normal { stS1 with stack := [l2, sa] } := by
-                  intro f; simp [evalInstr, hlocS1, hstkS1, locs5, locs4, locs3, locs2, locs1, setAt, hl1']
-                obtain ⟨fM3, rfl, hM3⟩ := evalInstrs_step hstepL2 hM2
+                  intro f; simp [byteEvalInstr, hlocS1, hstkS1, locs5, locs4, locs3, locs2, locs1, setAt, hl1']
+                obtain ⟨fM3, rfl, hM3⟩ := byteEvalInstrs_step hstepL2 hM2
                 obtain ⟨hl2_2, hd2_2⟩ := hext2 l2 hl2_1
-                obtain ⟨fM4, stG1, hfM4, hcG1, hM4⟩ := evalInstrs_call_cons_elim hM3
+                obtain ⟨fM4, stG1, hfM4, hcG1, hM4⟩ := byteEvalInstrs_call_cons_elim hM3
                 obtain ⟨_, hlocG1, rA, A3, hstkG1, hext3, hsoundA⟩ :=
                   hrec fM4 stS1.locals stS1.globals stS1.mem A2 sa l2 [] .normal stG1 (by omega) hvSa hl2_2 hcG1
                 rcases stG1 with ⟨lg1, gg1, mg1, sg1⟩; dsimp only at hlocG1 hstkG1; subst hlocG1; subst hstkG1
-                rcases evalInstrs_ifEmpty_elim hM4 with ⟨hrA, fM5, rfl, hret1⟩ | ⟨_, fM5, rfl, hcont2⟩
+                rcases byteEvalInstrs_ifEmpty_elim hM4 with ⟨hrA, fM5, rfl, hret1⟩ | ⟨_, fM5, rfl, hcont2⟩
                 · rcases hret1 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-                  · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-                  · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-                  · obtain ⟨_, rfl⟩ := evalInstrs_const_ret_elim h0
+                  · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+                  · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+                  · obtain ⟨_, rfl⟩ := byteEvalInstrs_const_ret_elim h0
                     refine ⟨rfl, A3, hext1.trans (hext2.trans hext3), fun _ _ _ => ?_⟩
                     rw [hl1eq]
                     exact MathLevel.geq_addSucc_max_left (Or.inl (by
                       rw [← hda, ← hdSa, ← hd2_1, ← hd2_2]; exact hsoundA hrA))
-                  · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
+                  · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
                 · have hext13 := hext2.trans hext3
                   obtain ⟨hvb1_3, hdb1_3⟩ := hext13 b1 hvb1_1
                   obtain ⟨hl2_3, hd2_3⟩ := hext13 l2 hl2_1
                   have hspB1 := A3.node_spec b1 hvb1_3; rw [hdb1_3, hdenB1] at hspB1
                   have hldB := levelAddr_load8 mg1 b1 A3.mem_ok (A3.valid_bound b1 hvb1_3)
-                  have hpreS2 : evalInstrs env 12 [.localGet 10, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 8]
+                  have hpreS2 : byteEvalInstrs env 12 [.localGet 10, .i32Const 8, .i32Add, .i32Load 2 0, .localGet 8]
                       { locals := stS1.locals, globals := gg1, mem := mg1, stack := [] } =
                       .ok .normal { locals := stS1.locals, globals := gg1, mem := mg1, stack := [o1, mg1.read32 (levelAddr b1 + 8)] } := by
-                    simp [evalInstrs, evalInstr, hlocS1, locs5, locs4, locs3, locs2, locs1, setAt, eff_add_zero, hldB]
-                  obtain ⟨fM6, hfM6, hM6⟩ := evalInstrs_det_prefix hpreS2 hcont2
-                  obtain ⟨fM7, stS2, rfl, hcS2, hM7⟩ := evalInstrs_call_cons_elim hM6
+                    simp [byteEvalInstrs, byteEvalInstr, hlocS1, locs5, locs4, locs3, locs2, locs1, setAt, eff_add_zero, hldB]
+                  obtain ⟨fM6, hfM6, hM6⟩ := byteEvalInstrs_det_prefix hpreS2 hcont2
+                  obtain ⟨fM7, stS2, rfl, hcS2, hM7⟩ := byteEvalInstrs_call_cons_elim hM6
                   obtain ⟨_, hlocS2, sb, A4, hstkS2, hext4, hvSb, hdSb⟩ :=
                     H.h_mk_succ_n fM7 stS1.locals gg1 mg1 A3 _ o1 [] .normal stS2 hspB1.2.2.1 hcS2
-                  have hstepL2' : ∀ f, evalInstr env (f + 1) (.localGet 1) stS2 =
+                  have hstepL2' : ∀ f, byteEvalInstr env (f + 1) (.localGet 1) stS2 =
                       .ok .normal { stS2 with stack := [l2, sb] } := by
-                    intro f; simp [evalInstr, hlocS2, hlocS1, hstkS2, locs5, locs4, locs3, locs2, locs1, setAt, hl1']
-                  obtain ⟨fM8, rfl, hM8⟩ := evalInstrs_step hstepL2' hM7
+                    intro f; simp [byteEvalInstr, hlocS2, hlocS1, hstkS2, locs5, locs4, locs3, locs2, locs1, setAt, hl1']
+                  obtain ⟨fM8, rfl, hM8⟩ := byteEvalInstrs_step hstepL2' hM7
                   obtain ⟨hl2_4, hd2_4⟩ := hext4 l2 hl2_3
-                  obtain ⟨fM9, stG2, hfM9, hcG2, hM9⟩ := evalInstrs_call_cons_elim hM8
+                  obtain ⟨fM9, stG2, hfM9, hcG2, hM9⟩ := byteEvalInstrs_call_cons_elim hM8
                   obtain ⟨_, _, rB, A5, hstkG2, hext5, hsoundB⟩ :=
                     hrec fM9 stS2.locals stS2.globals stS2.mem A4 sb l2 [] .normal stG2 (by omega) hvSb hl2_4 hcG2
-                  obtain ⟨rfl, rfl⟩ := evalInstrs_ret_elim hM9
+                  obtain ⟨rfl, rfl⟩ := byteEvalInstrs_ret_elim hM9
                   refine ⟨rfl, A5, hext1.trans (hext13.trans (hext4.trans hext5)), fun r htk hne => ?_⟩
                   rw [hstkG2] at htk; simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
                   subst htk
@@ -2118,13 +2341,13 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
               · obtain ⟨_, A', hext, hsound⟩ := hleftMax hm
                 exact Or.inr ⟨rfl, A', hext, hsound⟩
               · obtain ⟨hc, _⟩ := hleftMax hm; cases hc
-            · obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim hmaxElse1
+            · obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim hmaxElse1
               exact Or.inl ⟨rfl, rfl, A1, hext1⟩
         rcases hgtThen with ⟨st1, hb | hb, hrest⟩ | ⟨rfl, hb⟩ | ⟨_, rfl, hb⟩
         · rcases hgtBody hb with ⟨_, hstk1, A1, hext1⟩ | ⟨hc, _⟩
-          · have hdet0 : evalInstrs env 5 [.i32Const 0] st1 = .ok .normal { st1 with stack := [0] } := by
-              simp [evalInstrs, evalInstr, hstk1]
-            obtain ⟨rfl, rfl⟩ := evalInstrs_det hrest hdet0
+          · have hdet0 : byteEvalInstrs env 5 [.i32Const 0] st1 = .ok .normal { st1 with stack := [0] } := by
+              simp [byteEvalInstrs, byteEvalInstr, hstk1]
+            obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hrest hdet0
             exact ⟨A1, hext1, fun r htk hne => by
               simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
               exact absurd htk.symm hne⟩
@@ -2134,43 +2357,43 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
           · cases hc
           · exact ⟨A1, hext1, hsound⟩
         · rcases hgtBody hb with ⟨hc, _⟩ | ⟨hc, _⟩ <;> cases hc
-      · have hdet0 : evalInstrs env 5 [.i32Const 0]
+      · have hdet0 : byteEvalInstrs env 5 [.i32Const 0]
             { locals := locs4, globals := gls, mem := mem, stack := [] } =
             .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [0] } := rfl
-        obtain ⟨rfl, rfl⟩ := evalInstrs_det hgtElse hdet0
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hgtElse hdet0
         exact ⟨A, ArenaExtends.refl A, fun r htk hne => by
           simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htk
           exact absurd htk.symm hne⟩
-    rcases evalInstrs_ifEmpty_elim h11 with ⟨hz2, f12, rfl, hz2Then⟩ | ⟨_, f12, rfl, hz2Else⟩
+    rcases byteEvalInstrs_ifEmpty_elim h11 with ⟨hz2, f12, rfl, hz2Then⟩ | ⟨_, f12, rfl, hz2Else⟩
     · have hb2z : b2 = 0 := beq_iff_eq.mp ((boolToU32_ne_zero_iff _).mp hz2)
       have hbase2z : (A.denote l2).base = .zero := by
         rw [← hdb2, hb2z]; exact (A.zero_iff 0 (hb2z ▸ hvb2)).mpr rfl
-      have hgeBody : evalInstrs env 12 [.localGet 8, .localGet 9, .i32GeU, .ifElse .empty [.i32Const 1, .ret] []]
+      have hgeBody : byteEvalInstrs env 12 [.localGet 8, .localGet 9, .i32GeU, .ifElse .empty [.i32Const 1, .ret] []]
           { locals := locs4, globals := gls, mem := mem, stack := [] } =
           if o2 ≤ o1 then
             .ok .ret { locals := locs4, globals := gls, mem := mem, stack := [1] }
           else
             .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [] } := by
         by_cases hle : o2 ≤ o1
-        · simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt, hle, boolToU32_ne_zero]
-        · simp [evalInstrs, evalInstr, locs4, locs3, locs2, locs1, setAt, hle, boolToU32_ne_zero]
+        · simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt, hle, boolToU32_ne_zero]
+        · simp [byteEvalInstrs, byteEvalInstr, locs4, locs3, locs2, locs1, setAt, hle, boolToU32_ne_zero]
       by_cases hle : o2 ≤ o1
       · simp only [hle, ↓reduceIte] at hgeBody
         rcases hz2Then with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
-        · obtain ⟨_, rfl⟩ := evalInstrs_det h0 hgeBody
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨_, rfl⟩ := byteEvalInstrs_det h0 hgeBody
           have holeNat : (A.denote l2).succOffset ≤ (A.denote l1).succOffset := by
             rw [← ho1, ← ho2]; exact UInt32.le_iff_toNat_le.mp hle
           exact ⟨A, ArenaExtends.refl A, fun _ _ _ => MathLevel.geq_const_base hbase2z holeNat⟩
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
       · simp only [hle, ↓reduceIte] at hgeBody
         rcases hz2Then with ⟨st1, h0 | h0, hrest⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-        · obtain ⟨_, rfl⟩ := evalInstrs_det h0 hgeBody
+        · obtain ⟨_, rfl⟩ := byteEvalInstrs_det h0 hgeBody
           exact htail (by omega) hrest
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
-        · obtain ⟨hc, _⟩ := evalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
+        · obtain ⟨hc, _⟩ := byteEvalInstrs_det h0 hgeBody; cases hc
     · exact htail (by omega) hz2Else
 
 -- =============================================================================
@@ -2185,11 +2408,11 @@ private theorem geqCoreChunk6_sound {env : ModuleEnv} (H : LevelOrderEnv env) {f
   holds under ALL universe valuations `v : Nat → Nat`!
 -/
 theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
-    ∀ (fuel : Nat) (l1 l2 : UInt32) (gls : Nat → UInt32) (mem : Mem) (A : LevelArena mem)
-      (ctrl : Control) (st' : State),
+    ∀ (fuel : Nat) (l1 l2 : UInt32) (gls : Nat → UInt32) (mem : ByteMem) (A : LevelArena mem)
+      (ctrl : Control) (st' : ByteState),
       A.valid l1 → A.valid l2 →
       (ctrl = .normal ∨ ctrl = .ret) →
-      evalInstrs env fuel levelIsGeqCoreInstrs
+      byteEvalInstrs env fuel levelIsGeqCoreInstrs
         { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } = .ok ctrl st' →
       ∃ A' : LevelArena st'.mem, ArenaExtends A A' ∧
         ∀ res, takeResults 1 st'.stack = some [res] → res ≠ 0 → (A.denote l1).geq (A.denote l2) := by
@@ -2200,7 +2423,7 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
     have hrec : GeqCoreCallHyp env fuel := by
       intro f locs' gls' mem' A' x1 x2 rest c' stC hf hx1 hx2 hcall
       obtain ⟨rfl, fsub, spec, body, args, callerStack, ctrlC, resSt, retVals,
-        hfEq, henv, hdec, hpop, hctrlC, hevC, htake, rfl⟩ := evalInstr_call_elim hcall
+        hfEq, henv, hdec, hpop, hctrlC, hevC, htake, rfl⟩ := byteEvalInstr_call_elim hcall
       rw [H.h_geq_core] at henv; cases henv
       rw [decode_level_is_geq_core] at hdec; cases hdec
       simp only [popArgs, List.nil_append, List.cons_append] at hpop; cases hpop
@@ -2212,11 +2435,11 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
         simp only [takeResults, hs, Option.some.injEq] at htake
         subst htake
         exact ⟨rfl, rfl, v, A'', rfl, hext, fun hne => hsound v (by simp [takeResults, hs]) hne⟩
-    have h123456 : evalInstrs env fuel
+    have h123456 : byteEvalInstrs env fuel
         (geqCoreChunk1 ++ (geqCoreChunk2 ++ (geqCoreChunk3 ++ (geqCoreChunk4 ++ (geqCoreChunk5 ++ geqCoreChunk6)))))
         { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } = .ok ctrl st' := by
       simpa [levelIsGeqCoreInstrs, List.append_assoc] using hev
-    rcases evalInstrs_append_elim h123456 with ⟨hne1, hc1⟩ | ⟨st1, f2, hf2, hc1, h23456⟩
+    rcases byteEvalInstrs_append_elim h123456 with ⟨hne1, hc1⟩ | ⟨st1, f2, hf2, hc1, h23456⟩
     · rcases geqCoreChunk1_sound A hl1 hl2 hc1 with ⟨hnorm, _⟩ | ⟨_, A', hext, hs⟩
       · exact absurd hnorm hne1
       · exact ⟨A', hext, hs⟩
@@ -2224,7 +2447,7 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
       · obtain ⟨hl1_1, hd1_1⟩ := hext1 l1 hl1; obtain ⟨hl2_1, hd2_1⟩ := hext1 l2 hl2
         rw [← hd1_1, ← hd2_1] at hcl1
         rcases st1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hstk1; subst hstk1
-        rcases evalInstrs_append_elim h23456 with ⟨hne2, hc2⟩ | ⟨st2, f3, hf3, hc2, h3456⟩
+        rcases byteEvalInstrs_append_elim h23456 with ⟨hne2, hc2⟩ | ⟨st2, f3, hf3, hc2, h3456⟩
         · rcases geqCoreChunk2_sound hrec A1 hf2 hl1_1 hl2_1 hcl1 hc2 with ⟨hnorm, _⟩ | ⟨_, A', hext2, hs⟩
           · exact absurd hnorm hne2
           · exact ⟨A', hext1.trans hext2, fun r ht hne => by rw [← hd1_1, ← hd2_1]; exact hs r ht hne⟩
@@ -2232,7 +2455,7 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
           · obtain ⟨hl1_2, hd1_2⟩ := hext2 l1 hl1_1; obtain ⟨hl2_2, hd2_2⟩ := hext2 l2 hl2_1
             rw [← hd1_2, ← hd2_2] at hcl2
             rcases st2 with ⟨l2s, g2s, m2s, s2s⟩; dsimp only at hstk2; subst hstk2
-            rcases evalInstrs_append_elim h3456 with ⟨hne3, hc3⟩ | ⟨st3, f4, hf4, hc3, h456⟩
+            rcases byteEvalInstrs_append_elim h3456 with ⟨hne3, hc3⟩ | ⟨st3, f4, hf4, hc3, h456⟩
             · rcases geqCoreChunk3_sound H hrec A2 (by omega) hl1_2 hl2_2 hcl2 hc3 with ⟨hnorm, _⟩ | ⟨_, A', hext3, hs⟩
               · exact absurd hnorm hne3
               · exact ⟨A', hext1.trans (hext2.trans hext3), fun r ht hne => by
@@ -2241,7 +2464,7 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
               · obtain ⟨hl1_3, hd1_3⟩ := hext3 l1 hl1_2; obtain ⟨hl2_3, hd2_3⟩ := hext3 l2 hl2_2
                 rw [← hd1_3, ← hd2_3] at hcl3
                 rcases st3 with ⟨l3s, g3s, m3s, s3s⟩; dsimp only at hstk3; subst hstk3
-                rcases evalInstrs_append_elim h456 with ⟨hne4, hc4⟩ | ⟨st4, f5, hf5, hc4, h56⟩
+                rcases byteEvalInstrs_append_elim h456 with ⟨hne4, hc4⟩ | ⟨st4, f5, hf5, hc4, h56⟩
                 · rcases geqCoreChunk4_sound hrec A3 (by omega) hl1_3 hl2_3 hcl3 hc4 with ⟨hnorm, _⟩ | ⟨_, A', hext4, hs⟩
                   · exact absurd hnorm hne4
                   · exact ⟨A', hext1.trans (hext2.trans (hext3.trans hext4)), fun r ht hne => by
@@ -2250,7 +2473,7 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
                   · obtain ⟨hl1_4, hd1_4⟩ := hext4 l1 hl1_3; obtain ⟨hl2_4, hd2_4⟩ := hext4 l2 hl2_3
                     rw [← hd1_4, ← hd2_4] at hcl4
                     rcases st4 with ⟨l4s, g4s, m4s, s4s⟩; dsimp only at hstk4; subst hstk4
-                    rcases evalInstrs_append_elim h56 with ⟨hne5, hc5⟩ | ⟨st5, f6, hf6, hc5, h6⟩
+                    rcases byteEvalInstrs_append_elim h56 with ⟨hne5, hc5⟩ | ⟨st5, f6, hf6, hc5, h6⟩
                     · rcases geqCoreChunk5_sound hrec A4 (by omega) hl1_4 hl2_4 hcl4 hc5 with ⟨hnorm, _⟩ | ⟨_, A', hext5, hs⟩
                       · exact absurd hnorm hne5
                       · exact ⟨A', hext1.trans (hext2.trans (hext3.trans (hext4.trans hext5))), fun r ht hne => by
@@ -2278,14 +2501,14 @@ theorem eval_level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env) :
   universe valuations `v : Nat → Nat`!
 -/
 theorem level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env)
-    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : Mem}
+    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : ByteMem}
     (A : LevelArena mem) (hl1 : A.valid l1) (hl2 : A.valid l2) (hres : res ≠ 0)
-    (hexec : execRaw env fuel rawBody_level_is_geq_core [l1, l2] gls mem = some ([res], gls', mem')) :
+    (hexec : byteExecRaw env fuel rawBody_level_is_geq_core [l1, l2] gls mem = some ([res], gls', mem')) :
     (A.denote l1).geq (A.denote l2) := by
-  unfold execRaw at hexec
+  unfold byteExecRaw at hexec
   rw [decode_level_is_geq_core] at hexec
   dsimp only at hexec
-  cases hev : evalInstrs env fuel levelIsGeqCoreInstrs
+  cases hev : byteEvalInstrs env fuel levelIsGeqCoreInstrs
       { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } with
   | trap _ => rw [hev] at hexec; cases hexec
   | ok ctrl st' =>
@@ -2309,18 +2532,18 @@ theorem level_is_geq_core_sound {env : ModuleEnv} (H : LevelOrderEnv env)
   `l1, l2`, `(A.denote l1).geq (A.denote l2)` holds for ALL universe valuations `v : Nat → Nat`!
 -/
 theorem level_is_geq_sound {env : ModuleEnv} (H : LevelOrderEnv env)
-    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : Mem}
+    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : ByteMem}
     (A : LevelArena mem) (hl1 : A.valid l1) (hl2 : A.valid l2) (hres : res ≠ 0)
-    (hexec : execRaw env fuel rawBody_level_is_geq [l1, l2] gls mem = some ([res], gls', mem')) :
+    (hexec : byteExecRaw env fuel rawBody_level_is_geq [l1, l2] gls mem = some ([res], gls', mem')) :
     (A.denote l1).geq (A.denote l2) := by
   by_cases heq : l1 = l2
   · subst heq; exact MathLevel.geq_refl _
   · by_cases hz : l2 = 0
     · subst hz; rw [(A.zero_iff 0 hl2).mpr rfl]; exact MathLevel.geq_zero _
-    · unfold execRaw at hexec
+    · unfold byteExecRaw at hexec
       rw [decode_level_is_geq] at hexec
       dsimp only at hexec
-      cases hev : evalInstrs env fuel levelIsGeqInstrs
+      cases hev : byteEvalInstrs env fuel levelIsGeqInstrs
           { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } with
       | trap _ => rw [hev] at hexec; cases hexec
       | ok ctrl st' =>
@@ -2331,29 +2554,29 @@ theorem level_is_geq_sound {env : ModuleEnv} (H : LevelOrderEnv env)
           rcases hctrl with rfl | rfl <;> (simp only [Option.some.injEq, Prod.mk.injEq] at hexec; exact hexec.1)
         have hbeqF : (l1 == l2) = false := beq_eq_false_iff_ne.mpr heq
         have hzF : (l2 == 0) = false := beq_eq_false_iff_ne.mpr hz
-        have hpre : evalInstrs env 20 [
+        have hpre : byteEvalInstrs env 20 [
             .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
             .localGet 1, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [], .localGet 0]
             { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
             .ok .normal { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [l1] } := by
-          simp [evalInstrs, evalInstr, initLocals, List.getD, hbeqF, hzF, boolToU32_ne_zero]
-        obtain ⟨f1, _, h1⟩ := evalInstrs_det_prefix hpre hev
-        obtain ⟨f2, st1, rfl, hcN1, h2⟩ := evalInstrs_call_cons_elim h1
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hbeqF, hzF, boolToU32_ne_zero]
+        obtain ⟨f1, _, h1⟩ := byteEvalInstrs_det_prefix hpre hev
+        obtain ⟨f2, st1, rfl, hcN1, h2⟩ := byteEvalInstrs_call_cons_elim h1
         obtain ⟨_, hloc1, n1, A1, hstk1, hext1, hvn1, heqv1⟩ :=
           H.h_normalize f2 _ gls mem A l1 [] .normal st1 hl1 hcN1
-        have hstepL2 : ∀ f, evalInstr env (f + 1) (.localGet 1) st1 =
+        have hstepL2 : ∀ f, byteEvalInstr env (f + 1) (.localGet 1) st1 =
             .ok .normal { st1 with stack := [l2, n1] } := by
-          intro f; simp [evalInstr, hloc1, hstk1, initLocals, List.getD]
-        obtain ⟨f3, rfl, h3⟩ := evalInstrs_step hstepL2 h2
+          intro f; simp [byteEvalInstr, hloc1, hstk1, initLocals, List.getD]
+        obtain ⟨f3, rfl, h3⟩ := byteEvalInstrs_step hstepL2 h2
         obtain ⟨hl2_1, hd2_1⟩ := hext1 l2 hl2
-        obtain ⟨f4, st2, hf4, hcN2, h4⟩ := evalInstrs_call_cons_elim h3
+        obtain ⟨f4, st2, hf4, hcN2, h4⟩ := byteEvalInstrs_call_cons_elim h3
         obtain ⟨_, _, n2, A2, hstk2, hext2, hvn2, heqv2⟩ :=
           H.h_normalize f4 st1.locals st1.globals st1.mem A1 l2 [n1] .normal st2 hl2_1 hcN2
         obtain ⟨hvn1_2, hdn1_2⟩ := hext2 n1 hvn1
-        obtain ⟨f5, st3, rfl, hcCore, h5⟩ := evalInstrs_call_cons_elim h4
-        obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim h5
+        obtain ⟨f5, st3, rfl, hcCore, h5⟩ := byteEvalInstrs_call_cons_elim h4
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h5
         obtain ⟨_, fsub, spec, body, args, callerStack, ctrlC, resSt, retVals,
-          _, henv, hdec, hpop, hctrlC, hevC, htake, hst3Eq⟩ := evalInstr_call_elim hcCore
+          _, henv, hdec, hpop, hctrlC, hevC, htake, hst3Eq⟩ := byteEvalInstr_call_elim hcCore
         rw [H.h_geq_core] at henv; cases henv
         rw [decode_level_is_geq_core] at hdec; cases hdec
         rw [hstk2] at hpop; simp only [popArgs, List.nil_append, List.cons_append] at hpop; cases hpop
@@ -2371,16 +2594,16 @@ theorem level_is_geq_sound {env : ModuleEnv} (H : LevelOrderEnv env)
   `l1, l2`, `(A.denote l1).equiv (A.denote l2)` holds for ALL universe valuations `v : Nat → Nat`!
 -/
 theorem level_is_equiv_sound {env : ModuleEnv} (H : LevelOrderEnv env)
-    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : Mem}
+    {fuel : Nat} {l1 l2 res : UInt32} {gls gls' : Nat → UInt32} {mem mem' : ByteMem}
     (A : LevelArena mem) (hl1 : A.valid l1) (hl2 : A.valid l2) (hres : res ≠ 0)
-    (hexec : execRaw env fuel rawBody_level_is_equiv [l1, l2] gls mem = some ([res], gls', mem')) :
+    (hexec : byteExecRaw env fuel rawBody_level_is_equiv [l1, l2] gls mem = some ([res], gls', mem')) :
     (A.denote l1).equiv (A.denote l2) := by
   by_cases heq : l1 = l2
   · subst heq; exact MathLevel.equiv_refl _
-  · unfold execRaw at hexec
+  · unfold byteExecRaw at hexec
     rw [decode_level_is_equiv] at hexec
     dsimp only at hexec
-    cases hev : evalInstrs env fuel levelIsEquivInstrs
+    cases hev : byteEvalInstrs env fuel levelIsEquivInstrs
         { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } with
     | trap _ => rw [hev] at hexec; cases hexec
     | ok ctrl st' =>
@@ -2390,23 +2613,23 @@ theorem level_is_equiv_sound {env : ModuleEnv} (H : LevelOrderEnv env)
       have hstk : st'.stack = [res] := by
         rcases hctrl with rfl | rfl <;> (simp only [Option.some.injEq, Prod.mk.injEq] at hexec; exact hexec.1)
       have hbeqF : (l1 == l2) = false := beq_eq_false_iff_ne.mpr heq
-      have hpre : evalInstrs env 15 [
+      have hpre : byteEvalInstrs env 15 [
           .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [], .localGet 0]
           { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
           .ok .normal { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [l1] } := by
-        simp [evalInstrs, evalInstr, initLocals, List.getD, hbeqF, boolToU32_ne_zero]
-      obtain ⟨f1, _, h1⟩ := evalInstrs_det_prefix hpre hev
-      obtain ⟨f2, st1, rfl, hcN1, h2⟩ := evalInstrs_call_cons_elim h1
+        simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hbeqF, boolToU32_ne_zero]
+      obtain ⟨f1, _, h1⟩ := byteEvalInstrs_det_prefix hpre hev
+      obtain ⟨f2, st1, rfl, hcN1, h2⟩ := byteEvalInstrs_call_cons_elim h1
       obtain ⟨_, hloc1, n1, A1, hstk1, hext1, hvn1, heqv1⟩ :=
         H.h_normalize f2 _ gls mem A l1 [] .normal st1 hl1 hcN1
       let locs1 := setAt (initLocals [l1, l2]) 2 n1
-      have hpre2 : evalInstrs env 10 [.localSet 2, .localGet 1] st1 =
+      have hpre2 : byteEvalInstrs env 10 [.localSet 2, .localGet 1] st1 =
           .ok .normal { locals := locs1, globals := st1.globals, mem := st1.mem, stack := [l2] } := by
         rcases st1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
-        simp [evalInstrs, evalInstr, locs1, setAt, initLocals, List.getD]
-      obtain ⟨f3, _, h3⟩ := evalInstrs_det_prefix hpre2 h2
+        simp [byteEvalInstrs, byteEvalInstr, locs1, setAt, initLocals, List.getD]
+      obtain ⟨f3, _, h3⟩ := byteEvalInstrs_det_prefix hpre2 h2
       obtain ⟨hl2_1, hd2_1⟩ := hext1 l2 hl2
-      obtain ⟨f4, st2, rfl, hcN2, h4⟩ := evalInstrs_call_cons_elim h3
+      obtain ⟨f4, st2, rfl, hcN2, h4⟩ := byteEvalInstrs_call_cons_elim h3
       obtain ⟨_, hloc2, n2, A2, hstk2, hext2, hvn2, heqv2⟩ :=
         H.h_normalize f4 locs1 st1.globals st1.mem A1 l2 [] .normal st2 hl2_1 hcN2
       obtain ⟨hvn1_2, hdn1_2⟩ := hext2 n1 hvn1
@@ -2417,16 +2640,16 @@ theorem level_is_equiv_sound {env : ModuleEnv} (H : LevelOrderEnv env)
         exact MathLevel.equiv_trans (MathLevel.equiv_symm heqv1) (MathLevel.equiv_trans h12 heqv2')
       · let locs2 := setAt locs1 3 n2
         have hneqF : (n1 == n2) = false := beq_eq_false_iff_ne.mpr hn
-        have hpre3 : evalInstrs env 18 [
+        have hpre3 : byteEvalInstrs env 18 [
             .localSet 3, .localGet 2, .localGet 3, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
             .localGet 2, .localGet 3] st2 =
             .ok .normal { locals := locs2, globals := st2.globals, mem := st2.mem, stack := [n2, n1] } := by
           rcases st2 with ⟨l2s, g2s, m2s, s2s⟩; dsimp only at hloc2 hstk2; subst hloc2; subst hstk2
-          simp [evalInstrs, evalInstr, locs2, locs1, setAt, hneqF, boolToU32_ne_zero]
-        obtain ⟨f5, _, h5⟩ := evalInstrs_det_prefix hpre3 h4
-        obtain ⟨f6, st3, rfl, hcG1, h6⟩ := evalInstrs_call_cons_elim h5
+          simp [byteEvalInstrs, byteEvalInstr, locs2, locs1, setAt, hneqF, boolToU32_ne_zero]
+        obtain ⟨f5, _, h5⟩ := byteEvalInstrs_det_prefix hpre3 h4
+        obtain ⟨f6, st3, rfl, hcG1, h6⟩ := byteEvalInstrs_call_cons_elim h5
         obtain ⟨_, fsub1, spec1, body1, args1, cs1, ctrlC1, resSt1, rv1,
-          _, henv1, hdec1, hpop1, hctrlC1, hevC1, htake1, hst3Eq⟩ := evalInstr_call_elim hcG1
+          _, henv1, hdec1, hpop1, hctrlC1, hevC1, htake1, hst3Eq⟩ := byteEvalInstr_call_elim hcG1
         rw [H.h_geq_core] at henv1; cases henv1
         rw [decode_level_is_geq_core] at hdec1; cases hdec1
         simp only [popArgs, List.nil_append, List.cons_append] at hpop1; cases hpop1
@@ -2437,29 +2660,29 @@ theorem level_is_equiv_sound {env : ModuleEnv} (H : LevelOrderEnv env)
         | cons r1 rs1 =>
           simp only [takeResults, hs1, Option.some.injEq] at htake1
           subst htake1
-          have hstepEqz : ∀ f, evalInstr env (f + 1) .i32Eqz st3 =
+          have hstepEqz : ∀ f, byteEvalInstr env (f + 1) .i32Eqz st3 =
               .ok .normal { st3 with stack := [boolToU32 (r1 == 0)] } := by
             intro f; rw [hst3Eq]; rfl
-          obtain ⟨f7, rfl, h7⟩ := evalInstrs_step hstepEqz h6
-          rcases evalInstrs_ifEmpty_elim h7 with ⟨hc0, f8, hf8, hret0⟩ | ⟨hc0, f8, hf8, hcont⟩
+          obtain ⟨f7, rfl, h7⟩ := byteEvalInstrs_step hstepEqz h6
+          rcases byteEvalInstrs_ifEmpty_elim h7 with ⟨hc0, f8, hf8, hret0⟩ | ⟨hc0, f8, hf8, hcont⟩
           · rcases hret0 with ⟨_, h0 | h0, _⟩ | ⟨rfl, h0⟩ | ⟨_, rfl, h0⟩
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
-            · obtain ⟨_, hstEq⟩ := evalInstrs_const_ret_elim h0
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨_, hstEq⟩ := byteEvalInstrs_const_ret_elim h0
               rw [hstEq] at hstk; simp only [List.cons.injEq, and_true] at hstk
               exact absurd hstk.symm hres
-            · obtain ⟨hc, _⟩ := evalInstrs_const_ret_elim h0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_const_ret_elim h0; cases hc
           · have hr1ne : r1 ≠ 0 := beq_eq_false_iff_ne.mp ((boolToU32_eq_zero_iff _).mp hc0)
             have hgeq12 : (A2.denote n1).geq (A2.denote n2) := hsound1 r1 (by simp [takeResults, hs1]) hr1ne
-            have hpre4 : evalInstrs env 10 [.localGet 3, .localGet 2]
+            have hpre4 : byteEvalInstrs env 10 [.localGet 3, .localGet 2]
                 { locals := st3.locals, globals := st3.globals, mem := st3.mem, stack := [] } =
                 .ok .normal { locals := st3.locals, globals := st3.globals, mem := st3.mem, stack := [n1, n2] } := by
-              rw [hst3Eq]; simp [evalInstrs, evalInstr, locs2, locs1, setAt]
-            obtain ⟨f9, _, h9⟩ := evalInstrs_det_prefix hpre4 hcont
-            obtain ⟨f10, st4, rfl, hcG2, h10⟩ := evalInstrs_call_cons_elim h9
-            obtain ⟨rfl, rfl⟩ := evalInstrs_nil_elim h10
+              rw [hst3Eq]; simp [byteEvalInstrs, byteEvalInstr, locs2, locs1, setAt]
+            obtain ⟨f9, _, h9⟩ := byteEvalInstrs_det_prefix hpre4 hcont
+            obtain ⟨f10, st4, rfl, hcG2, h10⟩ := byteEvalInstrs_call_cons_elim h9
+            obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h10
             obtain ⟨_, fsub2, spec2, body2, args2, cs2, ctrlC2, resSt2, rv2,
-              _, henv2, hdec2, hpop2, hctrlC2, hevC2, htake2, hst4Eq⟩ := evalInstr_call_elim hcG2
+              _, henv2, hdec2, hpop2, hctrlC2, hevC2, htake2, hst4Eq⟩ := byteEvalInstr_call_elim hcG2
             rw [H.h_geq_core] at henv2; cases henv2
             rw [decode_level_is_geq_core] at hdec2; cases hdec2
             simp only [popArgs, List.nil_append, List.cons_append] at hpop2; cases hpop2
@@ -2482,28 +2705,28 @@ theorem level_is_equiv_sound {env : ModuleEnv} (H : LevelOrderEnv env)
 -- =============================================================================
 
 /-- Unconditional fast-path reflexivity of `$level_is_geq`: returns `[1]` in O(1) with zero reads/writes. -/
-theorem level_is_geq_refl (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : Mem) :
-    execRaw env 20 rawBody_level_is_geq [l, l] gls mem = some ([1], gls, mem) := by
-  unfold execRaw; rw [decode_level_is_geq]
-  simp only [levelIsGeqInstrs, evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+theorem level_is_geq_refl (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw env 20 rawBody_level_is_geq [l, l] gls mem = some ([1], gls, mem) := by
+  unfold byteExecRaw; rw [decode_level_is_geq]
+  simp only [levelIsGeqInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
 
 /-- Unconditional fast-path `Zero` bottom of `$level_is_geq`: `level_is_geq(l, 0) = [1]` with zero reads/writes. -/
-theorem level_is_geq_zero_right (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : Mem) :
-    execRaw env 20 rawBody_level_is_geq [l, 0] gls mem = some ([1], gls, mem) := by
+theorem level_is_geq_zero_right (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw env 20 rawBody_level_is_geq [l, 0] gls mem = some ([1], gls, mem) := by
   by_cases h0 : l = 0
   · subst h0; exact level_is_geq_refl env 0 gls mem
   · have hbeqF : (l == 0) = false := beq_eq_false_iff_ne.mpr h0
-    unfold execRaw; rw [decode_level_is_geq]
-    simp only [levelIsGeqInstrs, evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_is_geq]
+    simp only [levelIsGeqInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, hbeqF, beq_self_eq_true,
       boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte]
 
 /-- Unconditional fast-path reflexivity of `$level_is_equiv`: returns `[1]` in O(1) with zero reads/writes. -/
-theorem level_is_equiv_refl (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : Mem) :
-    execRaw env 20 rawBody_level_is_equiv [l, l] gls mem = some ([1], gls, mem) := by
-  unfold execRaw; rw [decode_level_is_equiv]
-  simp only [levelIsEquivInstrs, evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+theorem level_is_equiv_refl (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw env 20 rawBody_level_is_equiv [l, l] gls mem = some ([1], gls, mem) := by
+  unfold byteExecRaw; rw [decode_level_is_equiv]
+  simp only [levelIsEquivInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
 
 end Proofs.LevelOrder

@@ -10,8 +10,8 @@ namespace Kernel
 
 open Wasm Generated
 
-/-- Linear memory size declared in `wat/00_header.wat`: 23,552 pages = 1,472 MiB = `0x5C000000`. -/
-def memSizeBytes : Nat := 23552 * 65536
+/-- Linear memory size declared in `wat/00_header.wat`: 32,768 pages = 2,048 MiB = `0x80000000`. -/
+def memSizeBytes : Nat := 32768 * 65536
 
 /-- String Arena bounds (`wat/00_header.wat`): `[0x00010000 .. 0x01FFFFF0]`, canaries at `0x0000FFFC` & `0x01FFFFFC`. -/
 def strArenaStart : Nat := 0x00010000
@@ -21,16 +21,16 @@ def strArenaLimit : Nat := 0x01FFFFF0
 def levelArenaStart : Nat := 0x05000000
 def levelMaxEntries : Nat := 1048574
 
-/-- Aux List Arena bounds (`wat/00_header.wat`): `[0x2E800000 .. 0x327FFFF0]`, canary at `0x327FFFFC`. -/
-def auxArenaStart : Nat := 0x2E800000
-def auxArenaLimit : Nat := 0x327FFFF0
-def auxCanaryPre  : UInt32 := 0x2E7FFFFC
-def auxCanaryPost : UInt32 := 0x327FFFFC
+/-- Aux List Arena bounds (`wat/00_header.wat`): `[0x5C000000 .. 0x61FFFFF0]`, canaries at `0x5BFFFFFC` & `0x61FFFFFC`. -/
+def auxArenaStart : Nat := 0x5C000000
+def auxArenaLimit : Nat := 0x61FFFFF0
+def auxCanaryPre  : UInt32 := 0x5BFFFFFC
+def auxCanaryPost : UInt32 := 0x61FFFFFC
 
-/-- `expr_has_lp` 1-bit-per-ExprId bitset (`wat/01_core.wat`): `[0x37800000 .. 0x37BFFFFF]` (4 MiB = 33,554,432 bits). -/
-def exprHasLpStart : Nat := 0x37800000
-def exprHasLpEnd   : Nat := 0x37C00000
-def exprHasLpMaxId : Nat := 33554432
+/-- `expr_has_lp` 1-bit-per-ExprId bitset (`wat/01_core.wat`): `[0x62000000 .. 0x627FFFFB]` (strictly below canary `0x627FFFFC`). -/
+def exprHasLpStart : Nat := 0x62000000
+def exprHasLpEnd   : Nat := 0x627FFFFC
+def exprHasLpMaxId : Nat := 67108832
 
 /-- Local Context (lctx) Arena bounds (`wat/00_header.wat`): `[0x39000000 .. 0x39FFFFF0]`, canaries at `0x38FFFFFC` & `0x39FFFFFC`. -/
 def lctxArenaStart : Nat := 0x39000000
@@ -41,17 +41,87 @@ def lctxCanaryPost : UInt32 := 0x39FFFFFC
 /-- Error record region `[0x0000 .. 0x000B]` (3 `u32` words: code, a, b). -/
 def errorRegionEnd : Nat := 0x0000000C
 
-/-- Magic sentinel value written to all 17 canary words (`0xDEADBEEF`). -/
+/-- Magic sentinel value written to all 19 canary words (`0xDEADBEEF`). -/
 def canaryMagic : UInt32 := 0xDEADBEEF
 
-/-- All 17 canary word addresses written by `$write_canaries` in `wat/00_header.wat`. -/
+/-- All 19 canary word addresses written by `$write_canaries` in `wat/00_header.wat`. -/
 def canaryAddrs : List UInt32 := [
   0x0000FFFC, 0x01FFFFFC, 0x03FFFFFC, 0x04FFFFFC,
-  0x05FFFFFC, 0x067FFFFC, 0x2E7FFFFC, 0x327FFFFC,
-  0x347FFFFC, 0x34FFFFFC, 0x38FFFFFC, 0x39FFFFFC,
-  0x3AFFFFFC, 0x3BFFFFFC, 0x41FFFFFC, 0x53FFFFFC,
-  0x5BFFFFFC
+  0x05FFFFFC, 0x067FFFFC, 0x327FFFFC, 0x347FFFFC,
+  0x34FFFFFC, 0x38FFFFFC, 0x39FFFFFC, 0x3AFFFFFC,
+  0x3BFFFFFC, 0x41FFFFFC, 0x53FFFFFC, 0x5BFFFFFC,
+  0x61FFFFFC, 0x627FFFFC, 0x7FFFFFFC
 ]
+
+/-- A byte-range write `[start, start + len)` is disjoint from all 17 canary words `[c, c + 4)`. -/
+def rangeNotCanary (start len : Nat) : Prop :=
+  ∀ c ∈ canaryAddrs, start + len ≤ c.toNat ∨ c.toNat + 4 ≤ start
+
+/-- Unchecked 32-bit little-endian byte write helper (exact payload of `ByteMem.store32`). -/
+def write32 (m : ByteMem) (addr val : UInt32) : ByteMem :=
+  let b0 : UInt8 := (val &&& 0xFF).toUInt8
+  let b1 : UInt8 := ((val >>> 8) &&& 0xFF).toUInt8
+  let b2 : UInt8 := ((val >>> 16) &&& 0xFF).toUInt8
+  let b3 : UInt8 := ((val >>> 24) &&& 0xFF).toUInt8
+  { m with
+    read8 := fun a =>
+      if a == addr then b0
+      else if a == addr + 1 then b1
+      else if a == addr + 2 then b2
+      else if a == addr + 3 then b3
+      else m.read8 a
+    writeLog := (addr.toNat, 4) :: m.writeLog
+  }
+
+/-- Unchecked 8-bit byte write helper (exact payload of `ByteMem.store8`). -/
+def write8 (m : ByteMem) (addr val : UInt32) : ByteMem :=
+  let b : UInt8 := (val &&& 0xFF).toUInt8
+  { m with
+    read8 := fun a => if a == addr then b else m.read8 a
+    writeLog := (addr.toNat, 1) :: m.writeLog
+  }
+
+theorem load32_of_le (m : ByteMem) (addr : UInt32) (h : addr.toNat + 4 ≤ m.sizeBytes) :
+    m.load32 addr = some (m.read32 addr) := by
+  unfold ByteMem.load32 ByteMem.inBounds32; simp [h]
+
+theorem load8U_of_le (m : ByteMem) (addr : UInt32) (h : addr.toNat + 1 ≤ m.sizeBytes) :
+    m.load8U addr = some (m.read8 addr).toUInt32 := by
+  unfold ByteMem.load8U ByteMem.inBounds8; simp [h]
+
+theorem store32_of_le (m : ByteMem) (addr val : UInt32) (h : addr.toNat + 4 ≤ m.sizeBytes) :
+    m.store32 addr val = some (write32 m addr val) := by
+  unfold ByteMem.store32 ByteMem.inBounds32 write32; simp [h]
+
+theorem store8_of_le (m : ByteMem) (addr val : UInt32) (h : addr.toNat + 1 ≤ m.sizeBytes) :
+    m.store8 addr val = some (write8 m addr val) := by
+  unfold ByteMem.store8 ByteMem.inBounds8 write8; simp [h]
+
+theorem write32_sizeBytes (m : ByteMem) (addr val : UInt32) :
+    (write32 m addr val).sizeBytes = m.sizeBytes := rfl
+
+theorem write8_sizeBytes (m : ByteMem) (addr val : UInt32) :
+    (write8 m addr val).sizeBytes = m.sizeBytes := rfl
+
+theorem read32_write32_same (m : ByteMem) (addr val : UInt32)
+    (hnoWrap : addr.toNat + 4 ≤ 2 ^ 32) :
+    (write32 m addr val).read32 addr = val := by
+  let m' : ByteMem := { m with sizeBytes := addr.toNat + 4 }
+  have hs : m'.store32 addr val = some (write32 m' addr val) :=
+    store32_of_le m' addr val (Nat.le_refl _)
+  change (write32 m' addr val).read32 addr = val
+  exact ByteMem.read32_store32_same hs hnoWrap
+
+theorem read32_write32_disjoint (m : ByteMem) (addr val c : UInt32)
+    (hnoWrapA : addr.toNat + 4 ≤ 2 ^ 32)
+    (hnoWrapC : c.toNat + 4 ≤ 2 ^ 32)
+    (hdisj : addr.toNat + 4 ≤ c.toNat ∨ c.toNat + 4 ≤ addr.toNat) :
+    (write32 m addr val).read32 c = m.read32 c := by
+  let m' : ByteMem := { m with sizeBytes := addr.toNat + 4 }
+  have hs : m'.store32 addr val = some (write32 m' addr val) :=
+    store32_of_le m' addr val (Nat.le_refl _)
+  change (write32 m' addr val).read32 c = m'.read32 c
+  exact ByteMem.read32_store32_disjoint hs hnoWrapA hnoWrapC hdisj
 
 /-- Module environment populated with the exact raw bytecode from `build/lean_kernel_wasi.wasm`. -/
 def kernelEnv : ModuleEnv := fun fidx =>

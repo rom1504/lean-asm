@@ -12,7 +12,7 @@ import Proofs.Lctx
   3. `$lctx_get_type` & `$lctx_get_val` — read-only, bounds-safe, exact inverse of `$lctx_push`
   4. `$aux_mark` & `$aux_reclaim` — bounds-preserving reclaim, zero memory writes
   5. `$expr_get_has_lp` & `$expr_set_has_lp` — byte-level bitset bounds safety strictly within
-     `[0x37800000 .. 0x37BFFFFF]`, canary non-interference, exact get-after-set round-trip
+     `[0x62000000 .. 0x37BFFFFF]`, canary non-interference, exact get-after-set round-trip
   6. `$str_intern` — `memory.copy` + `i32.store` bounds safety strictly inside
      `[0x00010000 .. 0x01FFFFF0]`, canary non-interference, OOM safety via `$set_error`
   7. `$write_canaries` & `$check_canaries` — all 17 canary words written to `0xDEADBEEF`,
@@ -58,62 +58,62 @@ theorem decode_clear_error :
     } := by rfl
 
 /-- `$get_error` reads word `0` with zero writes and never traps when `4 ≤ mem.sizeBytes`. -/
-theorem get_error_spec (globals : Nat → UInt32) (mem : Mem) (hmem : 4 ≤ mem.sizeBytes) :
-    execRaw kernelEnv 20 rawBody_get_error [] globals mem =
+theorem get_error_spec (globals : Nat → UInt32) (mem : ByteMem) (hmem : 4 ≤ mem.sizeBytes) :
+    byteExecRaw kernelEnv 20 rawBody_get_error [] globals mem =
       some ([mem.read32 0], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_get_error]
   have hload : mem.load32 0 = some (mem.read32 0) := mem_load32_of_le mem 0 (by
     have : (0 : UInt32).toNat = 0 := rfl; omega)
-  simp only [evalInstrs, evalInstr, eff_add_zero, hload]
+  simp only [byteEvalInstrs, byteEvalInstr, eff_add_zero, hload]
 
 /-- `$clear_error` zeroes `[0x0000..0x000B]`, never touches canaries, and makes `$get_error` return `0`. -/
-theorem clear_error_safe (globals : Nat → UInt32) (mem : Mem) (hmem : 12 ≤ mem.sizeBytes) :
+theorem clear_error_safe (globals : Nat → UInt32) (mem : ByteMem) (hmem : 12 ≤ mem.sizeBytes) :
     ∃ mem',
-      execRaw kernelEnv 30 rawBody_clear_error [] globals mem = some ([], globals, mem') ∧
+      byteExecRaw kernelEnv 30 rawBody_clear_error [] globals mem = some ([], globals, mem') ∧
       mem'.sizeBytes = mem.sizeBytes ∧
       mem'.read32 0 = 0 ∧ mem'.read32 4 = 0 ∧ mem'.read32 8 = 0 ∧
-      Mem.NewWritesSatisfy mem mem' (fun a => a = 0 ∨ a = 4 ∨ a = 8) ∧
-      Mem.NewWritesSatisfy mem mem' (fun a => a ∉ Kernel.canaryAddrs) ∧
-      execRaw kernelEnv 20 rawBody_get_error [] globals mem' = some ([0], globals, mem') := by
-  unfold execRaw
+      ByteMem.NewByteWritesSatisfy mem mem'
+        (fun s len => (s = 0 ∧ len = 4) ∨ (s = 4 ∧ len = 4) ∨ (s = 8 ∧ len = 4)) ∧
+      ByteMem.NewByteWritesSatisfy mem mem' Kernel.rangeNotCanary ∧
+      byteExecRaw kernelEnv 20 rawBody_get_error [] globals mem' = some ([0], globals, mem') := by
+  unfold byteExecRaw
   rw [decode_clear_error]
-  let m1 : Mem := { mem with
-      read32 := fun a => if a == 0 then 0 else mem.read32 a
-      writeLog := 0 :: mem.writeLog }
-  let m2 : Mem := { m1 with
-      read32 := fun a => if a == 4 then 0 else m1.read32 a
-      writeLog := 4 :: m1.writeLog }
-  let m3 : Mem := { m2 with
-      read32 := fun a => if a == 8 then 0 else m2.read32 a
-      writeLog := 8 :: m2.writeLog }
+  let m1 : ByteMem := Kernel.write32 mem 0 0
+  let m2 : ByteMem := Kernel.write32 m1 4 0
+  let m3 : ByteMem := Kernel.write32 m2 8 0
   have hst0 : mem.store32 0 0 = some m1 :=
     mem_store32_of_le mem 0 0 (by have : (0 : UInt32).toNat = 0 := rfl; omega)
   have hst4 : m1.store32 4 0 = some m2 :=
     mem_store32_of_le m1 4 0 (by show (4 : UInt32).toNat + 4 ≤ mem.sizeBytes; have : (4 : UInt32).toNat = 4 := rfl; omega)
   have hst8 : m2.store32 8 0 = some m3 :=
     mem_store32_of_le m2 8 0 (by show (8 : UInt32).toNat + 4 ≤ mem.sizeBytes; have : (8 : UInt32).toNat = 8 := rfl; omega)
-  simp only [evalInstrs, evalInstr, eff_add_zero, hst0, hst4, hst8]
-  refine ⟨m3, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simp [m3, m2, m1]
-  · simp [m3, m2]
-  · simp [m3]
-  · intro a ha
-    simp only [m3, m2, m1, List.mem_cons] at ha
-    rcases ha with rfl | rfl | rfl | hmem'
-    · exact Or.inr (Or.inr (Or.inr rfl))
-    · exact Or.inr (Or.inr (Or.inl rfl))
-    · exact Or.inr (Or.inl rfl)
+  have hr0 : m3.read32 0 = 0 := by
+    rw [Kernel.read32_write32_disjoint m2 8 0 0 (by decide) (by decide) (by decide)]
+    rw [Kernel.read32_write32_disjoint m1 4 0 0 (by decide) (by decide) (by decide)]
+    exact Kernel.read32_write32_same mem 0 0 (by decide)
+  have hr4 : m3.read32 4 = 0 := by
+    rw [Kernel.read32_write32_disjoint m2 8 0 4 (by decide) (by decide) (by decide)]
+    exact Kernel.read32_write32_same m1 4 0 (by decide)
+  have hr8 : m3.read32 8 = 0 :=
+    Kernel.read32_write32_same m2 8 0 (by decide)
+  simp only [byteEvalInstrs, byteEvalInstr, eff_add_zero, hst0, hst4, hst8]
+  refine ⟨m3, rfl, rfl, hr0, hr4, hr8, ?_, ?_, ?_⟩
+  · intro r hr
+    simp only [m3, m2, m1, Kernel.write32, List.mem_cons] at hr
+    rcases hr with rfl | rfl | rfl | hmem'
+    · exact Or.inr (Or.inr (Or.inr ⟨by decide, rfl⟩))
+    · exact Or.inr (Or.inr (Or.inl ⟨by decide, rfl⟩))
+    · exact Or.inr (Or.inl ⟨by decide, rfl⟩)
     · exact Or.inl hmem'
-  · intro a ha
-    simp only [m3, m2, m1, List.mem_cons] at ha
-    rcases ha with rfl | rfl | rfl | hmem'
-    · exact Or.inr (by decide)
-    · exact Or.inr (by decide)
-    · exact Or.inr (by decide)
+  · intro r hr
+    simp only [m3, m2, m1, Kernel.write32, List.mem_cons] at hr
+    rcases hr with rfl | rfl | rfl | hmem'
+    · exact Or.inr (error_range_not_canary _ _ (Or.inr (Or.inr ⟨by decide, rfl⟩)))
+    · exact Or.inr (error_range_not_canary _ _ (Or.inr (Or.inl ⟨by decide, rfl⟩)))
+    · exact Or.inr (error_range_not_canary _ _ (Or.inl ⟨by decide, rfl⟩))
     · exact Or.inl hmem'
   · have hget := get_error_spec globals m3 (by show 4 ≤ mem.sizeBytes; omega)
-    have hr0 : m3.read32 0 = 0 := by simp [m3, m2, m1]
     rw [hr0] at hget
     exact hget
 
@@ -135,15 +135,15 @@ theorem decode_bump_cache_epoch :
   `$bump_cache_epoch` advances both `g_cache_epoch` and `g_trans_epoch` by 1,
   leaves all other globals unchanged, and performs zero memory writes.
 -/
-theorem bump_cache_epoch_spec (globals : Nat → UInt32) (mem : Mem) :
+theorem bump_cache_epoch_spec (globals : Nat → UInt32) (mem : ByteMem) :
     ∃ globals',
-      execRaw kernelEnv 30 rawBody_bump_cache_epoch [] globals mem = some ([], globals', mem) ∧
+      byteExecRaw kernelEnv 30 rawBody_bump_cache_epoch [] globals mem = some ([], globals', mem) ∧
       globals' GlobalId.g_cache_epoch = globals GlobalId.g_cache_epoch + 1 ∧
       globals' GlobalId.g_trans_epoch = globals GlobalId.g_trans_epoch + 1 ∧
       (∀ g, g ≠ GlobalId.g_cache_epoch → g ≠ GlobalId.g_trans_epoch → globals' g = globals g) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_bump_cache_epoch]
-  simp only [evalInstrs, evalInstr]
+  simp only [byteEvalInstrs, byteEvalInstr]
   refine ⟨_, rfl, ?_, ?_, ?_⟩
   · simp [setAt, GlobalId.g_cache_epoch, GlobalId.g_trans_epoch]
   · simp [setAt, GlobalId.g_cache_epoch, GlobalId.g_trans_epoch]
@@ -189,11 +189,11 @@ private theorem lctx_val_addr_nat (fvar_id : UInt32) (hf : fvar_id.toNat < Kerne
   rw [Nat.mod_eq_of_lt (by omega)]
 
 /-- `$lctx_get_type` is read-only, bounds-safe in `[0x39000000..0x39FFFFA0]`, and returns `mem.read32 (0x39000000 + (fvar_id <<< 4))`. -/
-theorem lctx_get_type_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : Mem)
+theorem lctx_get_type_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hf : fvar_id.toNat < Kernel.lctxMaxEntries) :
     let addr : UInt32 := (0x39000000 : UInt32) + (fvar_id <<< (4 &&& 31))
-    execRaw kernelEnv 20 rawBody_lctx_get_type [fvar_id] globals mem =
+    byteExecRaw kernelEnv 20 rawBody_lctx_get_type [fvar_id] globals mem =
       some ([mem.read32 addr], globals, mem) ∧
     0x39000000 ≤ addr.toNat ∧ addr.toNat + 4 ≤ 0x39FFFFA0 := by
   intro addr
@@ -201,9 +201,9 @@ theorem lctx_get_type_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : 
   have hbound : addr.toNat + 4 ≤ mem.sizeBytes := by
     unfold Kernel.memSizeBytes at hmem; unfold Kernel.lctxMaxEntries at hf; omega
   have hload : mem.load32 addr = some (mem.read32 addr) := mem_load32_of_le mem addr hbound
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_lctx_get_type]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     Option.getD_some, eff_add_zero]
   dsimp only [addr] at haddrNat hload ⊢
   rw [hload]
@@ -211,11 +211,11 @@ theorem lctx_get_type_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : 
   exact ⟨rfl, by omega, by omega⟩
 
 /-- `$lctx_get_val` is read-only, bounds-safe in `[0x39000004..0x39FFFFA0]`, and returns `mem.read32 (0x39000004 + (fvar_id <<< 4))`. -/
-theorem lctx_get_val_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : Mem)
+theorem lctx_get_val_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hf : fvar_id.toNat < Kernel.lctxMaxEntries) :
     let addr : UInt32 := (0x39000004 : UInt32) + (fvar_id <<< (4 &&& 31))
-    execRaw kernelEnv 20 rawBody_lctx_get_val [fvar_id] globals mem =
+    byteExecRaw kernelEnv 20 rawBody_lctx_get_val [fvar_id] globals mem =
       some ([mem.read32 addr], globals, mem) ∧
     0x39000004 ≤ addr.toNat ∧ addr.toNat + 4 ≤ 0x39FFFFA0 := by
   intro addr
@@ -223,9 +223,9 @@ theorem lctx_get_val_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : M
   have hbound : addr.toNat + 4 ≤ mem.sizeBytes := by
     unfold Kernel.memSizeBytes at hmem; unfold Kernel.lctxMaxEntries at hf; omega
   have hload : mem.load32 addr = some (mem.read32 addr) := mem_load32_of_le mem addr hbound
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_lctx_get_val]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     Option.getD_some, eff_add_zero]
   dsimp only [addr] at haddrNat hload ⊢
   rw [hload]
@@ -237,16 +237,16 @@ theorem lctx_get_val_spec (fvar_id : UInt32) (globals : Nat → UInt32) (mem : M
   `$lctx_get_type(id)` returns `ty`, and followed by `$lctx_get_val(id)` returns `val`!
 -/
 theorem lctx_push_get_type_val_roundtrip
-    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (name ty val binfo : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hsp : (globals GlobalId.g_lctx_sp).toNat + 1 < Kernel.lctxMaxEntries) :
     let id := globals GlobalId.g_lctx_sp + 1
     ∃ globals' mem',
-      execRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
+      byteExecRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
         some ([id], globals', mem') ∧
-      execRaw kernelEnv 20 rawBody_lctx_get_type [id] globals' mem' =
+      byteExecRaw kernelEnv 20 rawBody_lctx_get_type [id] globals' mem' =
         some ([ty], globals', mem') ∧
-      execRaw kernelEnv 20 rawBody_lctx_get_val [id] globals' mem' =
+      byteExecRaw kernelEnv 20 rawBody_lctx_get_val [id] globals' mem' =
         some ([val], globals', mem') := by
   intro id
   have hidNat : id.toNat = (globals GlobalId.g_lctx_sp).toNat + 1 := by
@@ -284,18 +284,10 @@ theorem lctx_push_get_type_val_roundtrip
     rw [h12, Nat.mod_eq_of_lt (by omega)]
   have hmemBound : addr.toNat + 16 ≤ mem.sizeBytes := by
     unfold Kernel.memSizeBytes at hmem; unfold Kernel.lctxMaxEntries at hidLt; omega
-  let m1 : Mem := { mem with
-      read32 := fun a => if a == addr then ty else mem.read32 a
-      writeLog := addr :: mem.writeLog }
-  let m2 : Mem := { m1 with
-      read32 := fun a => if a == (addr + 4) then val else m1.read32 a
-      writeLog := (addr + 4) :: m1.writeLog }
-  let m3 : Mem := { m2 with
-      read32 := fun a => if a == (addr + 8) then name else m2.read32 a
-      writeLog := (addr + 8) :: m2.writeLog }
-  let m4 : Mem := { m3 with
-      read32 := fun a => if a == (addr + 12) then binfo else m3.read32 a
-      writeLog := (addr + 12) :: m3.writeLog }
+  let m1 : ByteMem := Kernel.write32 mem addr ty
+  let m2 : ByteMem := Kernel.write32 m1 (addr + 4) val
+  let m3 : ByteMem := Kernel.write32 m2 (addr + 8) name
+  let m4 : ByteMem := Kernel.write32 m3 (addr + 12) binfo
   have hst0 : mem.store32 addr ty = some m1 := mem_store32_of_le mem addr ty (by omega)
   have hst1 : m1.store32 (addr + 4) val = some m2 :=
     mem_store32_of_le m1 (addr + 4) val (by show (addr + 4).toNat + 4 ≤ mem.sizeBytes; omega)
@@ -303,25 +295,15 @@ theorem lctx_push_get_type_val_roundtrip
     mem_store32_of_le m2 (addr + 8) name (by show (addr + 8).toNat + 4 ≤ mem.sizeBytes; omega)
   have hst3 : m3.store32 (addr + 12) binfo = some m4 :=
     mem_store32_of_le m3 (addr + 12) binfo (by show (addr + 12).toNat + 4 ≤ mem.sizeBytes; omega)
-  have hne0_4  : (addr == addr + 4) = false := by
-    rw [beq_eq_false_iff_ne]; intro h; have := congrArg UInt32.toNat h; omega
-  have hne0_8  : (addr == addr + 8) = false := by
-    rw [beq_eq_false_iff_ne]; intro h; have := congrArg UInt32.toNat h; omega
-  have hne0_12 : (addr == addr + 12) = false := by
-    rw [beq_eq_false_iff_ne]; intro h; have := congrArg UInt32.toNat h; omega
-  have hne4_8  : (addr + 4 == addr + 8) = false := by
-    rw [beq_eq_false_iff_ne]; intro h; have := congrArg UInt32.toNat h; omega
-  have hne4_12 : (addr + 4 == addr + 12) = false := by
-    rw [beq_eq_false_iff_ne]; intro h; have := congrArg UInt32.toNat h; omega
   have hpush : ∃ globals',
-      execRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
+      byteExecRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
         some ([id], globals', m4) := by
-    unfold execRaw
+    unfold byteExecRaw
     rw [decode_lctx_push]
-    simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, ↓reduceIte,
+    simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
       boolToU32_ne_zero, decide_eq_true_eq]
     have hnotfull' : ¬((1048570 : UInt32) ≤ globals GlobalId.g_lctx_sp + 1) := hnotfull
-    simp only [hnotfull', ↓reduceIte, evalInstrs, evalInstr, initLocals, setAt,
+    simp only [hnotfull', ↓reduceIte, byteEvalInstrs, byteEvalInstr, initLocals, setAt,
       List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, eff_add_zero]
     have hst0' : mem.store32 ((0x39000000 : UInt32) + ((globals GlobalId.g_lctx_sp + 1) <<< (4 &&& 31))) ty =
@@ -347,12 +329,19 @@ theorem lctx_push_get_type_val_roundtrip
   refine ⟨globals', m4, hpushEq, ?_, ?_⟩
   · have hty := (lctx_get_type_spec id globals' m4 hmem hidLt).1
     have hr : m4.read32 addr = ty := by
-      simp only [m4, m3, m2, m1, hne0_12, hne0_8, hne0_4, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+      unfold Kernel.lctxMaxEntries at hidLt
+      rw [Kernel.read32_write32_disjoint m3 (addr + 12) binfo addr (by omega) (by omega) (by omega)]
+      rw [Kernel.read32_write32_disjoint m2 (addr + 8) name addr (by omega) (by omega) (by omega)]
+      rw [Kernel.read32_write32_disjoint m1 (addr + 4) val addr (by omega) (by omega) (by omega)]
+      exact Kernel.read32_write32_same mem addr ty (by omega)
     rw [hr] at hty; exact hty
   · have hvl := (lctx_get_val_spec id globals' m4 hmem hidLt).1
     rw [← hvalAddrEq] at hvl
     have hr : m4.read32 (addr + 4) = val := by
-      simp only [m4, m3, m2, hne4_12, hne4_8, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+      unfold Kernel.lctxMaxEntries at hidLt
+      rw [Kernel.read32_write32_disjoint m3 (addr + 12) binfo (addr + 4) (by omega) (by omega) (by omega)]
+      rw [Kernel.read32_write32_disjoint m2 (addr + 8) name (addr + 4) (by omega) (by omega) (by omega)]
+      exact Kernel.read32_write32_same m1 (addr + 4) val (by omega)
     rw [hr] at hvl; exact hvl
 
 -- =============================================================================
@@ -371,7 +360,7 @@ theorem decode_aux_reclaim :
     Decode.decodeBody rawBody_aux_reclaim = some {
       numLocals := 0
       instrs := [
-        .localGet 0, .i32Const 0x2E800000, .i32GeU,
+        .localGet 0, .i32Const 0x5C000000, .i32GeU,
         .globalGet GlobalId.g_aux_ptr, .localGet 0, .i32GtU,
         .i32And,
         .ifElse .empty [.localGet 0, .globalSet GlobalId.g_aux_ptr] []
@@ -379,40 +368,40 @@ theorem decode_aux_reclaim :
     } := by rfl
 
 /-- `$aux_mark` returns `g_aux_ptr` with zero global or memory mutation. -/
-theorem aux_mark_spec (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 10 rawBody_aux_mark [] globals mem =
+theorem aux_mark_spec (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 10 rawBody_aux_mark [] globals mem =
       some ([globals GlobalId.g_aux_ptr], globals, mem) := by
-  unfold execRaw; rw [decode_aux_mark]; rfl
+  unfold byteExecRaw; rw [decode_aux_mark]; rfl
 
 /--
-  `$aux_reclaim` restores `g_aux_ptr := mark` iff `0x2E800000 ≤ mark < g_aux_ptr`,
-  performs zero memory writes, and preserves the arena invariant `0x2E800000 ≤ g_aux_ptr ≤ 0x327FFFF0`.
+  `$aux_reclaim` restores `g_aux_ptr := mark` iff `0x5C000000 ≤ mark < g_aux_ptr`,
+  performs zero memory writes, and preserves the arena invariant `0x5C000000 ≤ g_aux_ptr ≤ 0x327FFFF0`.
 -/
-theorem aux_reclaim_spec (mark : UInt32) (globals : Nat → UInt32) (mem : Mem)
+theorem aux_reclaim_spec (mark : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hptr_lo : Kernel.auxArenaStart ≤ (globals GlobalId.g_aux_ptr).toNat)
     (hptr_hi : (globals GlobalId.g_aux_ptr).toNat ≤ Kernel.auxArenaLimit) :
     ∃ globals',
-      execRaw kernelEnv 30 rawBody_aux_reclaim [mark] globals mem = some ([], globals', mem) ∧
+      byteExecRaw kernelEnv 30 rawBody_aux_reclaim [mark] globals mem = some ([], globals', mem) ∧
       Kernel.auxArenaStart ≤ (globals' GlobalId.g_aux_ptr).toNat ∧
       (globals' GlobalId.g_aux_ptr).toNat ≤ Kernel.auxArenaLimit ∧
       globals' GlobalId.g_aux_ptr =
-        (if (0x2E800000 : UInt32) ≤ mark ∧ mark < globals GlobalId.g_aux_ptr then
+        (if (0x5C000000 : UInt32) ≤ mark ∧ mark < globals GlobalId.g_aux_ptr then
           mark
          else
           globals GlobalId.g_aux_ptr) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_aux_reclaim]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     Option.getD_some]
-  by_cases h1 : (0x2E800000 : UInt32) ≤ mark
+  by_cases h1 : (0x5C000000 : UInt32) ≤ mark
   · by_cases h2 : mark < globals GlobalId.g_aux_ptr
-    · have hcond : ((boolToU32 (decide ((0x2E800000 : UInt32) ≤ mark)) &&&
+    · have hcond : ((boolToU32 (decide ((0x5C000000 : UInt32) ≤ mark)) &&&
           boolToU32 (decide (mark < globals GlobalId.g_aux_ptr))) != 0) = true := by
         simp [h1, h2, boolToU32]
-      simp only [hcond, ↓reduceIte, evalInstrs, evalInstr, setAt, beq_self_eq_true]
-      have h1Nat : 0x2E800000 ≤ mark.toNat := by
+      simp only [hcond, ↓reduceIte, byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true]
+      have h1Nat : 0x5C000000 ≤ mark.toNat := by
         have := UInt32.le_iff_toNat_le.mp h1
-        have hc : (0x2E800000 : UInt32).toNat = 0x2E800000 := by decide
+        have hc : (0x5C000000 : UInt32).toNat = 0x5C000000 := by decide
         omega
       have h2Nat : mark.toNat < (globals GlobalId.g_aux_ptr).toNat :=
         UInt32.lt_iff_toNat_lt.mp h2
@@ -420,15 +409,15 @@ theorem aux_reclaim_spec (mark : UInt32) (globals : Nat → UInt32) (mem : Mem)
       · simp only [setAt, beq_self_eq_true, ↓reduceIte]; unfold Kernel.auxArenaStart; omega
       · simp only [setAt, beq_self_eq_true, ↓reduceIte]; omega
       · simp [setAt, h1, h2]
-    · have hcond : ((boolToU32 (decide ((0x2E800000 : UInt32) ≤ mark)) &&&
+    · have hcond : ((boolToU32 (decide ((0x5C000000 : UInt32) ≤ mark)) &&&
           boolToU32 (decide (mark < globals GlobalId.g_aux_ptr))) != 0) = false := by
         simp [h1, h2, boolToU32]
-      simp only [hcond, Bool.false_eq_true, ↓reduceIte, evalInstrs]
+      simp only [hcond, Bool.false_eq_true, ↓reduceIte, byteEvalInstrs]
       exact ⟨globals, rfl, hptr_lo, hptr_hi, by simp [h1, h2]⟩
-  · have hcond : ((boolToU32 (decide ((0x2E800000 : UInt32) ≤ mark)) &&&
+  · have hcond : ((boolToU32 (decide ((0x5C000000 : UInt32) ≤ mark)) &&&
         boolToU32 (decide (mark < globals GlobalId.g_aux_ptr))) != 0) = false := by
       simp [h1, boolToU32]
-    simp only [hcond, Bool.false_eq_true, ↓reduceIte, evalInstrs]
+    simp only [hcond, Bool.false_eq_true, ↓reduceIte, byteEvalInstrs]
     exact ⟨globals, rfl, hptr_lo, hptr_hi, by simp [h1]⟩
 
 -- =============================================================================
@@ -441,7 +430,7 @@ theorem decode_expr_get_has_lp :
       numLocals := 0
       instrs := [
         .localGet 0, .i32Const 3, .i32ShrU,
-        .i32Load8U 0 0x37800000,
+        .i32Load8U 0 0x62000000,
         .localGet 0, .i32Const 7, .i32And,
         .i32ShrU,
         .i32Const 1, .i32And
@@ -455,19 +444,19 @@ theorem decode_expr_set_has_lp :
       instrs := [
         .localGet 0, .i32Const 3, .i32ShrU, .localSet 2,
         .i32Const 1, .localGet 0, .i32Const 7, .i32And, .i32Shl, .localSet 3,
-        .localGet 2, .i32Load8U 0 0x37800000, .localSet 4,
+        .localGet 2, .i32Load8U 0 0x62000000, .localSet 4,
         .localGet 2,
         .localGet 4, .localGet 3, .i32Or,
         .localGet 4, .localGet 3, .i32Const 0xFF, .i32Xor, .i32And,
         .localGet 1, .select,
-        .i32Store8 0 0x37800000
+        .i32Store8 0 0x62000000
       ]
     } := by rfl
 
 private theorem expr_has_lp_ea (id : UInt32) (hid : id.toNat < Kernel.exprHasLpMaxId) :
     let bidx : UInt32 := id >>> (3 &&& 31)
-    let ea : UInt32 := (0x37800000 : UInt32) + bidx
-    effectiveAddr bidx 0x37800000 = some ea ∧
+    let ea : UInt32 := (0x62000000 : UInt32) + bidx
+    effectiveAddr bidx 0x62000000 = some ea ∧
     Kernel.exprHasLpStart ≤ ea.toNat ∧ ea.toNat < Kernel.exprHasLpEnd := by
   intro bidx ea
   unfold Kernel.exprHasLpMaxId at hid
@@ -475,17 +464,17 @@ private theorem expr_has_lp_ea (id : UInt32) (hid : id.toNat < Kernel.exprHasLpM
   have hbidxNat : bidx.toNat = id.toNat / 8 := by
     show (id >>> (3 &&& 31)).toNat = id.toNat / 8
     rw [UInt32.toNat_shiftRight, hsh3, Nat.shiftRight_eq_div_pow]
-  have hoff : (0x37800000 : UInt32).toNat = 0x37800000 := by decide
-  have hlt : (0x37800000 : UInt32).toNat + bidx.toNat < 2 ^ 32 := by omega
-  have heaNat : ea.toNat = 0x37800000 + bidx.toNat := by
-    show ((0x37800000 : UInt32) + bidx).toNat = 0x37800000 + bidx.toNat
+  have hoff : (0x62000000 : UInt32).toNat = 0x62000000 := by decide
+  have hlt : (0x62000000 : UInt32).toNat + bidx.toNat < 2 ^ 32 := by omega
+  have heaNat : ea.toNat = 0x62000000 + bidx.toNat := by
+    show ((0x62000000 : UInt32) + bidx).toNat = 0x62000000 + bidx.toNat
     rw [UInt32.toNat_add, hoff, Nat.mod_eq_of_lt (by omega)]
   refine ⟨?_, ?_, ?_⟩
   · unfold effectiveAddr; simp only [hlt, ↓reduceIte]; rfl
   · unfold Kernel.exprHasLpStart; omega
   · unfold Kernel.exprHasLpEnd; omega
 
-/-- Any byte in `[0x37800000 .. 0x37BFFFFF]` is disjoint from every 4-byte canary `[c .. c+4)`. -/
+/-- Any byte in `[0x62000000 .. 0x37BFFFFF]` is disjoint from every 4-byte canary `[c .. c+4)`. -/
 theorem expr_has_lp_byte_not_canary (a : Nat)
     (hlo : Kernel.exprHasLpStart ≤ a) (hhi : a < Kernel.exprHasLpEnd) :
     ∀ c ∈ Kernel.canaryAddrs, a < c.toNat ∨ c.toNat + 4 ≤ a := by
@@ -493,32 +482,32 @@ theorem expr_has_lp_byte_not_canary (a : Nat)
   unfold Kernel.exprHasLpStart at hlo
   unfold Kernel.exprHasLpEnd at hhi
   simp only [Kernel.canaryAddrs, List.mem_cons, List.not_mem_nil, or_false] at hc
-  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
   · simp only [UInt32.toNat_ofNat]; omega
 
-/-- `$expr_get_has_lp` is read-only, bounds-safe in `[0x37800000..0x37BFFFFF]`, and returns `0` or `1`. -/
-theorem expr_get_has_lp_spec (id : UInt32) (globals : Nat → UInt32) (mem : Mem)
+/-- `$expr_get_has_lp` is read-only, bounds-safe in `[0x62000000..0x37BFFFFF]`, and returns `0` or `1`. -/
+theorem expr_get_has_lp_spec (id : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hid : id.toNat < Kernel.exprHasLpMaxId) :
-    let ea : UInt32 := (0x37800000 : UInt32) + (id >>> (3 &&& 31))
+    let ea : UInt32 := (0x62000000 : UInt32) + (id >>> (3 &&& 31))
     let bit : UInt32 := (((mem.read8 ea).toUInt32 >>> ((id &&& 7) &&& 31)) &&& 1)
-    execRaw kernelEnv 30 rawBody_expr_get_has_lp [id] globals mem =
+    byteExecRaw kernelEnv 30 rawBody_expr_get_has_lp [id] globals mem =
       some ([bit], globals, mem) ∧
     (bit = 0 ∨ bit = 1) := by
   intro ea bit
   obtain ⟨hea, hlo, hhi⟩ := expr_has_lp_ea id hid
   have hinb : mem.inBounds8 ea = true := by
-    unfold Mem.inBounds8 Kernel.memSizeBytes Kernel.exprHasLpEnd at *
+    unfold ByteMem.inBounds8 Kernel.memSizeBytes Kernel.exprHasLpEnd at *
     simp only [decide_eq_true_eq]
-    have hhi' : ea.toNat < 0x37C00000 := hhi
+    have hhi' : ea.toNat < 0x627FFFFC := hhi
     omega
-  have hload : mem.load8U ((0x37800000 : UInt32) + (id >>> (3 &&& 31))) = some (mem.read8 ea).toUInt32 := by
-    unfold Mem.load8U
-    have hinb' : mem.inBounds8 ((0x37800000 : UInt32) + (id >>> (3 &&& 31))) = true := hinb
+  have hload : mem.load8U ((0x62000000 : UInt32) + (id >>> (3 &&& 31))) = some (mem.read8 ea).toUInt32 := by
+    unfold ByteMem.load8U
+    have hinb' : mem.inBounds8 ((0x62000000 : UInt32) + (id >>> (3 &&& 31))) = true := hinb
     rw [hinb']; rfl
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_get_has_lp]
-  dsimp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  dsimp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     Option.getD_some]
   rw [hea]; dsimp only; rw [hload]; dsimp only
   refine ⟨rfl, ?_⟩
@@ -631,57 +620,56 @@ private theorem bitset_read_after_write_false (cur : UInt8) (k : UInt32) (hk : k
   Memory safety & get-after-set round-trip of `$expr_set_has_lp`:
   For any `id < 33554432` and `Kernel.memSizeBytes ≤ mem.sizeBytes`:
   - Never traps, leaves `globals` and `writeLog` (word writes) unchanged
-  - Its single `i32.store8` lands strictly inside `[0x37800000 .. 0x37BFFFFF]`,
+  - Its single `i32.store8` lands strictly inside `[0x62000000 .. 0x37BFFFFF]`,
     disjoint from ALL 17 canary words in `Kernel.canaryAddrs`
   - Immediately calling `$expr_get_has_lp(id)` returns `if val != 0 then 1 else 0`!
 -/
 theorem expr_set_has_lp_safe_and_roundtrip
-    (id val : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (id val : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hid : id.toNat < Kernel.exprHasLpMaxId) :
     ∃ mem',
-      execRaw kernelEnv 40 rawBody_expr_set_has_lp [id, val] globals mem =
+      byteExecRaw kernelEnv 40 rawBody_expr_set_has_lp [id, val] globals mem =
         some ([], globals, mem') ∧
       mem'.sizeBytes = mem.sizeBytes ∧
-      mem'.writeLog = mem.writeLog ∧
-      Mem.NewByteWritesSatisfy mem mem' (fun s n =>
+      ByteMem.NewByteWritesSatisfy mem mem' (fun s n =>
         Kernel.exprHasLpStart ≤ s ∧ s + n ≤ Kernel.exprHasLpEnd ∧
         ∀ c ∈ Kernel.canaryAddrs, s + n ≤ c.toNat ∨ c.toNat + 4 ≤ s) ∧
-      execRaw kernelEnv 30 rawBody_expr_get_has_lp [id] globals mem' =
+      byteExecRaw kernelEnv 30 rawBody_expr_get_has_lp [id] globals mem' =
         some ([if val != 0 then 1 else 0], globals, mem') := by
   obtain ⟨hea, hlo, hhi⟩ := expr_has_lp_ea id hid
-  let ea : UInt32 := (0x37800000 : UInt32) + (id >>> (3 &&& 31))
+  let ea : UInt32 := (0x62000000 : UInt32) + (id >>> (3 &&& 31))
   have hinb : mem.inBounds8 ea = true := by
-    unfold Mem.inBounds8 Kernel.memSizeBytes Kernel.exprHasLpEnd at *
+    unfold ByteMem.inBounds8 Kernel.memSizeBytes Kernel.exprHasLpEnd at *
     simp only [decide_eq_true_eq]
-    have hhi' : ea.toNat < 0x37C00000 := hhi
+    have hhi' : ea.toNat < 0x627FFFFC := hhi
     omega
-  have hload : mem.load8U ((0x37800000 : UInt32) + (id >>> (3 &&& 31))) = some (mem.read8 ea).toUInt32 := by
-    unfold Mem.load8U
-    have hinb' : mem.inBounds8 ((0x37800000 : UInt32) + (id >>> (3 &&& 31))) = true := hinb
+  have hload : mem.load8U ((0x62000000 : UInt32) + (id >>> (3 &&& 31))) = some (mem.read8 ea).toUInt32 := by
+    unfold ByteMem.load8U
+    have hinb' : mem.inBounds8 ((0x62000000 : UInt32) + (id >>> (3 &&& 31))) = true := hinb
     rw [hinb']; rfl
   let mask : UInt32 := (1 : UInt32) <<< ((id &&& 7) &&& 31)
   let newWord : UInt32 :=
     if val != 0 then ((mem.read8 ea).toUInt32 ||| mask)
     else ((mem.read8 ea).toUInt32 &&& (mask ^^^ 0xFF))
   let newByte : UInt8 := (newWord &&& 0xFF).toUInt8
-  let mem' : Mem := { mem with
+  let mem' : ByteMem := { mem with
       read8 := fun a => if a == ea then newByte else mem.read8 a
-      byteWriteLog := (ea.toNat, 1) :: mem.byteWriteLog }
+      writeLog := (ea.toNat, 1) :: mem.writeLog }
   have hstore : mem.store8 ea newWord = some mem' := by
-    unfold Mem.store8; simp [hinb, mem', newByte]
-  have hstore' : mem.store8 ((0x37800000 : UInt32) + (id >>> (3 &&& 31)))
+    unfold ByteMem.store8; simp [hinb, mem', newByte]
+  have hstore' : mem.store8 ((0x62000000 : UInt32) + (id >>> (3 &&& 31)))
       (if val != 0 then (mem.read8 ea).toUInt32 ||| (1 : UInt32) <<< ((id &&& 7) &&& 31)
        else (mem.read8 ea).toUInt32 &&& ((1 : UInt32) <<< ((id &&& 7) &&& 31) ^^^ 0xFF)) =
       some mem' := hstore
-  have hexec : execRaw kernelEnv 40 rawBody_expr_set_has_lp [id, val] globals mem =
+  have hexec : byteExecRaw kernelEnv 40 rawBody_expr_set_has_lp [id, val] globals mem =
       some ([], globals, mem') := by
-    unfold execRaw
+    unfold byteExecRaw
     rw [decode_expr_set_has_lp]
-    simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, hea, hload, hstore']
-  refine ⟨mem', hexec, rfl, rfl, ?_, ?_⟩
+  refine ⟨mem', hexec, rfl, ?_, ?_⟩
   · intro r hr
     simp only [mem', List.mem_cons] at hr
     rcases hr with rfl | hprev
@@ -745,7 +733,7 @@ theorem str_arena_disjoint_canary (s n : Nat)
   unfold Kernel.strArenaStart at hlo
   unfold Kernel.strArenaLimit at hhi
   simp only [Kernel.canaryAddrs, List.mem_cons, List.not_mem_nil, or_false] at hc
-  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
   · simp only [UInt32.toNat_ofNat]; omega
 
 private theorem nat_and_mask4 (n : Nat) (hn : n < 2 ^ 32) :
@@ -807,21 +795,18 @@ private theorem align4_bounds (len : UInt32) (hlen : len.toNat < 0x02000000) :
     `[0x00010000 .. 0x01FFFFF0]`, disjoint from ALL 17 canary words!
 -/
 theorem str_intern_mem_safe
-    (src_ptr len : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (src_ptr len : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hptr_lo : Kernel.strArenaStart ≤ (globals GlobalId.g_str_ptr).toNat)
     (hptr_hi : (globals GlobalId.g_str_ptr).toNat ≤ Kernel.strArenaLimit)
     (hlen : len.toNat < 0x02000000)
     (hsrc : src_ptr.toNat + len.toNat ≤ mem.sizeBytes) :
     ∃ ret globals' mem',
-      execRaw kernelEnv 120 rawBody_str_intern [src_ptr, len] globals mem =
+      byteExecRaw kernelEnv 120 rawBody_str_intern [src_ptr, len] globals mem =
         some ([ret], globals', mem') ∧
       Kernel.strArenaStart ≤ (globals' GlobalId.g_str_ptr).toNat ∧
       (globals' GlobalId.g_str_ptr).toNat ≤ Kernel.strArenaLimit ∧
-      Mem.NewWritesSatisfy mem mem' (fun a => a ∉ Kernel.canaryAddrs) ∧
-      Mem.NewByteWritesSatisfy mem mem' (fun s n =>
-        Kernel.strArenaStart ≤ s ∧ s + n ≤ Kernel.strArenaLimit ∧
-        ∀ c ∈ Kernel.canaryAddrs, s + n ≤ c.toNat ∨ c.toNat + 4 ≤ s) := by
+      ByteMem.NewByteWritesSatisfy mem mem' Kernel.rangeNotCanary := by
   have hmem12 : 12 ≤ mem.sizeBytes := by unfold Kernel.memSizeBytes at hmem; omega
   obtain ⟨hal_lo, hal_hi⟩ := align4_bounds len hlen
   let ptr : UInt32 := globals GlobalId.g_str_ptr
@@ -837,27 +822,22 @@ theorem str_intern_mem_safe
     have hptr_hi' : ptr.toNat ≤ 0x01FFFFF0 := hptr_hi
     have hal_hi' : aligned.toNat ≤ len.toNat + 3 := hal_hi
     rw [Nat.mod_eq_of_lt (by omega)]
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_str_intern]
-  simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
     beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, boolToU32_ne_zero, decide_eq_true_eq]
   by_cases hoom : (0x01FFFFF0 : UInt32) < next
   · -- OOM branch: calls `$set_error(1, ptr, len)` and returns 0
     have hoom' : (0x01FFFFF0 : UInt32) < (globals GlobalId.g_str_ptr + 4) + ((len + 3) &&& 0xFFFFFFFC) := hoom
-    simp only [hoom', ↓reduceIte, evalInstrs, evalInstr, initLocals, setAt,
+    simp only [hoom', ↓reduceIte, byteEvalInstrs, byteEvalInstr, initLocals, setAt,
       List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true]
     simp only [kernelEnv, FuncId.set_error, beq_self_eq_true, ↓reduceIte,
       decode_set_error, popArgs, List.nil_append, List.cons_append]
     rw [eval_set_error_body _ (by decide) 1 ptr len globals mem hmem12]
-    refine ⟨0, globals, setErrorMem 1 ptr len mem, rfl, hptr_lo, hptr_hi,
-      setErrorMem_never_touches_canary 1 ptr len mem, ?_⟩
-    intro r hr
-    unfold setErrorMem at hr
-    split at hr
-    · exact Or.inl hr
-    · exact Or.inl hr
+    exact ⟨0, globals, setErrorMem 1 ptr len mem, rfl, hptr_lo, hptr_hi,
+      setErrorMem_never_touches_canary 1 ptr len mem⟩
   · -- Success branch: i32.store ptr len, memory.copy (ptr+4) src_ptr len, g_str_ptr := next
     have hnext_le : next.toNat ≤ Kernel.strArenaLimit := by
       have hnotlt : ¬((0x01FFFFF0 : UInt32).toNat < next.toNat) :=
@@ -867,27 +847,25 @@ theorem str_intern_mem_safe
     have hptr_bound : ptr.toNat + 4 ≤ mem.sizeBytes := by
       have hptr_hi' : ptr.toNat ≤ 0x01FFFFF0 := hptr_hi
       unfold Kernel.memSizeBytes at hmem; omega
-    let m1 : Mem := { mem with
-        read32 := fun a => if a == ptr then len else mem.read32 a
-        writeLog := ptr :: mem.writeLog }
-    let m2 : Mem := { m1 with
+    let m1 : ByteMem := Kernel.write32 mem ptr len
+    let m2 : ByteMem := { m1 with
         read8 := fun a =>
           if decide ((ptr + 4).toNat ≤ a.toNat ∧ a.toNat < (ptr + 4).toNat + len.toNat) then
             m1.read8 (src_ptr + (a - (ptr + 4)))
           else m1.read8 a
-        byteWriteLog := ((ptr + 4).toNat, len.toNat) :: m1.byteWriteLog }
+        writeLog := ((ptr + 4).toNat, len.toNat) :: m1.writeLog }
     have hst : mem.store32 ptr len = some m1 := mem_store32_of_le mem ptr len hptr_bound
     have hdst_bound : (ptr + 4).toNat + len.toNat ≤ m1.sizeBytes := by
       show (ptr + 4).toNat + len.toNat ≤ mem.sizeBytes
       have hal_lo' : len.toNat ≤ aligned.toNat := hal_lo
       unfold Kernel.memSizeBytes at hmem; unfold Kernel.strArenaLimit at hnext_le; omega
     have hcp : m1.copyBytes (ptr + 4) src_ptr len = some m2 := by
-      unfold Mem.copyBytes
+      unfold ByteMem.copyBytes
       have hboth : (ptr + 4).toNat + len.toNat ≤ m1.sizeBytes ∧ src_ptr.toNat + len.toNat ≤ m1.sizeBytes :=
         ⟨hdst_bound, hsrc⟩
       simp only [hboth, and_self, decide_true, ↓reduceIte]; rfl
     have hoom' : ¬((0x01FFFFF0 : UInt32) < (globals GlobalId.g_str_ptr + 4) + ((len + 3) &&& 0xFFFFFFFC)) := hoom
-    simp only [hoom', ↓reduceIte, evalInstrs, evalInstr, initLocals, setAt,
+    simp only [hoom', ↓reduceIte, byteEvalInstrs, byteEvalInstr, initLocals, setAt,
       List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, eff_add_zero]
     have hst' : mem.store32 (globals GlobalId.g_str_ptr) len = some m1 := hst
@@ -897,31 +875,23 @@ theorem str_intern_mem_safe
     have hcp' : m1.copyBytes (globals GlobalId.g_str_ptr + 4) src_ptr len = some m2 := hcp
     rw [hcp']
     simp only [setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-    refine ⟨ptr, setAt globals GlobalId.g_str_ptr next, m2, rfl, ?_, ?_, ?_, ?_⟩
+    refine ⟨ptr, setAt globals GlobalId.g_str_ptr next, m2, rfl, ?_, ?_, ?_⟩
     · simp only [setAt, beq_self_eq_true, ↓reduceIte]
       have hptr_lo' : Kernel.strArenaStart ≤ ptr.toNat := hptr_lo
       omega
     · simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact hnext_le
-    · intro a ha
-      simp only [m2, m1, List.mem_cons] at ha
-      rcases ha with rfl | hprev
-      · right
-        intro hcan
-        have hptr_lo' : Kernel.strArenaStart ≤ ptr.toNat := hptr_lo
-        have hdisj := str_arena_disjoint_canary ptr.toNat 4 hptr_lo' (by omega) ptr hcan
-        omega
-      · exact Or.inl hprev
     · intro r hr
-      simp only [m2, m1, List.mem_cons] at hr
-      rcases hr with rfl | hprev
+      simp only [m2, m1, Kernel.write32, List.mem_cons] at hr
+      rcases hr with rfl | rfl | hprev
       · right
         have hptr_lo' : Kernel.strArenaStart ≤ ptr.toNat := hptr_lo
         have hal_lo' : len.toNat ≤ aligned.toNat := hal_lo
-        refine ⟨by unfold Kernel.strArenaStart at *; omega,
-                by unfold Kernel.strArenaLimit at *; omega, ?_⟩
         exact str_arena_disjoint_canary (ptr + 4).toNat len.toNat
           (by unfold Kernel.strArenaStart at *; omega)
           (by unfold Kernel.strArenaLimit at *; omega)
+      · right
+        have hptr_lo' : Kernel.strArenaStart ≤ ptr.toNat := hptr_lo
+        exact str_arena_disjoint_canary ptr.toNat 4 hptr_lo' (by omega)
       · exact Or.inl hprev
 
 -- =============================================================================
@@ -957,57 +927,91 @@ theorem decode_check_canaries :
     } := by rfl
 
 /-- Memory resulting from writing `0xDEADBEEF` to every address in `addrs`. -/
-def writeCanariesMem (addrs : List UInt32) (mem : Mem) : Mem :=
-  addrs.foldl (fun m a => { m with
-    read32   := fun x => if x == a then Kernel.canaryMagic else m.read32 x
-    writeLog := a :: m.writeLog
-  }) mem
+def writeCanariesMem (addrs : List UInt32) (mem : ByteMem) : ByteMem :=
+  addrs.foldl (fun m a => Kernel.write32 m a Kernel.canaryMagic) mem
 
-private theorem writeCanariesMem_sizeBytes (addrs : List UInt32) (mem : Mem) :
+private theorem writeCanariesMem_sizeBytes (addrs : List UInt32) (mem : ByteMem) :
     (writeCanariesMem addrs mem).sizeBytes = mem.sizeBytes := by
   induction addrs generalizing mem with
   | nil => rfl
   | cons a rest ih => exact ih _
 
-private theorem writeCanariesMem_read_not_mem (l : List UInt32) (m : Mem) (x : UInt32)
-    (hnot : x ∉ l) :
+private def PairwiseDisjointWords : List UInt32 → Prop
+  | [] => True
+  | a :: rest =>
+    a.toNat + 4 ≤ 2 ^ 32 ∧
+    (∀ b ∈ rest, a.toNat + 4 ≤ b.toNat ∨ b.toNat + 4 ≤ a.toNat) ∧
+    PairwiseDisjointWords rest
+
+private def pairwiseDisjointWordsB : List UInt32 → Bool
+  | [] => true
+  | a :: rest =>
+    decide (a.toNat + 4 ≤ 2 ^ 32) &&
+    rest.all (fun b => decide (a.toNat + 4 ≤ b.toNat) || decide (b.toNat + 4 ≤ a.toNat)) &&
+    pairwiseDisjointWordsB rest
+
+private theorem pairwiseDisjointWords_of_bool :
+    ∀ l, pairwiseDisjointWordsB l = true → PairwiseDisjointWords l
+  | [], _ => trivial
+  | a :: rest, h => by
+    simp only [pairwiseDisjointWordsB, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      Bool.or_eq_true] at h
+    exact ⟨h.1.1, fun b hb => h.1.2 b hb, pairwiseDisjointWords_of_bool rest h.2⟩
+
+private theorem canaryAddrs_pairwiseDisjoint : PairwiseDisjointWords Kernel.canaryAddrs :=
+  pairwiseDisjointWords_of_bool Kernel.canaryAddrs (by decide)
+
+private theorem PairwiseDisjointWords.noWrap {l : List UInt32} (h : PairwiseDisjointWords l) :
+    ∀ b ∈ l, b.toNat + 4 ≤ 2 ^ 32 := by
+  induction l with
+  | nil => intro _ hb; cases hb
+  | cons a rest ih =>
+    rcases h with ⟨ha, _, hrest⟩
+    intro b hb
+    simp only [List.mem_cons] at hb
+    rcases hb with rfl | hmem
+    · exact ha
+    · exact ih hrest b hmem
+
+private theorem writeCanariesMem_read_disjoint (l : List UInt32) (m : ByteMem) (x : UInt32)
+    (hxWrap : x.toNat + 4 ≤ 2 ^ 32)
+    (hdisj : ∀ b ∈ l, b.toNat + 4 ≤ 2 ^ 32 ∧ (b.toNat + 4 ≤ x.toNat ∨ x.toNat + 4 ≤ b.toNat)) :
     (writeCanariesMem l m).read32 x = m.read32 x := by
   induction l generalizing m with
   | nil => rfl
   | cons b bs ih =>
-    have hih := ih { m with
-      read32 := fun y => if y == b then Kernel.canaryMagic else m.read32 y
-      writeLog := b :: m.writeLog } (fun h => hnot (List.mem_cons_of_mem b h))
-    simp only [writeCanariesMem, List.foldl_cons] at hih ⊢
-    rw [hih]
-    have hne : (x == b) = false := by
-      rw [beq_eq_false_iff_ne]; intro heq; exact hnot (heq ▸ List.mem_cons_self)
-    simp [hne]
+    have hb := hdisj b List.mem_cons_self
+    have hbs : ∀ c ∈ bs, c.toNat + 4 ≤ 2 ^ 32 ∧ (c.toNat + 4 ≤ x.toNat ∨ x.toNat + 4 ≤ c.toNat) :=
+      fun c hc => hdisj c (List.mem_cons_of_mem b hc)
+    change (writeCanariesMem bs (Kernel.write32 m b Kernel.canaryMagic)).read32 x = m.read32 x
+    rw [ih (Kernel.write32 m b Kernel.canaryMagic) hbs]
+    exact Kernel.read32_write32_disjoint m b Kernel.canaryMagic x hb.1 hxWrap hb.2
 
-private theorem writeCanariesMem_read_mem (addrs : List UInt32) (mem : Mem) :
+private theorem writeCanariesMem_read_mem (addrs : List UInt32) (mem : ByteMem)
+    (hpd : PairwiseDisjointWords addrs) :
     ∀ x ∈ addrs, (writeCanariesMem addrs mem).read32 x = Kernel.canaryMagic := by
   induction addrs generalizing mem with
   | nil => intro x hx; cases hx
   | cons a rest ih =>
+    rcases hpd with ⟨haWrap, haDisj, hrestPd⟩
     intro x hx
-    let m1 : Mem := { mem with
-      read32 := fun y => if y == a then Kernel.canaryMagic else mem.read32 y
-      writeLog := a :: mem.writeLog }
+    let m1 : ByteMem := Kernel.write32 mem a Kernel.canaryMagic
     have heq : writeCanariesMem (a :: rest) mem = writeCanariesMem rest m1 := rfl
     rw [heq]
     simp only [List.mem_cons] at hx
     rcases hx with rfl | hrest
-    · by_cases ha : x ∈ rest
-      · exact ih m1 x ha
-      · rw [writeCanariesMem_read_not_mem rest m1 x ha]
-        simp [m1]
-    · exact ih m1 x hrest
+    · have hdisjRest : ∀ b ∈ rest, b.toNat + 4 ≤ 2 ^ 32 ∧ (b.toNat + 4 ≤ x.toNat ∨ x.toNat + 4 ≤ b.toNat) := by
+        intro b hb
+        exact ⟨hrestPd.noWrap b hb, by have hd := haDisj b hb; omega⟩
+      rw [writeCanariesMem_read_disjoint rest m1 x haWrap hdisjRest]
+      exact Kernel.read32_write32_same mem x Kernel.canaryMagic haWrap
+    · exact ih m1 hrestPd x hrest
 
 private theorem eval_writeCanaryInstrs
-    (addrs : List UInt32) (fuel : Nat) (st : State)
+    (addrs : List UInt32) (fuel : Nat) (st : ByteState)
     (hfuel : addrs.length * 3 + 2 ≤ fuel)
     (hbounds : ∀ a ∈ addrs, a.toNat + 4 ≤ st.mem.sizeBytes) :
-    evalInstrs kernelEnv fuel (writeCanaryInstrs addrs) st =
+    byteEvalInstrs kernelEnv fuel (writeCanaryInstrs addrs) st =
       .ok .normal { st with mem := writeCanariesMem addrs st.mem } := by
   induction addrs generalizing fuel st with
   | nil =>
@@ -1016,29 +1020,27 @@ private theorem eval_writeCanaryInstrs
   | cons a rest ih =>
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 4 := ⟨fuel - 4, by simp at hfuel; omega⟩
     have haBound : a.toNat + 4 ≤ st.mem.sizeBytes := hbounds a List.mem_cons_self
-    have hst : st.mem.store32 a Kernel.canaryMagic = some { st.mem with
-        read32 := fun x => if x == a then Kernel.canaryMagic else st.mem.read32 x
-        writeLog := a :: st.mem.writeLog } :=
+    have hst : st.mem.store32 a Kernel.canaryMagic = some (Kernel.write32 st.mem a Kernel.canaryMagic) :=
       mem_store32_of_le st.mem a Kernel.canaryMagic haBound
-    simp only [writeCanaryInstrs, evalInstrs, evalInstr, eff_add_zero, hst]
+    simp only [writeCanaryInstrs, byteEvalInstrs, byteEvalInstr, eff_add_zero, hst]
     have hrestBounds : ∀ b ∈ rest, b.toNat + 4 ≤ st.mem.sizeBytes :=
       fun b hb => hbounds b (List.mem_cons_of_mem a hb)
     exact ih (f + 1) _ (by simp at hfuel; omega) hrestBounds
 
 private theorem eval_checkCanaryInstrs
-    (addrs : List UInt32) (fuel : Nat) (st : State)
+    (addrs : List UInt32) (fuel : Nat) (st : ByteState)
     (hfuel : addrs.length * 6 + 6 ≤ fuel)
     (hbounds : ∀ a ∈ addrs, a.toNat + 4 ≤ st.mem.sizeBytes) :
     if (addrs.all (fun a => st.mem.read32 a == Kernel.canaryMagic)) then
-      evalInstrs kernelEnv fuel (checkCanaryInstrs addrs) st =
+      byteEvalInstrs kernelEnv fuel (checkCanaryInstrs addrs) st =
         .ok .normal { st with stack := 1 :: st.stack }
     else
-      evalInstrs kernelEnv fuel (checkCanaryInstrs addrs) st =
+      byteEvalInstrs kernelEnv fuel (checkCanaryInstrs addrs) st =
         .ok .ret { st with stack := 0 :: st.stack } := by
   induction addrs generalizing fuel st with
   | nil =>
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
-    simp [checkCanaryInstrs, evalInstrs, evalInstr]
+    simp [checkCanaryInstrs, byteEvalInstrs, byteEvalInstr]
   | cons a rest ih =>
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 6 := ⟨fuel - 6, by simp at hfuel; omega⟩
     have haBound : a.toNat + 4 ≤ st.mem.sizeBytes := hbounds a List.mem_cons_self
@@ -1051,7 +1053,7 @@ private theorem eval_checkCanaryInstrs
     · have hne : (st.mem.read32 a != Kernel.canaryMagic) = false := by
         simp [bne, heq]
       obtain ⟨f', rfl⟩ : ∃ f', f = f' + 1 := ⟨f - 1, by simp at hfuel; omega⟩
-      simp only [heq, Bool.true_and, checkCanaryInstrs, evalInstrs, evalInstr,
+      simp only [heq, Bool.true_and, checkCanaryInstrs, byteEvalInstrs, byteEvalInstr,
         eff_add_zero, hld, hne, boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte]
       exact ih (f' + 2) st (by simp at hfuel; omega) hrestBounds
     · have hne : (st.mem.read32 a != Kernel.canaryMagic) = true := by
@@ -1061,51 +1063,51 @@ private theorem eval_checkCanaryInstrs
         · rfl
         · exact absurd h heq
       simp only [hfalse, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
-        checkCanaryInstrs, evalInstrs, evalInstr, eff_add_zero, hld, hne,
+        checkCanaryInstrs, byteEvalInstrs, byteEvalInstr, eff_add_zero, hld, hne,
         boolToU32_ne_zero]
       obtain ⟨f', rfl⟩ : ∃ f', f = f' + 3 := ⟨f - 3, by simp at hfuel; omega⟩
-      simp [evalInstrs, evalInstr]
+      simp [byteEvalInstrs, byteEvalInstr]
 
-/-- All 17 canary addresses lie within `Kernel.memSizeBytes`. -/
-theorem canaryAddrs_in_bounds (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+/-- All 19 canary addresses lie within `Kernel.memSizeBytes`. -/
+theorem canaryAddrs_in_bounds (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     ∀ a ∈ Kernel.canaryAddrs, a.toNat + 4 ≤ mem.sizeBytes := by
   intro a ha
   unfold Kernel.memSizeBytes at hmem
-  have hlt : a.toNat + 4 ≤ 23552 * 65536 := by
+  have hlt : a.toNat + 4 ≤ 32768 * 65536 := by
     simp only [Kernel.canaryAddrs, List.mem_cons, List.not_mem_nil, or_false] at ha
-    rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-    · simp only [UInt32.toNat_ofNat]; omega
+    rcases ha with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    · decide
   omega
 
 /--
-  `$write_canaries` writes `0xDEADBEEF` to ALL 17 canary addresses in `Kernel.canaryAddrs`,
+  `$write_canaries` writes `0xDEADBEEF` to ALL 19 canary addresses in `Kernel.canaryAddrs`,
   never traps when `Kernel.memSizeBytes ≤ mem.sizeBytes`, and leaves all globals unchanged.
 -/
-theorem write_canaries_spec (globals : Nat → UInt32) (mem : Mem)
+theorem write_canaries_spec (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw kernelEnv 100 rawBody_write_canaries [] globals mem =
+    byteExecRaw kernelEnv 100 rawBody_write_canaries [] globals mem =
       some ([], globals, writeCanariesMem Kernel.canaryAddrs mem) ∧
     (∀ a ∈ Kernel.canaryAddrs, (writeCanariesMem Kernel.canaryAddrs mem).read32 a = Kernel.canaryMagic) := by
   constructor
-  · unfold execRaw
+  · unfold byteExecRaw
     rw [decode_write_canaries]
     dsimp only
     rw [eval_writeCanaryInstrs Kernel.canaryAddrs 100 _ (by decide) (canaryAddrs_in_bounds mem hmem)]
-  · exact writeCanariesMem_read_mem Kernel.canaryAddrs mem
+  · exact writeCanariesMem_read_mem Kernel.canaryAddrs mem canaryAddrs_pairwiseDisjoint
 
 /--
   `$check_canaries` is read-only, never traps when `Kernel.memSizeBytes ≤ mem.sizeBytes`,
-  and returns `[1]` iff ALL 17 canary addresses hold `0xDEADBEEF` (and `[0]` otherwise).
+  and returns `[1]` iff ALL 19 canary addresses hold `0xDEADBEEF` (and `[0]` otherwise).
 -/
-theorem check_canaries_spec (globals : Nat → UInt32) (mem : Mem)
+theorem check_canaries_spec (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw kernelEnv 120 rawBody_check_canaries [] globals mem =
+    byteExecRaw kernelEnv 130 rawBody_check_canaries [] globals mem =
       some ([if Kernel.canaryAddrs.all (fun a => mem.read32 a == Kernel.canaryMagic) then 1 else 0],
             globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_check_canaries]
   dsimp only
-  have h := eval_checkCanaryInstrs Kernel.canaryAddrs 120
+  have h := eval_checkCanaryInstrs Kernel.canaryAddrs 130
     { locals := initLocals [], globals := globals, mem := mem, stack := [] }
     (by decide) (canaryAddrs_in_bounds mem hmem)
   split at h
@@ -1118,11 +1120,11 @@ theorem check_canaries_spec (globals : Nat → UInt32) (mem : Mem)
   End-to-end canary integrity theorem:
   Executing `$check_canaries` immediately after `$write_canaries` ALWAYS returns `[1]`!
 -/
-theorem check_canaries_after_write_canaries (globals : Nat → UInt32) (mem : Mem)
+theorem check_canaries_after_write_canaries (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     ∃ mem',
-      execRaw kernelEnv 100 rawBody_write_canaries [] globals mem = some ([], globals, mem') ∧
-      execRaw kernelEnv 120 rawBody_check_canaries [] globals mem' = some ([1], globals, mem') := by
+      byteExecRaw kernelEnv 100 rawBody_write_canaries [] globals mem = some ([], globals, mem') ∧
+      byteExecRaw kernelEnv 130 rawBody_check_canaries [] globals mem' = some ([1], globals, mem') := by
   obtain ⟨hw, hread⟩ := write_canaries_spec globals mem hmem
   let mem' := writeCanariesMem Kernel.canaryAddrs mem
   refine ⟨mem', hw, ?_⟩

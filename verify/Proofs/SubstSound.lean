@@ -359,7 +359,7 @@ theorem decode_r2_inst_rev_closed_rec_isSome :
 -- =============================================================================
 
 /-- An `args_ptr` array of `n` `UInt32` ExprIds in linear memory, denoting a list of `MathExpr`s. -/
-structure ArgsSlice (mem : Mem) (A : ExprArena mem) (argsPtr n : UInt32) where
+structure ArgsSlice (mem : ByteMem) (A : ExprArena mem) (argsPtr n : UInt32) where
   denotes   : List MathExpr
   len_eq    : denotes.length = n.toNat
   inBounds  : argsPtr.toNat + n.toNat * 4 ≤ mem.sizeBytes
@@ -443,19 +443,19 @@ private theorem liftBVars_zero_delta : ∀ (e : MathExpr) (start : Nat), e.liftB
   Wasm32 `$expr_lift_bvars(e, start, delta)` returns `[e]` unchanged with ZERO memory writes
   and ZERO global mutations, and refines `MathExpr.liftBVars`!
 -/
-theorem expr_lift_bvars_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_lift_bvars_closed_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e start delta : UInt32) (hv : A.valid e)
     (hlbr : (A.denote e).looseBVarRange ≤ start.toNat)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_lift_bvars [e, start, delta] globals mem =
+    byteExecRaw env 40 rawBody_expr_lift_bvars [e, start, delta] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).liftBVars start.toNat delta.toNat := by
   refine ⟨?_, (MathExpr.liftBVars_of_lbr_le delta.toNat (A.denote e) start.toNat hlbr).symm⟩
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_lift_bvars]
   by_cases hd0 : delta = 0
   · subst hd0
-    simp only [exprLiftBvarsInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+    simp only [exprLiftBvarsInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, boolToU32_true_ne_zero, ↓reduceIte]
   · have hdbeq : (delta == 0) = false := beq_false_of_ne hd0
@@ -467,16 +467,16 @@ theorem expr_lift_bvars_closed_refines {mem : Mem} (A : ExprArena mem) (env : Mo
     have hle : decide (mem.read32 (exprAddr e + 24) ≤ start) = true := by
       rw [decide_eq_true_iff, UInt32.le_iff_toNat_le, A.lbr_sound e hv]
       exact hlbr
-    simp only [exprLiftBvarsInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [exprLiftBvarsInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
       hdbeq, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       u32_expr_addr_step, beq_self_eq_true, heff24, hload24, hle, boolToU32_true_ne_zero]
 
 /-- Corollary: for any closed term (`lbr = 0`), `$expr_lift_bvars` is a pure identity with zero writes. -/
-theorem expr_lift_bvars_of_closed {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_lift_bvars_of_closed {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e start delta : UInt32) (hv : A.valid e) (hclosed : (A.denote e).looseBVarRange = 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_lift_bvars [e, start, delta] globals mem =
+    byteExecRaw env 40 rawBody_expr_lift_bvars [e, start, delta] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).liftBVars start.toNat delta.toNat :=
   expr_lift_bvars_closed_refines A env e start delta hv (by omega) globals hmem
@@ -486,10 +486,10 @@ theorem expr_lift_bvars_of_closed {mem : Mem} (A : ExprArena mem) (env : ModuleE
   If `lbr(e) = 0`, real compiled Wasm32 `$expr_instantiate1(e, subst)` returns `[e]` unchanged
   with ZERO memory writes and ZERO global mutations, and refines `MathExpr.instantiate1At`!
 -/
-theorem expr_instantiate1_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_instantiate1_closed_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (hclosed : (A.denote e).looseBVarRange = 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
+    byteExecRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
   refine ⟨?_, (MathExpr.instantiate1At_of_lbr_le (A.denote subst) (A.denote e) 0 (by omega)).symm⟩
@@ -499,9 +499,9 @@ theorem expr_instantiate1_closed_refines {mem : Mem} (A : ExprArena mem) (env : 
   have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
     mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
   have hlbr0 : mem.read32 (exprAddr e + 24) = 0 := (A.lbr_eq_zero_iff e hv).mpr hclosed
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_instantiate1]
-  simp only [exprInstantiate1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [exprInstantiate1Instrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, Option.getD_some, Nat.reduceBEq, Bool.false_eq_true,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff24, hload24, hlbr0, boolToU32_true_ne_zero]
@@ -512,12 +512,12 @@ theorem expr_instantiate1_closed_refines {mem : Mem} (A : ExprArena mem) (env : 
   immediately with ZERO memory reads or writes!
 -/
 theorem expr_instantiate_rev_zero_n (env : ModuleEnv) (e argsPtr : UInt32)
-    (globals : Nat → UInt32) (mem : Mem) :
-    execRaw env 40 rawBody_expr_instantiate_rev [e, argsPtr, 0] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw env 40 rawBody_expr_instantiate_rev [e, argsPtr, 0] globals mem =
       some ([e], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_instantiate_rev]
-  simp only [exprInstantiateRevInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [exprInstantiateRevInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
     beq_self_eq_true, boolToU32_true_ne_zero, ↓reduceIte]
 
@@ -527,11 +527,11 @@ theorem expr_instantiate_rev_zero_n (env : ModuleEnv) (e argsPtr : UInt32)
   returns `[e]` unchanged with ZERO memory writes, refining `MathExpr.instantiateRevClosed`!
   (And for `n = 1`, it delegates directly to `$expr_instantiate1`, which also returns `[e]` with zero writes.)
 -/
-theorem expr_instantiate_rev_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_instantiate_rev_closed_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n : UInt32) (hv : A.valid e) (hclosed : (A.denote e).looseBVarRange = 0)
     (hn : n = 0 ∨ 2 ≤ n.toNat) (args : List MathExpr)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
+    byteExecRaw env 40 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = MathExpr.instantiateRevClosed args 0 (A.denote e) := by
   refine ⟨?_, (MathExpr.instantiateRevClosed_of_lbr_le args (A.denote e) 0 (by omega)).symm⟩
@@ -547,9 +547,9 @@ theorem expr_instantiate_rev_closed_refines {mem : Mem} (A : ExprArena mem) (env
     have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
       mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
     have hlbr0 : mem.read32 (exprAddr e + 24) = 0 := (A.lbr_eq_zero_iff e hv).mpr hclosed
-    unfold execRaw
+    unfold byteExecRaw
     rw [decode_expr_instantiate_rev]
-    simp only [exprInstantiateRevInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [exprInstantiateRevInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
       hbn0, hbn1, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       u32_expr_addr_step, beq_self_eq_true, heff24, hload24, hlbr0, boolToU32_true_ne_zero]
@@ -560,11 +560,11 @@ theorem expr_instantiate_rev_closed_refines {mem : Mem} (A : ExprArena mem) (env
   Wasm32 `$r2_inst_rev_closed(e, args_ptr, n, depth)` returns `[e]` unchanged with
   ZERO memory writes and ZERO global mutations, refining `MathExpr.instantiateRevClosed`!
 -/
-theorem r2_inst_rev_closed_invariance_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem r2_inst_rev_closed_invariance_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n depth : UInt32) (hv : A.valid e)
     (hlbr : (A.denote e).looseBVarRange ≤ depth.toNat) (args : List MathExpr)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
+    byteExecRaw env 40 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = MathExpr.instantiateRevClosed args depth.toNat (A.denote e) := by
   refine ⟨?_, (MathExpr.instantiateRevClosed_of_lbr_le args (A.denote e) depth.toNat hlbr).symm⟩
@@ -576,9 +576,9 @@ theorem r2_inst_rev_closed_invariance_refines {mem : Mem} (A : ExprArena mem) (e
   have hle : decide (mem.read32 (exprAddr e + 24) ≤ depth) = true := by
     rw [decide_eq_true_iff, UInt32.le_iff_toNat_le, A.lbr_sound e hv]
     exact hlbr
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_r2_inst_rev_closed]
-  simp only [r2InstRevClosedInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [r2InstRevClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
     Bool.false_eq_true, u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff24, hload24, hle, boolToU32_true_ne_zero]
@@ -588,10 +588,10 @@ theorem r2_inst_rev_closed_invariance_refines {mem : Mem} (A : ExprArena mem) (e
   If `containsFVar(e) = false`, real compiled Wasm32 `$expr_abstract1(e, fvar_id)` returns `[e]`
   unchanged with ZERO memory writes and ZERO global mutations, refining `MathExpr.abstract1At`!
 -/
-theorem expr_abstract1_no_fvar_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_abstract1_no_fvar_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e fvarId : UInt32) (hv : A.valid e) (hnofv : (A.denote e).containsFVar = false)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
+    byteExecRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).abstract1At fvarId 0 := by
   refine ⟨?_, (MathExpr.abstract1At_of_no_fvar fvarId (A.denote e) 0 hnofv).symm⟩
@@ -601,9 +601,9 @@ theorem expr_abstract1_no_fvar_refines {mem : Mem} (A : ExprArena mem) (env : Mo
   have hload28 : mem.load32 (exprAddr e + 28) = some (mem.read32 (exprAddr e + 28)) :=
     mem_load32_of_le mem (exprAddr e + 28) (exprField_inBounds e 28 he (by decide) mem hmem)
   have hfv0 : (mem.read32 (exprAddr e + 28) &&& 1) = 0 := (A.hasFVar_eq_zero_iff e hv).mpr hnofv
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_abstract1]
-  simp only [exprAbstract1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [exprAbstract1Instrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, Option.getD_some, Nat.reduceBEq, Bool.false_eq_true,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff28, hload28, hfv0, boolToU32_true_ne_zero]
@@ -613,21 +613,21 @@ theorem expr_abstract1_no_fvar_refines {mem : Mem} (A : ExprArena mem) (env : Mo
   If `n = 0` or `flags(e) = 0`, real compiled Wasm32 `$r2_abstract_range(e, fvar_base, n)`
   returns `[e]` unchanged with ZERO memory writes and ZERO global mutations!
 -/
-theorem r2_abstract_range_no_fvar_invariance {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem r2_abstract_range_no_fvar_invariance {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e fvarBase n : UInt32) (hv : A.valid e)
     (hcond : n = 0 ∨ mem.read32 (exprAddr e + 28) = 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_r2_abstract_range [e, fvarBase, n] globals mem =
+    byteExecRaw env 40 rawBody_r2_abstract_range [e, fvarBase, n] globals mem =
       some ([e], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_r2_abstract_range]
   rcases hcond with rfl | hfl0
-  · simp only [r2AbstractRangeInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  · simp only [r2AbstractRangeInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
       beq_self_eq_true, boolToU32_true_ne_zero, ↓reduceIte]
   · by_cases hn0 : n = 0
     · subst hn0
-      simp only [r2AbstractRangeInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+      simp only [r2AbstractRangeInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
         List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
         beq_self_eq_true, boolToU32_true_ne_zero, ↓reduceIte]
     · have hbn0 : (n == 0) = false := beq_false_of_ne hn0
@@ -636,7 +636,7 @@ theorem r2_abstract_range_no_fvar_invariance {mem : Mem} (A : ExprArena mem) (en
         exprAddr_effectiveAddr e 28 he (by decide)
       have hload28 : mem.load32 (exprAddr e + 28) = some (mem.read32 (exprAddr e + 28)) :=
         mem_load32_of_le mem (exprAddr e + 28) (exprField_inBounds e 28 he (by decide) mem hmem)
-      simp only [r2AbstractRangeInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+      simp only [r2AbstractRangeInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
         List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
         hbn0, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
         u32_expr_addr_step, beq_self_eq_true, heff28, hload28, hfl0, boolToU32_true_ne_zero]
@@ -651,10 +651,10 @@ theorem r2_abstract_range_no_fvar_invariance {mem : Mem} (A : ExprArena mem) (en
   directly with ZERO memory writes and ZERO global mutations, and refines
   `MathExpr.instantiate1At (A.denote subst) 0 (.bvar 0) = A.denote subst`!
 -/
-theorem expr_instantiate1_bvar_zero_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_instantiate1_bvar_zero_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (hbvar : A.denote e = .bvar 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
+    byteExecRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([subst], globals, mem) ∧
     A.denote subst = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
   have href : A.denote subst = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
@@ -684,9 +684,9 @@ theorem expr_instantiate1_bvar_zero_refines {mem : Mem} (A : ExprArena mem) (env
   have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
     mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
   have h1neq0 : ((1 : UInt32) == 0) = false := by decide
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_instantiate1]
-  simp only [exprInstantiate1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [exprInstantiate1Instrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff24, hload24, hlbr1, h1neq0, boolToU32_false_ne_zero, Bool.false_eq_true,
@@ -699,14 +699,14 @@ theorem expr_instantiate1_bvar_zero_refines {mem : Mem} (A : ExprArena mem) (env
 -/
 theorem r2_subst_bvar_leaf_lt_depth_refines (env : ModuleEnv)
     (e idx argsPtr n depth : UInt32) (hlt : idx.toNat < depth.toNat)
-    (globals : Nat → UInt32) (mem : Mem) :
-    execRaw env 30 rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw env 30 rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
       some ([e], globals, mem) := by
   have hltb : decide (idx < depth) = true := by
     rw [decide_eq_true_iff, UInt32.lt_iff_toNat_lt]; exact hlt
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_r2_subst_bvar_leaf]
-  simp only [r2SubstBvarLeafInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [r2SubstBvarLeafInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
     hltb, boolToU32_true_ne_zero, ↓reduceIte]
 
@@ -717,13 +717,13 @@ theorem r2_subst_bvar_leaf_lt_depth_refines (env : ModuleEnv)
   directly from linear memory with ZERO memory writes, and its denotation in `ExprArena`
   is EXACTLY `MathExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat)`!
 -/
-theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem r2_subst_bvar_leaf_subst_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e idx argsPtr n depth : UInt32) (S : ArgsSlice mem A argsPtr n)
     (hge : depth.toNat ≤ idx.toNat) (hlt : idx.toNat - depth.toNat < n.toNat)
     (globals : Nat → UInt32) :
     let slotIdx := n.toNat - 1 - (idx.toNat - depth.toNat)
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
-    execRaw env 40 rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
+    byteExecRaw env 40 rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
       some ([res], globals, mem) ∧
     A.denote res = MathExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat) := by
   intro slotIdx res
@@ -739,9 +739,9 @@ theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : 
   have hload : mem.load32 (argsPtr + (UInt32.ofNat (n.toNat - 1 - (idx.toNat - depth.toNat)) <<< 2)) = some res :=
     mem_load32_of_le mem _ (args_slot_inBounds argsPtr n slotIdx mem.sizeBytes hslotLt S.inBounds S.noWrap)
   constructor
-  · unfold execRaw
+  · unfold byteExecRaw
     rw [decode_r2_subst_bvar_leaf]
-    simp only [r2SubstBvarLeafInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [r2SubstBvarLeafInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
       hltb, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       beq_self_eq_true, hklt, boolToU32_true_ne_zero, hslotEq, eff_zero, hload]
@@ -756,7 +756,7 @@ theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : 
   with ZERO memory writes, and its denotation is EXACTLY
   `MathExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e)`!
 -/
-theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem r2_inst_rev_closed_bvar_subst_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (henv : env ExprSubst.FuncId.r2_subst_bvar_leaf =
       some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_subst_bvar_leaf })
     (e argsPtr n depth : UInt32) (S : ArgsSlice mem A argsPtr n)
@@ -765,7 +765,7 @@ theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (e
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     let slotIdx := n.toNat - 1 - (idx.toNat - depth.toNat)
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
-    execRaw env 80 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
+    byteExecRaw env 80 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
       some ([res], globals, mem) ∧
     A.denote res = MathExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e) := by
   intro slotIdx res
@@ -804,9 +804,9 @@ theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (e
   have hloadSlot : mem.load32 (argsPtr + (UInt32.ofNat (n.toNat - 1 - (idx.toNat - depth.toNat)) <<< 2)) = some res :=
     mem_load32_of_le mem _ (args_slot_inBounds argsPtr n slotIdx mem.sizeBytes hslotLt S.inBounds S.noWrap)
   refine ⟨?_, by rw [hbvar]; exact hleaf.2⟩
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_r2_inst_rev_closed]
-  simp only [r2InstRevClosedInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [r2InstRevClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff24, hload24, hle_false, boolToU32_false_ne_zero, Bool.false_eq_true,
@@ -820,14 +820,14 @@ theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (e
   `$expr_instantiate_rev(e, args_ptr, n)` returns `[args[n - 1 - idx]]` directly
   with ZERO memory writes, refining `MathExpr.instantiateRevClosed S.denotes 0 (A.denote e)`!
 -/
-theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_instantiate_rev_bvar_subst_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n : UInt32) (S : ArgsSlice mem A argsPtr n)
     (hv : A.valid e) (idx : UInt32) (hbvar : A.denote e = .bvar idx.toNat)
     (hge2 : 2 ≤ n.toNat) (hlt : idx.toNat < n.toNat)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     let slotIdx := n.toNat - 1 - idx.toNat
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
-    execRaw env 60 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
+    byteExecRaw env 60 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
       some ([res], globals, mem) ∧
     A.denote res = MathExpr.instantiateRevClosed S.denotes 0 (A.denote e) := by
   intro slotIdx res
@@ -863,9 +863,9 @@ theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) 
   have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
     mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
   constructor
-  · unfold execRaw
+  · unfold byteExecRaw
     rw [decode_expr_instantiate_rev]
-    simp only [exprInstantiateRevInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [exprInstantiateRevInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
       hbn0, hbn1, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       u32_expr_addr_step, beq_self_eq_true, heff24, hload24, hlbrEq0,
@@ -882,10 +882,10 @@ theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) 
   For `e = FVar(fid)` with `fid ≠ fvar_id`, real compiled Wasm32 `$expr_abstract1(e, fvar_id)`
   returns `[e]` unchanged with ZERO memory writes, refining `MathExpr.abstract1At`!
 -/
-theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_abstract1_fvar_ne_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e fid fvarId : UInt32) (hv : A.valid e) (hfvar : A.denote e = .fvar fid) (hne : fid ≠ fvarId)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
+    byteExecRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).abstract1At fvarId 0 := by
   refine ⟨?_, by rw [hfvar]; simp [MathExpr.abstract1At, hne]⟩
@@ -910,9 +910,9 @@ theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : Mo
     mem_load32_of_le mem (exprAddr e + 4) (exprField_inBounds e 4 he (by decide) mem hmem)
   have hload28 : mem.load32 (exprAddr e + 28) = some (mem.read32 (exprAddr e + 28)) :=
     mem_load32_of_le mem (exprAddr e + 28) (exprField_inBounds e 28 he (by decide) mem hmem)
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_abstract1]
-  simp only [exprAbstract1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [exprAbstract1Instrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff28, hload28, hfvEq0, boolToU32_false_ne_zero, Bool.false_eq_true,
@@ -927,7 +927,7 @@ theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : Mo
   When called with index `idx`, `$expr_mk_bvar(idx)` terminates with a valid ExprId `resId`
   whose denotation in the resulting extended arena `arena'` is `MathExpr.bvar idx.toNat`.
 -/
-structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32) (mem : Mem) where
+structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32) (mem : ByteMem) where
   spec       : FuncSpec
   body       : FuncBody
   env_eq     : env ExprSubst.FuncId.expr_mk_bvar = some spec
@@ -938,12 +938,12 @@ structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32)
   resId      : UInt32
   resLocs    : Nat → UInt32
   globals'   : Nat → UInt32
-  mem'       : Mem
+  mem'       : ByteMem
   arena'     : ExprArena mem'
   res_valid  : arena'.valid resId
   res_denote : arena'.denote resId = .bvar idx.toNat
   body_ok    : ∀ f, fuelReq ≤ f →
-    evalInstrs env f body.instrs
+    byteEvalInstrs env f body.instrs
       { locals := initLocals [idx], globals := globals, mem := mem, stack := [] } =
     .ok .ret { locals := resLocs, globals := globals', mem := mem', stack := [resId] }
 
@@ -953,12 +953,12 @@ structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32)
   down by 1 via `$expr_mk_bvar(k)`, returning `resId` with `arena'.denote resId = .bvar k`,
   matching `MathExpr.instantiate1At (A.denote subst) 0 (.bvar (k + 1))`!
 -/
-theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_instantiate1_bvar_succ_refines {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (k : UInt32) (hk : k.toNat + 1 < 2 ^ 32)
     (hbvar : A.denote e = .bvar (k.toNat + 1))
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hmk : MkBVarSpec env k globals mem) :
-    execRaw env (hmk.fuelReq + 40) rawBody_expr_instantiate1 [e, subst] globals mem =
+    byteExecRaw env (hmk.fuelReq + 40) rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([hmk.resId], hmk.globals', hmk.mem') ∧
     hmk.arena'.denote hmk.resId = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
   have hkp1_toNat : (k + 1).toNat = k.toNat + 1 := by
@@ -998,9 +998,9 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
   have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
     mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
   refine ⟨?_, by rw [hbvar, hmk.res_denote]; simp [MathExpr.instantiate1At]⟩
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_expr_instantiate1]
-  simp only [exprInstantiate1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+  simp only [exprInstantiate1Instrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
     List.getElem?_cons_zero, Option.getD_some, Nat.reduceBEq,
     u32_expr_addr_step, beq_self_eq_true, ↓reduceIte,
     heff24, hload24, hlbrEq0, boolToU32_false_ne_zero, Bool.false_eq_true,
@@ -1018,9 +1018,9 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
 theorem r2_subst_bvar_leaf_shift_refines (env : ModuleEnv)
     (e idx argsPtr n depth : UInt32) (args : List MathExpr) (hlen : args.length = n.toNat)
     (hge : depth.toNat + n.toNat ≤ idx.toNat)
-    (globals : Nat → UInt32) (mem : Mem)
+    (globals : Nat → UInt32) (mem : ByteMem)
     (hmk : MkBVarSpec env (idx - n) globals mem) :
-    execRaw env (hmk.fuelReq + 40) rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
+    byteExecRaw env (hmk.fuelReq + 40) rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
       some ([hmk.resId], hmk.globals', hmk.mem') ∧
     hmk.arena'.denote hmk.resId = MathExpr.instantiateRevClosed args depth.toNat (.bvar idx.toNat) := by
   have hnotlt1 : ¬(idx.toNat < depth.toNat) := by omega
@@ -1032,9 +1032,9 @@ theorem r2_subst_bvar_leaf_shift_refines (env : ModuleEnv)
     rw [decide_eq_false_iff_not, UInt32.lt_iff_toNat_lt, hk_toNat]; exact hnotlt2
   have hsubN : (idx - n).toNat = idx.toNat - n.toNat := u32_sub_toNat (by omega)
   refine ⟨?_, ?_⟩
-  · unfold execRaw
+  · unfold byteExecRaw
     rw [decode_r2_subst_bvar_leaf]
-    simp only [r2SubstBvarLeafInstrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
+    simp only [r2SubstBvarLeafInstrs, byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD,
       List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some, Nat.reduceBEq,
       hlt1, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       beq_self_eq_true, hlt2, hmk.env_eq, hmk.decode_eq, hmk.params_eq, popArgs, List.nil_append]

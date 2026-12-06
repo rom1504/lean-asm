@@ -95,7 +95,7 @@ theorem exprField_toNat (e off : UInt32) (he : e.toNat < exprMaxEntries) (hoff :
   omega
 
 theorem exprField_inBounds (e off : UInt32) (he : e.toNat < exprMaxEntries) (hoff : off.toNat ≤ 28)
-    (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     (exprAddr e + off).toNat + 4 ≤ mem.sizeBytes := by
   rw [exprField_toNat e off he hoff]
   unfold exprArenaStart exprMaxEntries Kernel.memSizeBytes at *
@@ -128,7 +128,7 @@ theorem exprField_not_canary (e off : UInt32) (he : e.toNat < exprMaxEntries) (h
   intro hmem
   unfold Kernel.canaryAddrs at hmem
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
-  rcases hmem with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
+  rcases hmem with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
   all_goals (rw [h] at hlo hhi; revert hlo hhi; decide)
 
 -- =============================================================================
@@ -393,7 +393,7 @@ theorem MathExpr.abstract1At_of_no_fvar (fvarId : UInt32) :
   - `loose_bvar_range` word (`+24`) equals `(denote e).looseBVarRange`,
   - `flags` bit 0 (`+28` `& 1`) equals `(denote e).containsFVar`.
 -/
-structure ExprArena (mem : Mem) where
+structure ExprArena (mem : ByteMem) where
   valid         : UInt32 → Prop
   denote        : UInt32 → MathExpr
   valid_ne_zero : ∀ e, valid e → e ≠ 0
@@ -421,12 +421,12 @@ structure ExprArena (mem : Mem) where
     | .proj sn idx inner => tag = 10 ∧ a = sn ∧ b = idx ∧ valid c ∧ denote c = inner
     | .mdata inner => tag = 11 ∧ valid a ∧ denote a = inner
 
-theorem ExprArena.tag_eq {mem : Mem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
+theorem ExprArena.tag_eq {mem : ByteMem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
     mem.read32 (exprAddr e) = (A.denote e).tag := by
   have h := A.node_spec e hv
   cases hd : A.denote e <;> simp [hd, MathExpr.tag] at h ⊢ <;> exact h.1
 
-theorem ExprArena.lbr_eq_zero_iff {mem : Mem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
+theorem ExprArena.lbr_eq_zero_iff {mem : ByteMem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
     mem.read32 (exprAddr e + 24) = 0 ↔ (A.denote e).looseBVarRange = 0 := by
   have h := A.lbr_sound e hv
   constructor
@@ -435,7 +435,7 @@ theorem ExprArena.lbr_eq_zero_iff {mem : Mem} (A : ExprArena mem) (e : UInt32) (
     have h0 : (mem.read32 (exprAddr e + 24)).toNat = 0 := by omega
     exact UInt32.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq h0)
 
-theorem ExprArena.hasFVar_eq_zero_iff {mem : Mem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
+theorem ExprArena.hasFVar_eq_zero_iff {mem : ByteMem} (A : ExprArena mem) (e : UInt32) (hv : A.valid e) :
     (mem.read32 (exprAddr e + 28) &&& 1) = 0 ↔ (A.denote e).containsFVar = false := by
   have h := A.hasFVar_sound e hv
   constructor
@@ -537,8 +537,8 @@ theorem eval_exprFieldGetter
     (env : ModuleEnv) (fuel : Nat) (hfuel : 10 ≤ fuel)
     (e basePlusOff off : UInt32) (hbase : basePlusOff = 0x06800000 + off)
     (he : e.toNat < exprMaxEntries) (hoff : off.toNat ≤ 28)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    evalInstrs env fuel (exprFieldGetterInstrs basePlusOff)
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteEvalInstrs env fuel (exprFieldGetterInstrs basePlusOff)
       { locals := initLocals [e], globals := globals, mem := mem, stack := [] } =
     .ok .normal {
       locals := initLocals [e]
@@ -550,139 +550,139 @@ theorem eval_exprFieldGetter
   obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 10 := ⟨fuel - 10, by omega⟩
   have hload : mem.load32 (exprAddr e + off) = some (mem.read32 (exprAddr e + off)) :=
     mem_load32_of_le mem (exprAddr e + off) (exprField_inBounds e off he hoff mem hmem)
-  simp only [exprFieldGetterInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [exprFieldGetterInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, exprField_addr_eq,
     exprField_effectiveAddr_zero, hload]
 
-/-- Generic `execRaw` wrapper for any decoded field accessor. -/
-theorem execRaw_exprFieldGetter
+/-- Generic `byteExecRaw` wrapper for any decoded field accessor. -/
+theorem byteExecRaw_exprFieldGetter
     (env : ModuleEnv) (fuel : Nat) (hfuel : 10 ≤ fuel)
     (raw : List UInt8) (basePlusOff off : UInt32) (hbase : basePlusOff = 0x06800000 + off)
     (hdec : Decode.decodeBody raw = some { numLocals := 0, instrs := exprFieldGetterInstrs basePlusOff })
     (e : UInt32) (he : e.toNat < exprMaxEntries) (hoff : off.toNat ≤ 28)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env fuel raw [e] globals mem = some ([mem.read32 (exprAddr e + off)], globals, mem) := by
-  unfold execRaw
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env fuel raw [e] globals mem = some ([mem.read32 (exprAddr e + off)], globals, mem) := by
+  unfold byteExecRaw
   rw [hdec]
   dsimp only
   rw [eval_exprFieldGetter env fuel hfuel e basePlusOff off hbase he hoff globals mem hmem]
 
 theorem chk_expr_tag_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_tag [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_tag [e] globals mem =
       some ([mem.read32 (exprAddr e)], globals, mem) := by
-  simpa using execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_tag 0x06800000 0 rfl
+  simpa using byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_tag 0x06800000 0 rfl
     decode_chk_expr_tag e he (by decide) globals mem hmem
 
 theorem chk_expr_a_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_a [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_a [e] globals mem =
       some ([mem.read32 (exprAddr e + 4)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_a 0x06800004 4 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_a 0x06800004 4 rfl
     decode_chk_expr_a e he (by decide) globals mem hmem
 
 theorem chk_expr_b_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_b [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_b [e] globals mem =
       some ([mem.read32 (exprAddr e + 8)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_b 0x06800008 8 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_b 0x06800008 8 rfl
     decode_chk_expr_b e he (by decide) globals mem hmem
 
 theorem chk_expr_c_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_c [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_c [e] globals mem =
       some ([mem.read32 (exprAddr e + 12)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_c 0x0680000C 12 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_c 0x0680000C 12 rfl
     decode_chk_expr_c e he (by decide) globals mem hmem
 
 theorem chk_expr_d_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_d [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_d [e] globals mem =
       some ([mem.read32 (exprAddr e + 16)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_d 0x06800010 16 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_d 0x06800010 16 rfl
     decode_chk_expr_d e he (by decide) globals mem hmem
 
 theorem chk_expr_loose_bvar_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_loose_bvar [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_loose_bvar [e] globals mem =
       some ([mem.read32 (exprAddr e + 24)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_loose_bvar 0x06800018 24 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_loose_bvar 0x06800018 24 rfl
     decode_chk_expr_loose_bvar e he (by decide) globals mem hmem
 
 theorem chk_expr_flags_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_flags [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_chk_expr_flags [e] globals mem =
       some ([mem.read32 (exprAddr e + 28)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_flags 0x0680001C 28 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_chk_expr_flags 0x0680001C 28 rfl
     decode_chk_expr_flags e he (by decide) globals mem hmem
 
 theorem r2_expr_tag_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_tag [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_tag [e] globals mem =
       some ([mem.read32 (exprAddr e)], globals, mem) := by
-  simpa using execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_tag 0x06800000 0 rfl
+  simpa using byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_tag 0x06800000 0 rfl
     decode_r2_expr_tag e he (by decide) globals mem hmem
 
 theorem r2_expr_a_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_a [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_a [e] globals mem =
       some ([mem.read32 (exprAddr e + 4)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_a 0x06800004 4 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_a 0x06800004 4 rfl
     decode_r2_expr_a e he (by decide) globals mem hmem
 
 theorem r2_expr_b_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_b [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_b [e] globals mem =
       some ([mem.read32 (exprAddr e + 8)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_b 0x06800008 8 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_b 0x06800008 8 rfl
     decode_r2_expr_b e he (by decide) globals mem hmem
 
 theorem r2_expr_c_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_c [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_c [e] globals mem =
       some ([mem.read32 (exprAddr e + 12)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_c 0x0680000C 12 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_c 0x0680000C 12 rfl
     decode_r2_expr_c e he (by decide) globals mem hmem
 
 theorem r2_expr_d_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_d [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_d [e] globals mem =
       some ([mem.read32 (exprAddr e + 16)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_d 0x06800010 16 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_d 0x06800010 16 rfl
     decode_r2_expr_d e he (by decide) globals mem hmem
 
 theorem r2_expr_lbr_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_lbr [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_lbr [e] globals mem =
       some ([mem.read32 (exprAddr e + 24)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_lbr 0x06800018 24 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_lbr 0x06800018 24 rfl
     decode_r2_expr_lbr e he (by decide) globals mem hmem
 
 theorem r2_expr_flags_spec (env : ModuleEnv) (e : UInt32) (he : e.toNat < exprMaxEntries)
-    (globals : Nat → UInt32) (mem : Mem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_r2_expr_flags [e] globals mem =
+    (globals : Nat → UInt32) (mem : ByteMem) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
+    byteExecRaw env 10 rawBody_r2_expr_flags [e] globals mem =
       some ([mem.read32 (exprAddr e + 28)], globals, mem) :=
-  execRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_flags 0x0680001C 28 rfl
+  byteExecRaw_exprFieldGetter env 10 (Nat.le_refl _) rawBody_r2_expr_flags 0x0680001C 28 rfl
     decode_r2_expr_flags e he (by decide) globals mem hmem
 
 /-- Semantic soundness of `$chk_expr_tag` & `$r2_expr_tag` against `ExprArena`. -/
-theorem expr_tag_correct {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_tag_correct {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e : UInt32) (hv : A.valid e) (globals : Nat → UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw env 10 rawBody_chk_expr_tag [e] globals mem = some ([(A.denote e).tag], globals, mem) ∧
-    execRaw env 10 rawBody_r2_expr_tag [e] globals mem = some ([(A.denote e).tag], globals, mem) := by
+    byteExecRaw env 10 rawBody_chk_expr_tag [e] globals mem = some ([(A.denote e).tag], globals, mem) ∧
+    byteExecRaw env 10 rawBody_r2_expr_tag [e] globals mem = some ([(A.denote e).tag], globals, mem) := by
   have he := A.valid_bound e hv
   have ht := A.tag_eq e hv
   exact ⟨by rw [chk_expr_tag_spec env e he globals mem hmem, ht],
          by rw [r2_expr_tag_spec env e he globals mem hmem, ht]⟩
 
 /-- Semantic soundness of `$chk_expr_loose_bvar` & `$r2_expr_lbr` against `ExprArena`. -/
-theorem expr_lbr_correct {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_lbr_correct {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e : UInt32) (hv : A.valid e) (globals : Nat → UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     ∃ r,
-      execRaw env 10 rawBody_chk_expr_loose_bvar [e] globals mem = some ([r], globals, mem) ∧
-      execRaw env 10 rawBody_r2_expr_lbr [e] globals mem = some ([r], globals, mem) ∧
+      byteExecRaw env 10 rawBody_chk_expr_loose_bvar [e] globals mem = some ([r], globals, mem) ∧
+      byteExecRaw env 10 rawBody_r2_expr_lbr [e] globals mem = some ([r], globals, mem) ∧
       r.toNat = (A.denote e).looseBVarRange := by
   have he := A.valid_bound e hv
   exact ⟨mem.read32 (exprAddr e + 24),
@@ -691,12 +691,12 @@ theorem expr_lbr_correct {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     A.lbr_sound e hv⟩
 
 /-- Semantic soundness of `$chk_expr_flags` & `$r2_expr_flags` against `ExprArena`. -/
-theorem expr_flags_hasFVar_correct {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
+theorem expr_flags_hasFVar_correct {mem : ByteMem} (A : ExprArena mem) (env : ModuleEnv)
     (e : UInt32) (hv : A.valid e) (globals : Nat → UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     ∃ f,
-      execRaw env 10 rawBody_chk_expr_flags [e] globals mem = some ([f], globals, mem) ∧
-      execRaw env 10 rawBody_r2_expr_flags [e] globals mem = some ([f], globals, mem) ∧
+      byteExecRaw env 10 rawBody_chk_expr_flags [e] globals mem = some ([f], globals, mem) ∧
+      byteExecRaw env 10 rawBody_r2_expr_flags [e] globals mem = some ([f], globals, mem) ∧
       ((f &&& 1) != 0) = (A.denote e).containsFVar := by
   have he := A.valid_bound e hv
   exact ⟨mem.read32 (exprAddr e + 28),
@@ -709,9 +709,9 @@ theorem expr_flags_hasFVar_correct {mem : Mem} (A : ExprArena mem) (env : Module
 -- =============================================================================
 
 private theorem eval_set_error_exprCoreEnv
-    (fuel : Nat) (hfuel : 20 ≤ fuel) (code a b : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (fuel : Nat) (hfuel : 20 ≤ fuel) (code a b : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (hmem : 12 ≤ mem.sizeBytes) :
-    evalInstrs exprCoreEnv fuel
+    byteEvalInstrs exprCoreEnv fuel
       [ .i32Const 0, .i32Load 2 0, .i32Eqz,
         .localGet 0, .i32Eqz, .i32Or,
         .ifElse .empty [
@@ -732,18 +732,18 @@ private theorem eval_set_error_exprCoreEnv
   have heff0 : effectiveAddr 0 0 = some 0 := by decide
   have heff4 : effectiveAddr 4 0 = some 4 := by decide
   have heff8 : effectiveAddr 8 0 = some 8 := by decide
-  simp only [evalInstrs, evalInstr, heff0, hload0, initLocals, List.getD,
+  simp only [byteEvalInstrs, byteEvalInstr, heff0, hload0, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some]
   unfold setErrorMem
   by_cases hcond : ((boolToU32 (mem.read32 0 == 0) ||| boolToU32 (code == 0)) != 0) = true
-  · simp only [hcond, ↓reduceIte, evalInstrs, evalInstr, initLocals, List.getD,
+  · simp only [hcond, ↓reduceIte, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
       List.getElem?_cons_zero, Option.getD_some, heff0, heff4, heff8]
     rw [mem_store32_of_le mem 0 code (by simp; omega)]
     simp only [initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
-    rw [mem_store32_of_le _ 4 a (by simp; omega)]
+    rw [mem_store32_of_le _ 4 a (by simp [Kernel.write32]; omega)]
     simp only [initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
-    rw [mem_store32_of_le _ 8 b (by simp; omega)]
-  · simp only [hcond, Bool.false_eq_true, ↓reduceIte, evalInstrs]
+    rw [mem_store32_of_le _ 8 b (by simp [Kernel.write32]; omega)]
+  · simp only [hcond, Bool.false_eq_true, ↓reduceIte, byteEvalInstrs]
 
 private theorem exprCoreEnv_set_error :
     exprCoreEnv Generated.FuncId.set_error = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
@@ -758,13 +758,13 @@ private theorem exprCoreEnv_chk_expr_flags :
   rfl
 
 /-- `$chk_is_closed(0)` rejects NULL with error code 12 and returns `[0]`. -/
-theorem chk_is_closed_zero (globals : Nat → UInt32) (mem : Mem) (hmem : 12 ≤ mem.sizeBytes) :
-    execRaw exprCoreEnv 50 rawBody_chk_is_closed [0] globals mem =
+theorem chk_is_closed_zero (globals : Nat → UInt32) (mem : ByteMem) (hmem : 12 ≤ mem.sizeBytes) :
+    byteExecRaw exprCoreEnv 50 rawBody_chk_is_closed [0] globals mem =
       some ([0], globals, setErrorMem 12 0 0 mem) := by
   have h1ne0 : ((1 : UInt32) != 0) = true := by decide
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_chk_is_closed]
-  simp only [chkIsClosedInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [chkIsClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, beq_self_eq_true, boolToU32, ↓reduceIte,
     h1ne0, exprCoreEnv_set_error, popArgs, List.nil_append, List.cons_append]
   rw [decode_set_error]
@@ -777,10 +777,10 @@ theorem chk_is_closed_zero (globals : Nat → UInt32) (mem : Mem) (hmem : 12 ≤
   On any valid closed `MathExpr` (`lbr = 0 ∧ containsFVar = false`), real compiled Wasm32
   `$chk_is_closed(e)` returns `[1]` with ZERO memory writes and ZERO global mutations!
 -/
-theorem chk_is_closed_of_closed {mem : Mem} (A : ExprArena mem)
+theorem chk_is_closed_of_closed {mem : ByteMem} (A : ExprArena mem)
     (e : UInt32) (hv : A.valid e) (hclosed : (A.denote e).isClosed)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
+    byteExecRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
       some ([1], globals, mem) := by
   have hne0 : e ≠ 0 := A.valid_ne_zero e hv
   have he : e.toNat < exprMaxEntries := A.valid_bound e hv
@@ -790,32 +790,32 @@ theorem chk_is_closed_of_closed {mem : Mem} (A : ExprArena mem)
   have hcond0 : (boolToU32 false != 0) = false := rfl
   have hlbr_bne : (mem.read32 (exprAddr e + 24) != 0) = false := by rw [hlbr0]; rfl
   have hfvar_bne : ((mem.read32 (exprAddr e + 28) &&& 1) != 0) = false := by rw [hfvar0]; rfl
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_chk_is_closed]
-  simp only [chkIsClosedInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [chkIsClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, hbeq0, hcond0, Bool.false_eq_true, ↓reduceIte,
     exprCoreEnv_chk_expr_loose_bvar, popArgs, List.nil_append]
   rw [decode_chk_expr_loose_bvar]
   dsimp only
   rw [eval_exprFieldGetter exprCoreEnv _ (by omega) e 0x06800018 24 rfl he (by decide) globals mem hmem]
-  simp only [takeResults, List.cons_append, List.nil_append, evalInstrs,
+  simp only [takeResults, List.cons_append, List.nil_append, byteEvalInstrs,
     hlbr_bne, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some,
     exprCoreEnv_chk_expr_flags, popArgs]
   rw [decode_chk_expr_flags]
   dsimp only
   rw [eval_exprFieldGetter exprCoreEnv _ (by omega) e 0x0680001C 28 rfl he (by decide) globals mem hmem]
-  simp only [takeResults, List.cons_append, List.nil_append, evalInstrs,
+  simp only [takeResults, List.cons_append, List.nil_append, byteEvalInstrs,
     hfvar_bne, Bool.false_eq_true, ↓reduceIte]
 
 /--
   Flagship Theorem (`chk_is_closed_open_bvar`):
   If `lbr(e) > 0`, real compiled Wasm32 `$chk_is_closed(e)` sets error code 7 and returns `[0]`.
 -/
-theorem chk_is_closed_of_loose_bvar {mem : Mem} (A : ExprArena mem)
+theorem chk_is_closed_of_loose_bvar {mem : ByteMem} (A : ExprArena mem)
     (e : UInt32) (hv : A.valid e) (hopen : 0 < (A.denote e).looseBVarRange)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
+    byteExecRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
       some ([0], globals, setErrorMem 7 e (mem.read32 (exprAddr e + 24)) mem) := by
   have hne0 : e ≠ 0 := A.valid_ne_zero e hv
   have he : e.toNat < exprMaxEntries := A.valid_bound e hv
@@ -825,15 +825,15 @@ theorem chk_is_closed_of_loose_bvar {mem : Mem} (A : ExprArena mem)
   have hcond0 : (boolToU32 false != 0) = false := rfl
   have hlbr_bne : (mem.read32 (exprAddr e + 24) != 0) = true := bne_iff_ne.mpr hlbr_ne
   have hmem12 : 12 ≤ mem.sizeBytes := by unfold Kernel.memSizeBytes at hmem; omega
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_chk_is_closed]
-  simp only [chkIsClosedInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [chkIsClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, hbeq0, hcond0, Bool.false_eq_true, ↓reduceIte,
     exprCoreEnv_chk_expr_loose_bvar, popArgs, List.nil_append]
   rw [decode_chk_expr_loose_bvar]
   dsimp only
   rw [eval_exprFieldGetter exprCoreEnv _ (by omega) e 0x06800018 24 rfl he (by decide) globals mem hmem]
-  simp only [takeResults, List.cons_append, List.nil_append, evalInstrs, evalInstr,
+  simp only [takeResults, List.cons_append, List.nil_append, byteEvalInstrs, byteEvalInstr,
     hlbr_bne, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some,
     exprCoreEnv_chk_expr_loose_bvar, popArgs]
   rw [decode_chk_expr_loose_bvar]
@@ -850,11 +850,11 @@ theorem chk_is_closed_of_loose_bvar {mem : Mem} (A : ExprArena mem)
   If `lbr(e) = 0` and `containsFVar(e) = true`, real compiled Wasm32 `$chk_is_closed(e)`
   sets error code 7 and returns `[0]`.
 -/
-theorem chk_is_closed_of_has_fvar {mem : Mem} (A : ExprArena mem)
+theorem chk_is_closed_of_has_fvar {mem : ByteMem} (A : ExprArena mem)
     (e : UInt32) (hv : A.valid e)
     (hlbr : (A.denote e).looseBVarRange = 0) (hfvar : (A.denote e).containsFVar = true)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    execRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
+    byteExecRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem =
       some ([0], globals, setErrorMem 7 e 1 mem) := by
   have hne0 : e ≠ 0 := A.valid_ne_zero e hv
   have he : e.toNat < exprMaxEntries := A.valid_bound e hv
@@ -865,22 +865,22 @@ theorem chk_is_closed_of_has_fvar {mem : Mem} (A : ExprArena mem)
   have hcond0 : (boolToU32 false != 0) = false := rfl
   have hlbr_bne : (mem.read32 (exprAddr e + 24) != 0) = false := by rw [hlbr0]; rfl
   have hmem12 : 12 ≤ mem.sizeBytes := by unfold Kernel.memSizeBytes at hmem; omega
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_chk_is_closed]
-  simp only [chkIsClosedInstrs, evalInstrs, evalInstr, initLocals, List.getD,
+  simp only [chkIsClosedInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some, hbeq0, hcond0, Bool.false_eq_true, ↓reduceIte,
     exprCoreEnv_chk_expr_loose_bvar, popArgs, List.nil_append]
   rw [decode_chk_expr_loose_bvar]
   dsimp only
   rw [eval_exprFieldGetter exprCoreEnv _ (by omega) e 0x06800018 24 rfl he (by decide) globals mem hmem]
-  simp only [takeResults, List.cons_append, List.nil_append, evalInstrs,
+  simp only [takeResults, List.cons_append, List.nil_append, byteEvalInstrs,
     hlbr_bne, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD,
     List.getElem?_cons_zero, Option.getD_some,
     exprCoreEnv_chk_expr_flags, popArgs]
   rw [decode_chk_expr_flags]
   dsimp only
   rw [eval_exprFieldGetter exprCoreEnv _ (by omega) e 0x0680001C 28 rfl he (by decide) globals mem hmem]
-  simp only [takeResults, List.cons_append, List.nil_append, evalInstrs, evalInstr,
+  simp only [takeResults, List.cons_append, List.nil_append, byteEvalInstrs, byteEvalInstr,
     hfvar_bne, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some,
     exprCoreEnv_set_error, popArgs]
   rw [decode_set_error]
@@ -893,10 +893,10 @@ theorem chk_is_closed_of_has_fvar {mem : Mem} (A : ExprArena mem)
   iff `(A.denote e).isClosed` (i.e. `looseBVarRange = 0 ∧ containsFVar = false`),
   and in that case performs ZERO memory writes!
 -/
-theorem chk_is_closed_sound_and_complete {mem : Mem} (A : ExprArena mem)
+theorem chk_is_closed_sound_and_complete {mem : ByteMem} (A : ExprArena mem)
     (e : UInt32) (hv : A.valid e) (globals : Nat → UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
-    (∃ mem', execRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem = some ([1], globals, mem')) ↔
+    (∃ mem', byteExecRaw exprCoreEnv 50 rawBody_chk_is_closed [e] globals mem = some ([1], globals, mem')) ↔
       (A.denote e).isClosed := by
   constructor
   · rintro ⟨mem', hrun⟩

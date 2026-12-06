@@ -88,9 +88,9 @@ private theorem u32_eq_of_toNat_eq {a b : UInt32} (h : a.toNat = b.toNat) : a = 
 private theorem toUInt32_toNat_of_lt (n : Nat) (h : n < 2 ^ 32) : n.toUInt32.toNat = n := by
   simp [Nat.toUInt32, UInt32.ofNat, UInt32.toNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h]
 
-private theorem evalInstr_block (env : ModuleEnv) (f : Nat) (bt : BlockType) (body : List Instr) (st : State) :
-    evalInstr env (f + 1) (.block bt body) st =
-      match evalInstrs env f body st with
+private theorem byteEvalInstr_block (env : ModuleEnv) (f : Nat) (bt : BlockType) (body : List Instr) (st : ByteState) :
+    byteEvalInstr env (f + 1) (.block bt body) st =
+      match byteEvalInstrs env f body st with
       | .ok .normal st' => .ok .normal st'
       | .ok (.br 0) st' => .ok .normal st'
       | .ok (.br (d + 1)) st' => .ok (.br d) st'
@@ -111,7 +111,7 @@ theorem levelAddr_toNat (id : UInt32) (hid : id.toNat < Kernel.levelMaxEntries) 
   rw [Nat.mod_eq_of_lt (by omega)]
   rw [Nat.mod_eq_of_lt (by omega)]
 
-theorem levelAddr_load0 (mem : Mem) (id : UInt32)
+theorem levelAddr_load0 (mem : ByteMem) (id : UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hid : id.toNat < Kernel.levelMaxEntries) :
     mem.load32 (levelAddr id) = some (mem.read32 (levelAddr id)) := by
@@ -119,7 +119,7 @@ theorem levelAddr_load0 (mem : Mem) (id : UInt32)
   unfold Kernel.memSizeBytes Kernel.levelMaxEntries at *
   exact mem_load32_of_le mem (levelAddr id) (by omega)
 
-theorem levelAddr_load4 (mem : Mem) (id : UInt32)
+theorem levelAddr_load4 (mem : ByteMem) (id : UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hid : id.toNat < Kernel.levelMaxEntries) :
     mem.load32 (levelAddr id + 4) = some (mem.read32 (levelAddr id + 4)) := by
@@ -131,7 +131,7 @@ theorem levelAddr_load4 (mem : Mem) (id : UInt32)
   unfold Kernel.memSizeBytes Kernel.levelMaxEntries at *
   exact mem_load32_of_le mem (levelAddr id + 4) (by omega)
 
-theorem levelAddr_load8 (mem : Mem) (id : UInt32)
+theorem levelAddr_load8 (mem : ByteMem) (id : UInt32)
     (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes)
     (hid : id.toNat < Kernel.levelMaxEntries) :
     mem.load32 (levelAddr id + 8) = some (mem.read32 (levelAddr id + 8)) := by
@@ -147,7 +147,7 @@ theorem levelAddr_load8 (mem : Mem) (id : UInt32)
   Well-founded abstraction of the hash-consed Level Arena in linear memory
   (`0x05000000 + id * 16`, `id < 1048574`, tags: `0=Zero, 1=Succ, 2=Max, 3=IMax, 4=Param`).
 -/
-structure LevelArena (mem : Mem) where
+structure LevelArena (mem : ByteMem) where
   denote      : UInt32 → MathLevel
   valid       : UInt32 → Prop
   mem_ok      : Kernel.memSizeBytes ≤ mem.sizeBytes
@@ -194,27 +194,27 @@ theorem decode_level_get_base :
   a valid `base` such that `A.denote base = (A.denote l).base` (and `base` is not `Succ`).
 -/
 theorem level_get_base_correct
-    (mem : Mem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
+    (mem : ByteMem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
     (hl : A.valid l) :
     ∃ base,
-      execRaw kernelEnv ((A.denote l).succOffset + 27) rawBody_level_get_base [l] globals mem =
+      byteExecRaw kernelEnv ((A.denote l).succOffset + 27) rawBody_level_get_base [l] globals mem =
         some ([base], globals, mem) ∧
       A.valid base ∧
       A.denote base = (A.denote l).base ∧
       mem.read32 (levelAddr base) ≠ 1 := by
-  let Inv : State → Prop := fun st =>
+  let Inv : ByteState → Prop := fun st =>
     st.globals = globals ∧ st.mem = mem ∧ st.stack = [] ∧
     A.valid (st.locals 0) ∧ (A.denote (st.locals 0)).base = (A.denote l).base
-  let Post : Control → State → Prop := fun ctrl st =>
+  let Post : Control → ByteState → Prop := fun ctrl st =>
     ctrl = .normal ∧ st.globals = globals ∧ st.mem = mem ∧ st.stack = [] ∧
     A.valid (st.locals 0) ∧ A.denote (st.locals 0) = (A.denote l).base ∧
     mem.read32 (levelAddr (st.locals 0)) ≠ 1
-  let measure : State → Nat := fun st => (A.denote (st.locals 0)).succOffset
+  let measure : ByteState → Nat := fun st => (A.denote (st.locals 0)).succOffset
   have hstep : ∀ st f, Inv st → 20 ≤ f →
-      (∃ st', evalInstrs kernelEnv f levelGetBaseLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
-      (∃ d st', evalInstrs kernelEnv f levelGetBaseLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
-      (∃ st', evalInstrs kernelEnv f levelGetBaseLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
-      (∃ st', evalInstrs kernelEnv f levelGetBaseLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
+      (∃ st', byteEvalInstrs kernelEnv f levelGetBaseLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
+      (∃ d st', byteEvalInstrs kernelEnv f levelGetBaseLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
+      (∃ st', byteEvalInstrs kernelEnv f levelGetBaseLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
+      (∃ st', byteEvalInstrs kernelEnv f levelGetBaseLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
     intro st f ⟨hgl, hm, hstk, hval, hbase⟩ hf
     obtain ⟨f', rfl⟩ : ∃ f', f = f' + 20 := ⟨f - 20, by omega⟩
     rcases st with ⟨locs, gls, m, stk⟩
@@ -236,7 +236,7 @@ theorem level_get_base_correct
           htag ▸ hld0
         have hld4' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31)) + 4) =
             some (mem.read32 (levelAddr (locs 0) + 4)) := hld4
-        simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
+        simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
           Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld0', hld4', boolToU32_ne_zero]
         rfl
       · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
@@ -260,7 +260,7 @@ theorem level_get_base_correct
       · unfold levelGetBaseLoopBody
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) =
             some (mem.read32 (levelAddr (locs 0))) := hld0
-        simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
+        simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
           Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld0', hbeqF, boolToU32_ne_zero]
         rfl
       · refine ⟨rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
@@ -268,19 +268,19 @@ theorem level_get_base_correct
         · simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
           rw [← hbase, hden]; rfl
         · simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact htagNe
-  let st0 : State := { locals := initLocals [l], globals := globals, mem := mem, stack := [] }
+  let st0 : ByteState := { locals := initLocals [l], globals := globals, mem := mem, stack := [] }
   have hinv0 : Inv st0 := ⟨rfl, rfl, rfl, hl, rfl⟩
-  have hloop := eval_loop_invariant kernelEnv .empty levelGetBaseLoopBody Inv Post measure 20
+  have hloop := byteEval_loop_invariant kernelEnv .empty levelGetBaseLoopBody Inv Post measure 20
     hstep (A.denote l).succOffset st0 ((A.denote l).succOffset + 26) hinv0 (Nat.le_refl _) (by omega)
   obtain ⟨ctrl, st', hev, rfl, hgl', hm', hstk', hval', hden', htag'⟩ := hloop
   refine ⟨st'.locals 0, ?_, hval', hden', htag'⟩
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_level_get_base]
   dsimp only
-  have hev' : evalInstr kernelEnv ((A.denote l).succOffset + 26) (.loop .empty levelGetBaseLoopBody)
+  have hev' : byteEvalInstr kernelEnv ((A.denote l).succOffset + 26) (.loop .empty levelGetBaseLoopBody)
       { locals := initLocals [l], globals := globals, mem := mem, stack := [] } = .ok .normal st' := hev
-  rw [evalInstrs, hev']
-  simp only [evalInstrs, evalInstr, hstk', hgl', hm']
+  rw [byteEvalInstrs, hev']
+  simp only [byteEvalInstrs, byteEvalInstr, hstk', hgl', hm']
 
 -- =============================================================================
 -- 2. `$level_get_offset` (Loop-Invariant Proof!)
@@ -311,24 +311,24 @@ theorem decode_level_get_offset :
   and returns `[((A.denote l).succOffset).toUInt32]`.
 -/
 theorem level_get_offset_correct
-    (mem : Mem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
+    (mem : ByteMem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
     (hl : A.valid l)
     (hoff_lt : (A.denote l).succOffset < 2 ^ 32) :
-    execRaw kernelEnv ((A.denote l).succOffset + 32) rawBody_level_get_offset [l] globals mem =
+    byteExecRaw kernelEnv ((A.denote l).succOffset + 32) rawBody_level_get_offset [l] globals mem =
       some ([((A.denote l).succOffset).toUInt32], globals, mem) := by
-  let Inv : State → Prop := fun st =>
+  let Inv : ByteState → Prop := fun st =>
     st.globals = globals ∧ st.mem = mem ∧ st.stack = [] ∧
     A.valid (st.locals 0) ∧
     (st.locals 2).toNat + (A.denote (st.locals 0)).succOffset = (A.denote l).succOffset
-  let Post : Control → State → Prop := fun ctrl st =>
+  let Post : Control → ByteState → Prop := fun ctrl st =>
     ctrl = .normal ∧ st.globals = globals ∧ st.mem = mem ∧ st.stack = [] ∧
     (st.locals 2).toNat = (A.denote l).succOffset
-  let measure : State → Nat := fun st => (A.denote (st.locals 0)).succOffset
+  let measure : ByteState → Nat := fun st => (A.denote (st.locals 0)).succOffset
   have hstep : ∀ st f, Inv st → 26 ≤ f →
-      (∃ st', evalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
-      (∃ d st', evalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
-      (∃ st', evalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
-      (∃ st', evalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
+      (∃ st', byteEvalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
+      (∃ d st', byteEvalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
+      (∃ st', byteEvalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
+      (∃ st', byteEvalInstrs kernelEnv f levelGetOffsetLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
     intro st f ⟨hgl, hm, hstk, hval, hsum⟩ hf
     obtain ⟨f', rfl⟩ : ∃ f', f = f' + 26 := ⟨f - 26, by omega⟩
     rcases st with ⟨locs, gls, m, stk⟩
@@ -342,7 +342,7 @@ theorem level_get_offset_correct
       rw [hden] at hspec
       obtain ⟨htag, hva, hda⟩ := hspec
       have hld4 := levelAddr_load4 mem (locs 0) A.mem_ok hbd
-      let stNext : State := {
+      let stNext : ByteState := {
         locals := setAt (setAt (setAt locs 1 (levelAddr (locs 0))) 0
             (mem.read32 (levelAddr (locs 0) + 4))) 2 (locs 2 + 1)
         globals := globals, mem := mem, stack := [] }
@@ -353,7 +353,7 @@ theorem level_get_offset_correct
           htag ▸ hld0
         have hld4' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31)) + 4) =
             some (mem.read32 (levelAddr (locs 0) + 4)) := hld4
-        simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
+        simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
           Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld0', hld4', boolToU32_ne_zero]
         rfl
       · refine ⟨rfl, rfl, rfl, ?_, ?_⟩
@@ -381,27 +381,27 @@ theorem level_get_offset_correct
       · unfold levelGetOffsetLoopBody
         have hld0' : mem.load32 ((0x05000000 : UInt32) + (locs 0 <<< (4 &&& 31))) =
             some (mem.read32 (levelAddr (locs 0))) := hld0
-        simp only [evalInstrs, evalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
+        simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, Nat.reduceBEq,
           Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld0', hbeqF, boolToU32_ne_zero]
         rfl
       · refine ⟨rfl, rfl, rfl, rfl, ?_⟩
         simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
         rw [hden] at hsum; simp only [MathLevel.succOffset] at hsum; omega
-  let st0 : State := { locals := initLocals [l], globals := globals, mem := mem, stack := [] }
+  let st0 : ByteState := { locals := initLocals [l], globals := globals, mem := mem, stack := [] }
   have hinv0 : Inv st0 := by
     refine ⟨rfl, rfl, rfl, hl, ?_⟩
     have h0 : (st0.locals 2).toNat = 0 := rfl
     rw [h0, Nat.zero_add]; rfl
-  have hloop := eval_loop_invariant kernelEnv .empty levelGetOffsetLoopBody Inv Post measure 26
+  have hloop := byteEval_loop_invariant kernelEnv .empty levelGetOffsetLoopBody Inv Post measure 26
     hstep (A.denote l).succOffset st0 ((A.denote l).succOffset + 31) hinv0 (Nat.le_refl _) (by omega)
   obtain ⟨ctrl, st', hev, rfl, hgl', hm', hstk', hloc2⟩ := hloop
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_level_get_offset]
   dsimp only
-  have hev' : evalInstr kernelEnv ((A.denote l).succOffset + 31) (.loop .empty levelGetOffsetLoopBody)
+  have hev' : byteEvalInstr kernelEnv ((A.denote l).succOffset + 31) (.loop .empty levelGetOffsetLoopBody)
       { locals := initLocals [l], globals := globals, mem := mem, stack := [] } = .ok .normal st' := hev
-  rw [evalInstrs, hev']
-  simp only [evalInstrs, evalInstr, hstk', hgl', hm']
+  rw [byteEvalInstrs, hev']
+  simp only [byteEvalInstrs, byteEvalInstr, hstk', hgl', hm']
   have heqU32 : st'.locals 2 = ((A.denote l).succOffset).toUInt32 := by
     apply u32_eq_of_toNat_eq
     rw [hloc2, toUInt32_toNat_of_lt _ hoff_lt]
@@ -457,12 +457,12 @@ private theorem kernelEnv_level_is_nonzero :
   with `[boolToU32 ml.isNonZero]` on the stack and zero mutation to `globals` or `mem`.
 -/
 theorem eval_level_is_nonzero_body
-    (mem : Mem) (A : LevelArena mem) (globals : Nat → UInt32) :
+    (mem : ByteMem) (A : LevelArena mem) (globals : Nat → UInt32) :
     ∀ (ml : MathLevel) (l : UInt32) (fuel : Nat),
       A.valid l → A.denote l = ml → ml.size * 35 + 35 ≤ fuel →
       ∃ ctrl st',
         (ctrl = .normal ∨ ctrl = .ret) ∧
-        evalInstrs kernelEnv fuel levelIsNonzeroInstrs
+        byteEvalInstrs kernelEnv fuel levelIsNonzeroInstrs
           { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
           .ok ctrl st' ∧
         st'.stack = [boolToU32 ml.isNonZero] ∧
@@ -479,14 +479,14 @@ theorem eval_level_is_nonzero_body
     rw [hden] at hspec
     have hld0' : mem.load32 ((0x05000000 : UInt32) + (l <<< (4 &&& 31))) = some 0 := by
       rw [← hspec]; exact hld0
-    have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+    have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
         { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
         .ok .normal {
           locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 0
           globals := globals, mem := mem, stack := [0]
         } := by
       unfold levelIsNonzeroInstrs
-      simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
         Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
         eff_add_zero, hld0', boolToU32_ne_zero]
       rfl
@@ -501,14 +501,14 @@ theorem eval_level_is_nonzero_body
     have hld0' : mem.load32 ((0x05000000 : UInt32) + (l <<< (4 &&& 31))) = some 4 := by
       change mem.load32 (levelAddr l) = some 4
       rw [← hspec]; exact hld0
-    have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+    have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
         { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
         .ok .normal {
           locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 4
           globals := globals, mem := mem, stack := [0]
         } := by
       unfold levelIsNonzeroInstrs
-      simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
         Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
         eff_add_zero, hld0', boolToU32_ne_zero]
       rfl
@@ -522,14 +522,14 @@ theorem eval_level_is_nonzero_body
     rw [hden] at hspec
     have hld0' : mem.load32 ((0x05000000 : UInt32) + (l <<< (4 &&& 31))) = some 1 := by
       rw [← hspec.1]; exact hld0
-    have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+    have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
         { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
         .ok .ret {
           locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 1
           globals := globals, mem := mem, stack := [1]
         } := by
       unfold levelIsNonzeroInstrs
-      simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
         Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
         eff_add_zero, hld0', boolToU32_ne_zero]
       rfl
@@ -556,19 +556,19 @@ theorem eval_level_is_nonzero_body
       ih1 (mem.read32 (levelAddr l + 4)) (f + 11) hva hda hf1
     cases h1 : l1.isNonZero with
     | true =>
-      have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+      have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
           { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
           .ok .ret {
             locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2
             globals := globals, mem := mem, stack := [1]
           } := by
         unfold levelIsNonzeroInstrs
-        simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+        simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
           Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
           eff_add_zero, hld0', hld4', boolToU32_ne_zero, kernelEnv_level_is_nonzero,
           decode_level_is_nonzero, popArgs, List.nil_append]
         rcases hctrl1 with rfl | rfl <;>
-          (simp [hev1, hstk1, hgl1, hm1, takeResults, h1, boolToU32, evalInstrs, evalInstr,
+          (simp [hev1, hstk1, hgl1, hm1, takeResults, h1, boolToU32, byteEvalInstrs, byteEvalInstr,
             setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, eff_add_zero, hld4',
             kernelEnv_level_is_nonzero, decode_level_is_nonzero, popArgs]; rfl)
       exact ⟨.ret, _, Or.inr rfl, hev, by simp [MathLevel.isNonZero, h1, boolToU32], rfl, rfl⟩
@@ -576,21 +576,21 @@ theorem eval_level_is_nonzero_body
       have hf2 : l2.size * 35 + 35 ≤ f + 5 := by simp [MathLevel.size] at hfuel; omega
       obtain ⟨ctrl2, st2, hctrl2, hev2, hstk2, hgl2, hm2⟩ :=
         ih2 (mem.read32 (levelAddr l + 8)) (f + 5) hvb hdb hf2
-      have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+      have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
           { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
           .ok .ret {
             locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2
             globals := globals, mem := mem, stack := [boolToU32 l2.isNonZero]
           } := by
         unfold levelIsNonzeroInstrs
-        simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+        simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
           Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
           eff_add_zero, hld0', hld4', boolToU32_ne_zero, kernelEnv_level_is_nonzero,
           decode_level_is_nonzero, popArgs, List.nil_append]
         rcases hctrl1 with rfl | rfl <;>
           (rcases hctrl2 with rfl | rfl <;>
             (simp [hev1, hstk1, hgl1, hm1, hev2, hstk2, hgl2, hm2, takeResults, h1, boolToU32,
-              evalInstrs, evalInstr, setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true,
+              byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true,
               eff_add_zero, hld4', hld8', kernelEnv_level_is_nonzero, decode_level_is_nonzero, popArgs]; rfl))
       exact ⟨.ret, _, Or.inr rfl, hev, by simp [MathLevel.isNonZero, h1], rfl, rfl⟩
   | imax _ l2 _ ih2 =>
@@ -610,19 +610,19 @@ theorem eval_level_is_nonzero_body
     have hf2 : l2.size * 35 + 35 ≤ f + 7 := by simp [MathLevel.size] at hfuel; omega
     obtain ⟨ctrl2, st2, hctrl2, hev2, hstk2, hgl2, hm2⟩ :=
       ih2 (mem.read32 (levelAddr l + 8)) (f + 7) hvb hdb hf2
-    have hev : evalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
+    have hev : byteEvalInstrs kernelEnv (f + 35) levelIsNonzeroInstrs
         { locals := initLocals [l], globals := globals, mem := mem, stack := [] } =
         .ok .ret {
           locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 3
           globals := globals, mem := mem, stack := [boolToU32 l2.isNonZero]
         } := by
       unfold levelIsNonzeroInstrs
-      simp only [evalInstrs, evalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, setAt, List.getD, List.getElem?_cons_zero,
         Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte,
         eff_add_zero, hld0', hld8', boolToU32_ne_zero, kernelEnv_level_is_nonzero,
         decode_level_is_nonzero, popArgs, List.nil_append]
       rcases hctrl2 with rfl | rfl <;>
-        (simp [hev2, hstk2, hgl2, hm2, takeResults, evalInstrs, evalInstr, setAt,
+        (simp [hev2, hstk2, hgl2, hm2, takeResults, byteEvalInstrs, byteEvalInstr, setAt,
           beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, eff_add_zero, hld8',
           kernelEnv_level_is_nonzero, decode_level_is_nonzero, popArgs]; rfl)
     exact ⟨.ret, _, Or.inr rfl, hev, by simp [MathLevel.isNonZero], rfl, rfl⟩
@@ -634,11 +634,11 @@ theorem eval_level_is_nonzero_body
   `[boolToU32 (A.denote l).isNonZero]`.
 -/
 theorem level_is_nonzero_correct
-    (mem : Mem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
+    (mem : ByteMem) (A : LevelArena mem) (l : UInt32) (globals : Nat → UInt32)
     (hl : A.valid l) :
-    execRaw kernelEnv ((A.denote l).size * 35 + 35) rawBody_level_is_nonzero [l] globals mem =
+    byteExecRaw kernelEnv ((A.denote l).size * 35 + 35) rawBody_level_is_nonzero [l] globals mem =
       some ([boolToU32 (A.denote l).isNonZero], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_level_is_nonzero]
   dsimp only
   obtain ⟨ctrl, st', hctrl, hev, hstk, hgl, hm⟩ :=
@@ -673,12 +673,12 @@ theorem decode_lvl_list_eq :
     } := by rfl
 
 /-- Fast-path reflexivity of `$lvl_list_eq`: equal offsets ALWAYS return `[1]` in O(1) with zero reads/writes. -/
-theorem lvl_list_eq_refl (off len : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_lvl_list_eq [off, off, len] globals mem =
+theorem lvl_list_eq_refl (off len : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_lvl_list_eq [off, off, len] globals mem =
       some ([1], globals, mem) := by
-  unfold execRaw
+  unfold byteExecRaw
   rw [decode_lvl_list_eq]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
 
 /--
@@ -689,13 +689,13 @@ theorem lvl_list_eq_refl (off len : UInt32) (globals : Nat → UInt32) (mem : Me
   - Returns `[1]` if every word `i < len` matches, and `[0]` if some word `i < len` differs!
 -/
 theorem lvl_list_eq_correct
-    (off1 off2 len : UInt32) (globals : Nat → UInt32) (mem : Mem)
+    (off1 off2 len : UInt32) (globals : Nat → UInt32) (mem : ByteMem)
     (h1 : off1.toNat + len.toNat * 4 ≤ mem.sizeBytes)
     (h2 : off2.toNat + len.toNat * 4 ≤ mem.sizeBytes)
     (h1w : off1.toNat + len.toNat * 4 < 2 ^ 32)
     (h2w : off2.toNat + len.toNat * 4 < 2 ^ 32) :
     ∃ res,
-      execRaw kernelEnv (len.toNat + 38) rawBody_lvl_list_eq [off1, off2, len] globals mem =
+      byteExecRaw kernelEnv (len.toNat + 38) rawBody_lvl_list_eq [off1, off2, len] globals mem =
         some ([res], globals, mem) ∧
       (res = 1 ↔ ∀ k : Nat, k < len.toNat →
         mem.read32 (off1 + (k.toUInt32 <<< (2 &&& 31))) =
@@ -704,21 +704,21 @@ theorem lvl_list_eq_correct
   by_cases hoff : off1 = off2
   · subst hoff
     refine ⟨1, ?_, ?_, Or.inr rfl⟩
-    · unfold execRaw; rw [decode_lvl_list_eq]
-      simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    · unfold byteExecRaw; rw [decode_lvl_list_eq]
+      simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
         List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
     · constructor
       · intro _ _ _; rfl
       · intro _; rfl
   · have hsh2 : ((2 : UInt32) &&& 31).toNat % 32 = 2 := by decide
-    let Inv : State → Prop := fun st =>
+    let Inv : ByteState → Prop := fun st =>
       st.globals = globals ∧ st.mem = mem ∧ st.stack = [] ∧
       st.locals 0 = off1 ∧ st.locals 1 = off2 ∧ st.locals 2 = len ∧
       (st.locals 3).toNat ≤ len.toNat ∧
       ∀ k : Nat, k < (st.locals 3).toNat →
         mem.read32 (off1 + (k.toUInt32 <<< (2 &&& 31))) =
         mem.read32 (off2 + (k.toUInt32 <<< (2 &&& 31)))
-    let Post : Control → State → Prop := fun ctrl st =>
+    let Post : Control → ByteState → Prop := fun ctrl st =>
       st.globals = globals ∧ st.mem = mem ∧
       ((ctrl = .br 0 ∧ st.stack = [] ∧
         ∀ k : Nat, k < len.toNat →
@@ -728,12 +728,12 @@ theorem lvl_list_eq_correct
         ∃ k : Nat, k < len.toNat ∧
           mem.read32 (off1 + (k.toUInt32 <<< (2 &&& 31))) ≠
           mem.read32 (off2 + (k.toUInt32 <<< (2 &&& 31)))))
-    let measure : State → Nat := fun st => len.toNat - (st.locals 3).toNat
+    let measure : ByteState → Nat := fun st => len.toNat - (st.locals 3).toNat
     have hstep : ∀ st f, Inv st → 28 ≤ f →
-        (∃ st', evalInstrs kernelEnv f lvlListEqLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
-        (∃ d st', evalInstrs kernelEnv f lvlListEqLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
-        (∃ st', evalInstrs kernelEnv f lvlListEqLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
-        (∃ st', evalInstrs kernelEnv f lvlListEqLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
+        (∃ st', byteEvalInstrs kernelEnv f lvlListEqLoopBody st = .ok .normal st' ∧ Post .normal st') ∨
+        (∃ d st', byteEvalInstrs kernelEnv f lvlListEqLoopBody st = .ok (.br (d + 1)) st' ∧ Post (.br d) st') ∨
+        (∃ st', byteEvalInstrs kernelEnv f lvlListEqLoopBody st = .ok .ret st' ∧ Post .ret st') ∨
+        (∃ st', byteEvalInstrs kernelEnv f lvlListEqLoopBody st = .ok (.br 0) st' ∧ Inv st' ∧ measure st' < measure st) := by
       intro st f ⟨hgl, hm, hstk, hl0, hl1, hl2, hile, hall⟩ hf
       obtain ⟨f', rfl⟩ : ∃ f', f = f' + 28 := ⟨f - 28, by omega⟩
       rcases st with ⟨locs, gls, m, stk⟩
@@ -747,7 +747,7 @@ theorem lvl_list_eq_correct
         refine ⟨0, { locals := locs, globals := globals, mem := mem, stack := [] }, ?_,
           rfl, rfl, Or.inl ⟨rfl, rfl, fun k hk => hall k (by omega)⟩⟩
         unfold lvlListEqLoopBody
-        simp only [evalInstrs, evalInstr, hl2, hdone, decide_true, boolToU32_ne_zero, ↓reduceIte]
+        simp only [byteEvalInstrs, byteEvalInstr, hl2, hdone, decide_true, boolToU32_ne_zero, ↓reduceIte]
       · -- `locs 3 < len`
         have hilt : (locs 3).toNat < len.toNat := by
           have hnotle : ¬(len.toNat ≤ (locs 3).toNat) :=
@@ -775,7 +775,7 @@ theorem lvl_list_eq_correct
           refine ⟨{ locals := locs, globals := globals, mem := mem, stack := [0] }, ?_,
             rfl, rfl, Or.inr ⟨rfl, rfl, (locs 3).toNat, hilt, ?_⟩⟩
           · unfold lvlListEqLoopBody
-            simp only [evalInstrs, evalInstr, hl0, hl1, hl2, hdone, decide_false,
+            simp only [byteEvalInstrs, byteEvalInstr, hl0, hl1, hl2, hdone, decide_false,
               boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld1, hld2, hbne]
           · rw [hi3eq]; exact hne
         · -- Equal at index `i`: increment `i` and continue via `br 0`
@@ -785,11 +785,11 @@ theorem lvl_list_eq_correct
           have hbne : (mem.read32 (off1 + (locs 3 <<< (2 &&& 31))) !=
                        mem.read32 (off2 + (locs 3 <<< (2 &&& 31)))) = false := by
             rw [heq]; simp [bne]
-          let stNext : State := { locals := setAt locs 3 (locs 3 + 1), globals := globals, mem := mem, stack := [] }
+          let stNext : ByteState := { locals := setAt locs 3 (locs 3 + 1), globals := globals, mem := mem, stack := [] }
           right; right; right
           refine ⟨stNext, ?_, ?_, ?_⟩
           · unfold lvlListEqLoopBody
-            simp only [evalInstrs, evalInstr, hl0, hl1, hl2, hdone, decide_false,
+            simp only [byteEvalInstrs, byteEvalInstr, hl0, hl1, hl2, hdone, decide_false,
               boolToU32_ne_zero, Bool.false_eq_true, ↓reduceIte, eff_add_zero, hld1, hld2, hbne]
             rfl
           · have hi1Nat : (locs 3 + 1).toNat = (locs 3).toNat + 1 := by
@@ -811,38 +811,38 @@ theorem lvl_list_eq_correct
               rw [UInt32.toNat_add]; have h1' : (1 : UInt32).toNat = 1 := rfl
               rw [h1', Nat.mod_eq_of_lt (by omega)]
             simp only [stNext, setAt, beq_self_eq_true, ↓reduceIte]; omega
-    let st0 : State := { locals := initLocals [off1, off2, len], globals := globals, mem := mem, stack := [] }
+    let st0 : ByteState := { locals := initLocals [off1, off2, len], globals := globals, mem := mem, stack := [] }
     have hinv0 : Inv st0 := by
       refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
       · show (0 : UInt32).toNat ≤ len.toNat; have : (0 : UInt32).toNat = 0 := rfl; omega
       · intro k hk; change k < (0 : UInt32).toNat at hk; have : (0 : UInt32).toNat = 0 := rfl; omega
     have hmeas0 : measure st0 ≤ len.toNat := Nat.sub_le _ _
-    have hloop := eval_loop_invariant kernelEnv .empty lvlListEqLoopBody Inv Post measure 28
+    have hloop := byteEval_loop_invariant kernelEnv .empty lvlListEqLoopBody Inv Post measure 28
       hstep len.toNat st0 (len.toNat + 31) hinv0 hmeas0 (by omega)
     obtain ⟨ctrl, st', hev, hgl', hm', hpost⟩ := hloop
     have hneOff : (off1 == off2) = false := beq_eq_false_iff_ne.mpr hoff
-    have hpre : evalInstrs kernelEnv (len.toNat + 38)
+    have hpre : byteEvalInstrs kernelEnv (len.toNat + 38)
         [.localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
          .block .empty [.loop .empty lvlListEqLoopBody], .i32Const 1] st0 =
-        evalInstrs kernelEnv (len.toNat + 34)
+        byteEvalInstrs kernelEnv (len.toNat + 34)
           [.block .empty [.loop .empty lvlListEqLoopBody], .i32Const 1] st0 := by
-      simp only [evalInstrs, evalInstr, st0, initLocals, List.getD, List.getElem?_cons_zero,
+      simp only [byteEvalInstrs, byteEvalInstr, st0, initLocals, List.getD, List.getElem?_cons_zero,
         List.getElem?_cons_succ, Option.getD_some, hneOff, boolToU32_ne_zero,
         Bool.false_eq_true, ↓reduceIte]
     rcases hpost with ⟨rfl, hstk', hall⟩ | ⟨rfl, hstk', k, hk, hnek⟩
     · refine ⟨1, ?_, ⟨fun _ => hall, fun _ => rfl⟩, Or.inr rfl⟩
-      unfold execRaw; rw [decode_lvl_list_eq]; dsimp only
-      change (match evalInstrs kernelEnv (len.toNat + 38) _ st0 with
+      unfold byteExecRaw; rw [decode_lvl_list_eq]; dsimp only
+      change (match byteEvalInstrs kernelEnv (len.toNat + 38) _ st0 with
         | .ok .normal st' | .ok .ret st' => some (st'.stack, st'.globals, st'.mem)
         | _ => none) = _
-      rw [hpre, evalInstrs, evalInstr_block, evalInstrs, hev]
-      simp only [evalInstrs, evalInstr, hstk', hgl', hm']
+      rw [hpre, byteEvalInstrs, byteEvalInstr_block, byteEvalInstrs, hev]
+      simp only [byteEvalInstrs, byteEvalInstr, hstk', hgl', hm']
     · refine ⟨0, ?_, ⟨fun h => absurd h (by decide), fun hall => absurd (hall k hk) hnek⟩, Or.inl rfl⟩
-      unfold execRaw; rw [decode_lvl_list_eq]; dsimp only
-      change (match evalInstrs kernelEnv (len.toNat + 38) _ st0 with
+      unfold byteExecRaw; rw [decode_lvl_list_eq]; dsimp only
+      change (match byteEvalInstrs kernelEnv (len.toNat + 38) _ st0 with
         | .ok .normal st' | .ok .ret st' => some (st'.stack, st'.globals, st'.mem)
         | _ => none) = _
-      rw [hpre, evalInstrs, evalInstr_block, evalInstrs, hev]
+      rw [hpre, byteEvalInstrs, byteEvalInstr_block, byteEvalInstrs, hev]
       simp only [hstk', hgl', hm']
 
 -- =============================================================================
@@ -877,34 +877,34 @@ theorem decode_level_mk_max :
     } := by rfl
 
 /-- Left identity: `$level_mk_max(0, l2) = l2` with zero state mutation. -/
-theorem level_mk_max_zero_left (l2 : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_level_mk_max [0, l2] globals mem =
+theorem level_mk_max_zero_left (l2 : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_level_mk_max [0, l2] globals mem =
       some ([l2], globals, mem) := by
-  unfold execRaw; rw [decode_level_mk_max]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  unfold byteExecRaw; rw [decode_level_mk_max]
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
 
 /-- Right identity: `$level_mk_max(l1, 0) = l1` with zero state mutation. -/
-theorem level_mk_max_zero_right (l1 : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 25 rawBody_level_mk_max [l1, 0] globals mem =
+theorem level_mk_max_zero_right (l1 : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 25 rawBody_level_mk_max [l1, 0] globals mem =
       some ([l1], globals, mem) := by
   by_cases h0 : l1 = 0
   · subst h0; exact level_mk_max_zero_left 0 globals mem
   · have hne : (l1 == 0) = false := beq_eq_false_iff_ne.mpr h0
-    unfold execRaw; rw [decode_level_mk_max]
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_max]
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, hne, beq_self_eq_true, boolToU32_ne_zero,
       Bool.false_eq_true, ↓reduceIte]
 
 /-- Idempotence: `$level_mk_max(l, l) = l` with zero state mutation. -/
-theorem level_mk_max_idem (l : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 30 rawBody_level_mk_max [l, l] globals mem =
+theorem level_mk_max_idem (l : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 30 rawBody_level_mk_max [l, l] globals mem =
       some ([l], globals, mem) := by
   by_cases h0 : l = 0
   · subst h0; exact level_mk_max_zero_left 0 globals mem
   · have hne : (l == 0) = false := beq_eq_false_iff_ne.mpr h0
-    unfold execRaw; rw [decode_level_mk_max]
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_max]
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, hne, beq_self_eq_true, boolToU32_ne_zero,
       Bool.false_eq_true, ↓reduceIte]
 
@@ -935,47 +935,47 @@ theorem decode_level_mk_imax :
     } := by rfl
 
 /-- Right absorbing law: `$level_mk_imax(l1, 0) = 0` with zero state mutation. -/
-theorem level_mk_imax_zero_right (l1 : UInt32) (globals : Nat → UInt32) (mem : Mem) :
-    execRaw kernelEnv 20 rawBody_level_mk_imax [l1, 0] globals mem =
+theorem level_mk_imax_zero_right (l1 : UInt32) (globals : Nat → UInt32) (mem : ByteMem) :
+    byteExecRaw kernelEnv 20 rawBody_level_mk_imax [l1, 0] globals mem =
       some ([0], globals, mem) := by
-  unfold execRaw; rw [decode_level_mk_imax]
-  simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+  unfold byteExecRaw; rw [decode_level_mk_imax]
+  simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
 
 /-- Left identity (when `l2` is not provably nonzero): `$level_mk_imax(0, l2) = l2`. -/
 theorem level_mk_imax_zero_left
-    (mem : Mem) (A : LevelArena mem) (l2 : UInt32) (globals : Nat → UInt32)
+    (mem : ByteMem) (A : LevelArena mem) (l2 : UInt32) (globals : Nat → UInt32)
     (hl2 : A.valid l2) (hnz : (A.denote l2).isNonZero = false) :
-    execRaw kernelEnv ((A.denote l2).size * 35 + 50) rawBody_level_mk_imax [0, l2] globals mem =
+    byteExecRaw kernelEnv ((A.denote l2).size * 35 + 50) rawBody_level_mk_imax [0, l2] globals mem =
       some ([l2], globals, mem) := by
   by_cases h0 : l2 = 0
   · subst h0
-    unfold execRaw; rw [decode_level_mk_imax]
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_imax]
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
   · have hne : (l2 == 0) = false := beq_eq_false_iff_ne.mpr h0
     obtain ⟨ctrl, st', hctrl, hev, hstk, hgl, hm⟩ :=
       eval_level_is_nonzero_body mem A globals (A.denote l2) l2 ((A.denote l2).size * 35 + 44) hl2 rfl (by omega)
-    unfold execRaw; rw [decode_level_mk_imax]; dsimp only
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_imax]; dsimp only
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, hne, boolToU32_ne_zero, Bool.false_eq_true,
       ↓reduceIte, kernelEnv_level_is_nonzero, decode_level_is_nonzero, popArgs, List.nil_append]
     rcases hctrl with rfl | rfl <;>
-      simp [hev, hstk, hgl, hm, hnz, takeResults, boolToU32, evalInstrs, evalInstr,
+      simp [hev, hstk, hgl, hm, hnz, takeResults, boolToU32, byteEvalInstrs, byteEvalInstr,
         initLocals, List.getD, Option.getD_some]
 
 /-- `imax(1, l2) = l2` (when `l1 = succ(0)` and `l2` is not provably nonzero). -/
 theorem level_mk_imax_one_left
-    (mem : Mem) (A : LevelArena mem) (l1 l2 : UInt32) (globals : Nat → UInt32)
+    (mem : ByteMem) (A : LevelArena mem) (l1 l2 : UInt32) (globals : Nat → UInt32)
     (hl1 : A.valid l1) (hl2 : A.valid l2)
     (hone : A.denote l1 = .succ .zero)
     (hnz : (A.denote l2).isNonZero = false) :
-    execRaw kernelEnv ((A.denote l2).size * 35 + 65) rawBody_level_mk_imax [l1, l2] globals mem =
+    byteExecRaw kernelEnv ((A.denote l2).size * 35 + 65) rawBody_level_mk_imax [l1, l2] globals mem =
       some ([l2], globals, mem) := by
   by_cases h20 : l2 = 0
   · subst h20
-    unfold execRaw; rw [decode_level_mk_imax]
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_imax]
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
   · have h1ne : l1 ≠ 0 := by
       intro h; have := (A.zero_iff l1 hl1).mpr h; rw [hone] at this; cases this
@@ -994,12 +994,12 @@ theorem level_mk_imax_one_left
       rw [← ha1z]; exact levelAddr_load4 mem l1 A.mem_ok hbd1
     obtain ⟨ctrl, st', hctrl, hev, hstk, hgl, hm⟩ :=
       eval_level_is_nonzero_body mem A globals (A.denote l2) l2 ((A.denote l2).size * 35 + 59) hl2 rfl (by omega)
-    unfold execRaw; rw [decode_level_mk_imax]; dsimp only
-    simp only [evalInstrs, evalInstr, initLocals, List.getD, List.getElem?_cons_zero,
+    unfold byteExecRaw; rw [decode_level_mk_imax]; dsimp only
+    simp only [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
       List.getElem?_cons_succ, Option.getD_some, h2bne, boolToU32_ne_zero, Bool.false_eq_true,
       ↓reduceIte, kernelEnv_level_is_nonzero, decode_level_is_nonzero, popArgs, List.nil_append]
     rcases hctrl with rfl | rfl <;>
-      simp [hev, hstk, hgl, hm, hnz, takeResults, boolToU32, evalInstrs, evalInstr,
+      simp [hev, hstk, hgl, hm, hnz, takeResults, boolToU32, byteEvalInstrs, byteEvalInstr,
         initLocals, setAt, List.getD, Option.getD_some, h1bne, eff_add_zero, hld0', hld4']
 
 end Proofs.LevelAlgebra
