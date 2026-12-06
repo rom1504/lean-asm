@@ -27,11 +27,11 @@ import Proofs.ExprCore
     - `lbr(e) ≤ start ∨ delta = 0` → `$expr_lift_bvars(e, start, delta)` returns `[e]`
       with ZERO memory writes, and `A.denote e = (A.denote e).liftBVars start.toNat delta.toNat`.
     - `lbr(e) = 0` → `$expr_instantiate1(e, subst)` returns `[e]` with ZERO memory writes,
-      and `A.denote e = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e)`.
+      and `A.denote e = Spec.VExpr.instantiate1At (A.denote subst) 0 (A.denote e)`.
     - `n = 0 ∨ lbr(e) = 0` → `$expr_instantiate_rev(e, args_ptr, n)` returns `[e]` with
-      ZERO memory writes, matching `MathExpr.instantiateRevClosed`.
+      ZERO memory writes, matching `Spec.VExpr.instantiateRevClosed`.
     - `lbr(e) ≤ depth` → `$r2_inst_rev_closed(e, args_ptr, n, depth)` returns `[e]` with
-      ZERO memory writes, and `A.denote e = MathExpr.instantiateRevClosed args depth.toNat (A.denote e)`.
+      ZERO memory writes, and `A.denote e = Spec.VExpr.instantiateRevClosed args depth.toNat (A.denote e)`.
     - `containsFVar(e) = false` → `$expr_abstract1(e, fvar_id)` returns `[e]` with ZERO
       memory writes, and `A.denote e = (A.denote e).abstract1At fvar_id 0`.
     - `n = 0 ∨ flags(e) = 0` → `$r2_abstract_range(e, fvar_base, n)` returns `[e]` with
@@ -360,7 +360,7 @@ theorem decode_r2_inst_rev_closed_rec_isSome :
 
 /-- An `args_ptr` array of `n` `UInt32` ExprIds in linear memory, denoting a list of `MathExpr`s. -/
 structure ArgsSlice (mem : Mem) (A : ExprArena mem) (argsPtr n : UInt32) where
-  denotes   : List MathExpr
+  denotes   : List Spec.VExpr
   len_eq    : denotes.length = n.toNat
   inBounds  : argsPtr.toNat + n.toNat * 4 ≤ mem.sizeBytes
   noWrap    : argsPtr.toNat + n.toNat * 4 < 2 ^ 32
@@ -423,15 +423,15 @@ private theorem args_slot_inBounds (argsPtr n : UInt32) (idx memSize : Nat) (hid
   rw [UInt32.toNat_add, hshl]
   omega
 
-private theorem liftBVars_zero_delta : ∀ (e : MathExpr) (start : Nat), e.liftBVars start 0 = e
-  | .bvar i, start => by simp [MathExpr.liftBVars]
-  | .fvar _, _ | .sort _, _ | .const _ _ _, _ | .litNat _ _ _, _ | .litStr _, _ => rfl
-  | .app f a, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta f, liftBVars_zero_delta a]
-  | .lam _ d b _, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta d, liftBVars_zero_delta b]
-  | .forallE _ d b _, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta d, liftBVars_zero_delta b]
-  | .letE _ t v b, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta t, liftBVars_zero_delta v, liftBVars_zero_delta b]
-  | .proj _ _ i, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta i]
-  | .mdata i, start => by simp [MathExpr.liftBVars, liftBVars_zero_delta i]
+private theorem liftBVars_zero_delta : ∀ (e : Spec.VExpr) (start : Nat), e.liftBVars start 0 = e
+  | .bvar i, start => by simp [Spec.VExpr.liftBVars]
+  | .fvar _, _ | .sort _, _ | .const _ _, _ | .litNat _ _ _, _ | .litStr _, _ => rfl
+  | .app f a, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta f, liftBVars_zero_delta a]
+  | .lam _ d b _, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta d, liftBVars_zero_delta b]
+  | .forallE _ d b _, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta d, liftBVars_zero_delta b]
+  | .letE _ t v b, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta t, liftBVars_zero_delta v, liftBVars_zero_delta b]
+  | .proj _ _ i, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta i]
+  | .mdata i, start => by simp [Spec.VExpr.liftBVars, liftBVars_zero_delta i]
 
 -- =============================================================================
 -- 3. Flagship Closed-Term & No-FVar Semantic Refinement (ZERO Memory Writes!)
@@ -441,7 +441,7 @@ private theorem liftBVars_zero_delta : ∀ (e : MathExpr) (start : Nat), e.liftB
   **Flagship Theorem (`expr_lift_bvars_closed_refines`)**:
   If `lbr(e) ≤ start` (in particular, for any closed term `lbr(e) = 0`), real compiled
   Wasm32 `$expr_lift_bvars(e, start, delta)` returns `[e]` unchanged with ZERO memory writes
-  and ZERO global mutations, and refines `MathExpr.liftBVars`!
+  and ZERO global mutations, and refines `Spec.VExpr.liftBVars`!
 -/
 theorem expr_lift_bvars_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e start delta : UInt32) (hv : A.valid e)
@@ -450,7 +450,7 @@ theorem expr_lift_bvars_closed_refines {mem : Mem} (A : ExprArena mem) (env : Mo
     execRaw env 40 rawBody_expr_lift_bvars [e, start, delta] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).liftBVars start.toNat delta.toNat := by
-  refine ⟨?_, (MathExpr.liftBVars_of_lbr_le delta.toNat (A.denote e) start.toNat hlbr).symm⟩
+  refine ⟨?_, (Spec.VExpr.liftBVars_of_lbr_le delta.toNat (A.denote e) start.toNat hlbr).symm⟩
   unfold execRaw
   rw [decode_expr_lift_bvars]
   by_cases hd0 : delta = 0
@@ -484,15 +484,15 @@ theorem expr_lift_bvars_of_closed {mem : Mem} (A : ExprArena mem) (env : ModuleE
 /--
   **Flagship Theorem (`expr_instantiate1_closed_refines`)**:
   If `lbr(e) = 0`, real compiled Wasm32 `$expr_instantiate1(e, subst)` returns `[e]` unchanged
-  with ZERO memory writes and ZERO global mutations, and refines `MathExpr.instantiate1At`!
+  with ZERO memory writes and ZERO global mutations, and refines `Spec.VExpr.instantiate1At`!
 -/
 theorem expr_instantiate1_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (hclosed : (A.denote e).looseBVarRange = 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     execRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([e], globals, mem) ∧
-    A.denote e = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
-  refine ⟨?_, (MathExpr.instantiate1At_of_lbr_le (A.denote subst) (A.denote e) 0 (by omega)).symm⟩
+    A.denote e = Spec.VExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
+  refine ⟨?_, (Spec.VExpr.instantiate1At_of_lbr_le (A.denote subst) (A.denote e) 0 (by omega)).symm⟩
   have he := A.valid_bound e hv
   have heff24 : effectiveAddr (exprAddr e) 24 = some (exprAddr e + 24) :=
     exprAddr_effectiveAddr e 24 he (by decide)
@@ -524,17 +524,17 @@ theorem expr_instantiate_rev_zero_n (env : ModuleEnv) (e argsPtr : UInt32)
 /--
   **Flagship Theorem (`expr_instantiate_rev_closed_refines`)**:
   If `lbr(e) = 0` and `n ≥ 2` (or `n = 0`), real compiled Wasm32 `$expr_instantiate_rev(e, args_ptr, n)`
-  returns `[e]` unchanged with ZERO memory writes, refining `MathExpr.instantiateRevClosed`!
+  returns `[e]` unchanged with ZERO memory writes, refining `Spec.VExpr.instantiateRevClosed`!
   (And for `n = 1`, it delegates directly to `$expr_instantiate1`, which also returns `[e]` with zero writes.)
 -/
 theorem expr_instantiate_rev_closed_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n : UInt32) (hv : A.valid e) (hclosed : (A.denote e).looseBVarRange = 0)
-    (hn : n = 0 ∨ 2 ≤ n.toNat) (args : List MathExpr)
+    (hn : n = 0 ∨ 2 ≤ n.toNat) (args : List Spec.VExpr)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     execRaw env 40 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
       some ([e], globals, mem) ∧
-    A.denote e = MathExpr.instantiateRevClosed args 0 (A.denote e) := by
-  refine ⟨?_, (MathExpr.instantiateRevClosed_of_lbr_le args (A.denote e) 0 (by omega)).symm⟩
+    A.denote e = Spec.VExpr.instantiateRevClosed args 0 (A.denote e) := by
+  refine ⟨?_, (Spec.VExpr.instantiateRevClosed_of_lbr_le args (A.denote e) 0 (by omega)).symm⟩
   rcases hn with rfl | hge2
   · exact expr_instantiate_rev_zero_n env e argsPtr globals mem
   · have hn0 : n ≠ 0 := fun h => by subst h; simp at hge2
@@ -558,16 +558,16 @@ theorem expr_instantiate_rev_closed_refines {mem : Mem} (A : ExprArena mem) (env
   **Flagship Theorem (`r2_inst_rev_closed_invariance_refines`)**:
   If `lbr(e) ≤ depth` (in particular, for any closed term `lbr(e) = 0`), real compiled
   Wasm32 `$r2_inst_rev_closed(e, args_ptr, n, depth)` returns `[e]` unchanged with
-  ZERO memory writes and ZERO global mutations, refining `MathExpr.instantiateRevClosed`!
+  ZERO memory writes and ZERO global mutations, refining `Spec.VExpr.instantiateRevClosed`!
 -/
 theorem r2_inst_rev_closed_invariance_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n depth : UInt32) (hv : A.valid e)
-    (hlbr : (A.denote e).looseBVarRange ≤ depth.toNat) (args : List MathExpr)
+    (hlbr : (A.denote e).looseBVarRange ≤ depth.toNat) (args : List Spec.VExpr)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     execRaw env 40 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
       some ([e], globals, mem) ∧
-    A.denote e = MathExpr.instantiateRevClosed args depth.toNat (A.denote e) := by
-  refine ⟨?_, (MathExpr.instantiateRevClosed_of_lbr_le args (A.denote e) depth.toNat hlbr).symm⟩
+    A.denote e = Spec.VExpr.instantiateRevClosed args depth.toNat (A.denote e) := by
+  refine ⟨?_, (Spec.VExpr.instantiateRevClosed_of_lbr_le args (A.denote e) depth.toNat hlbr).symm⟩
   have he := A.valid_bound e hv
   have heff24 : effectiveAddr (exprAddr e) 24 = some (exprAddr e + 24) :=
     exprAddr_effectiveAddr e 24 he (by decide)
@@ -586,7 +586,7 @@ theorem r2_inst_rev_closed_invariance_refines {mem : Mem} (A : ExprArena mem) (e
 /--
   **Flagship Theorem (`expr_abstract1_no_fvar_refines`)**:
   If `containsFVar(e) = false`, real compiled Wasm32 `$expr_abstract1(e, fvar_id)` returns `[e]`
-  unchanged with ZERO memory writes and ZERO global mutations, refining `MathExpr.abstract1At`!
+  unchanged with ZERO memory writes and ZERO global mutations, refining `Spec.VExpr.abstract1At`!
 -/
 theorem expr_abstract1_no_fvar_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e fvarId : UInt32) (hv : A.valid e) (hnofv : (A.denote e).containsFVar = false)
@@ -594,7 +594,7 @@ theorem expr_abstract1_no_fvar_refines {mem : Mem} (A : ExprArena mem) (env : Mo
     execRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).abstract1At fvarId 0 := by
-  refine ⟨?_, (MathExpr.abstract1At_of_no_fvar fvarId (A.denote e) 0 hnofv).symm⟩
+  refine ⟨?_, (Spec.VExpr.abstract1At_of_no_fvar fvarId (A.denote e) 0 hnofv).symm⟩
   have he := A.valid_bound e hv
   have heff28 : effectiveAddr (exprAddr e) 28 = some (exprAddr e + 28) :=
     exprAddr_effectiveAddr e 28 he (by decide)
@@ -649,17 +649,17 @@ theorem r2_abstract_range_no_fvar_invariance {mem : Mem} (A : ExprArena mem) (en
   **Flagship Theorem (`expr_instantiate1_bvar_zero_refines`)**:
   For `e = BVar(0)`, real compiled Wasm32 `$expr_instantiate1(e, subst)` returns `[subst]`
   directly with ZERO memory writes and ZERO global mutations, and refines
-  `MathExpr.instantiate1At (A.denote subst) 0 (.bvar 0) = A.denote subst`!
+  `Spec.VExpr.instantiate1At (A.denote subst) 0 (.bvar 0) = A.denote subst`!
 -/
 theorem expr_instantiate1_bvar_zero_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (hbvar : A.denote e = .bvar 0)
     (globals : Nat → UInt32) (hmem : Kernel.memSizeBytes ≤ mem.sizeBytes) :
     execRaw env 40 rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([subst], globals, mem) ∧
-    A.denote subst = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
-  have href : A.denote subst = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
+    A.denote subst = Spec.VExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
+  have href : A.denote subst = Spec.VExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
     rw [hbvar]
-    simp only [MathExpr.instantiate1At, Nat.not_lt_zero, ↓reduceIte, liftBVars_zero_delta]
+    simp only [Spec.VExpr.instantiate1At, Nat.not_lt_zero, ↓reduceIte, liftBVars_zero_delta]
   refine ⟨?_, href⟩
   have he := A.valid_bound e hv
   have hspec := A.node_spec e hv
@@ -695,7 +695,7 @@ theorem expr_instantiate1_bvar_zero_refines {mem : Mem} (A : ExprArena mem) (env
 /--
   **Flagship Theorem (`r2_subst_bvar_leaf_lt_depth_refines`)**:
   For `idx < depth`, real compiled Wasm32 `$r2_subst_bvar_leaf(e, idx, args_ptr, n, depth)`
-  returns `[e]` unchanged with ZERO memory writes, matching `MathExpr.instantiateRevClosed`!
+  returns `[e]` unchanged with ZERO memory writes, matching `Spec.VExpr.instantiateRevClosed`!
 -/
 theorem r2_subst_bvar_leaf_lt_depth_refines (env : ModuleEnv)
     (e idx argsPtr n depth : UInt32) (hlt : idx.toNat < depth.toNat)
@@ -715,7 +715,7 @@ theorem r2_subst_bvar_leaf_lt_depth_refines (env : ModuleEnv)
   For `depth ≤ idx < depth + n`, real compiled Wasm32
   `$r2_subst_bvar_leaf(e, idx, args_ptr, n, depth)` returns `[args[n - 1 - (idx - depth)]]`
   directly from linear memory with ZERO memory writes, and its denotation in `ExprArena`
-  is EXACTLY `MathExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat)`!
+  is EXACTLY `Spec.VExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat)`!
 -/
 theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e idx argsPtr n depth : UInt32) (S : ArgsSlice mem A argsPtr n)
@@ -725,7 +725,7 @@ theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : 
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
     execRaw env 40 rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
       some ([res], globals, mem) ∧
-    A.denote res = MathExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat) := by
+    A.denote res = Spec.VExpr.instantiateRevClosed S.denotes depth.toNat (.bvar idx.toNat) := by
   intro slotIdx res
   have hnotlt : ¬(idx.toNat < depth.toNat) := by omega
   have hltb : decide (idx < depth) = false := by
@@ -746,7 +746,7 @@ theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : 
       hltb, boolToU32_false_ne_zero, Bool.false_eq_true, ↓reduceIte,
       beq_self_eq_true, hklt, boolToU32_true_ne_zero, hslotEq, eff_zero, hload]
   · have hden := S.elem_denote slotIdx hslotLt
-    simp only [MathExpr.instantiateRevClosed, hnotlt, ↓reduceIte, S.len_eq, hlt, ↓reduceDIte]
+    simp only [Spec.VExpr.instantiateRevClosed, hnotlt, ↓reduceIte, S.len_eq, hlt, ↓reduceDIte]
     exact hden
 
 /--
@@ -754,7 +754,7 @@ theorem r2_subst_bvar_leaf_subst_refines {mem : Mem} (A : ExprArena mem) (env : 
   For `e = BVar(idx)` with `depth ≤ idx < depth + n`, real compiled Wasm32
   `$r2_inst_rev_closed(e, args_ptr, n, depth)` substitutes `args[n - 1 - (idx - depth)]`
   with ZERO memory writes, and its denotation is EXACTLY
-  `MathExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e)`!
+  `Spec.VExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e)`!
 -/
 theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (henv : env ExprSubst.FuncId.r2_subst_bvar_leaf =
@@ -767,7 +767,7 @@ theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (e
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
     execRaw env 80 rawBody_r2_inst_rev_closed [e, argsPtr, n, depth] globals mem =
       some ([res], globals, mem) ∧
-    A.denote res = MathExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e) := by
+    A.denote res = Spec.VExpr.instantiateRevClosed S.denotes depth.toNat (A.denote e) := by
   intro slotIdx res
   have he := A.valid_bound e hv
   have hspec := A.node_spec e hv
@@ -818,7 +818,7 @@ theorem r2_inst_rev_closed_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (e
   **Flagship Theorem (`expr_instantiate_rev_bvar_subst_refines`)**:
   For `e = BVar(idx)` with `idx < n` and `n ≥ 2`, real compiled Wasm32
   `$expr_instantiate_rev(e, args_ptr, n)` returns `[args[n - 1 - idx]]` directly
-  with ZERO memory writes, refining `MathExpr.instantiateRevClosed S.denotes 0 (A.denote e)`!
+  with ZERO memory writes, refining `Spec.VExpr.instantiateRevClosed S.denotes 0 (A.denote e)`!
 -/
 theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e argsPtr n : UInt32) (S : ArgsSlice mem A argsPtr n)
@@ -829,7 +829,7 @@ theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) 
     let res := mem.read32 (argsPtr + (UInt32.ofNat slotIdx <<< 2))
     execRaw env 60 rawBody_expr_instantiate_rev [e, argsPtr, n] globals mem =
       some ([res], globals, mem) ∧
-    A.denote res = MathExpr.instantiateRevClosed S.denotes 0 (A.denote e) := by
+    A.denote res = Spec.VExpr.instantiateRevClosed S.denotes 0 (A.denote e) := by
   intro slotIdx res
   have hn0 : n ≠ 0 := fun h => by subst h; simp at hge2
   have hn1 : n ≠ 1 := fun h => by subst h; simp at hge2
@@ -842,7 +842,7 @@ theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) 
   have ha : mem.read32 (exprAddr e + 4) = idx :=
     UInt32.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq haEq)
   have hlbrNe0 : mem.read32 (exprAddr e + 24) ≠ 0 := fun hz => by
-    have hl := A.lbr_sound e hv; rw [hbvar, hz] at hl; simp [MathExpr.looseBVarRange] at hl
+    have hl := A.lbr_sound e hv; rw [hbvar, hz] at hl; simp [Spec.VExpr.looseBVarRange] at hl
   have hlbrEq0 : (mem.read32 (exprAddr e + 24) == 0) = false := beq_false_of_ne hlbrNe0
   have hltb : decide (idx < n) = true := by
     rw [decide_eq_true_iff, UInt32.lt_iff_toNat_lt]; exact hlt
@@ -873,14 +873,14 @@ theorem expr_instantiate_rev_bvar_subst_refines {mem : Mem} (A : ExprArena mem) 
       hltb, hslotEq, eff_zero, hloadSlot]
   · rw [hbvar]
     have hden := S.elem_denote slotIdx hslotLt
-    simp only [MathExpr.instantiateRevClosed, Nat.not_lt_zero, ↓reduceIte, Nat.sub_zero,
+    simp only [Spec.VExpr.instantiateRevClosed, Nat.not_lt_zero, ↓reduceIte, Nat.sub_zero,
       S.len_eq, hlt, ↓reduceDIte]
     exact hden
 
 /--
   **Flagship Theorem (`expr_abstract1_fvar_ne_refines`)**:
   For `e = FVar(fid)` with `fid ≠ fvar_id`, real compiled Wasm32 `$expr_abstract1(e, fvar_id)`
-  returns `[e]` unchanged with ZERO memory writes, refining `MathExpr.abstract1At`!
+  returns `[e]` unchanged with ZERO memory writes, refining `Spec.VExpr.abstract1At`!
 -/
 theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e fid fvarId : UInt32) (hv : A.valid e) (hfvar : A.denote e = .fvar fid) (hne : fid ≠ fvarId)
@@ -888,7 +888,7 @@ theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : Mo
     execRaw env 40 rawBody_expr_abstract1 [e, fvarId] globals mem =
       some ([e], globals, mem) ∧
     A.denote e = (A.denote e).abstract1At fvarId 0 := by
-  refine ⟨?_, by rw [hfvar]; simp [MathExpr.abstract1At, hne]⟩
+  refine ⟨?_, by rw [hfvar]; simp [Spec.VExpr.abstract1At, hne]⟩
   have he := A.valid_bound e hv
   have hspec := A.node_spec e hv
   rw [hfvar] at hspec
@@ -925,7 +925,7 @@ theorem expr_abstract1_fvar_ne_refines {mem : Mem} (A : ExprArena mem) (env : Mo
 /--
   Modular refinement contract for `$expr_mk_bvar` (Obligation E2.5):
   When called with index `idx`, `$expr_mk_bvar(idx)` terminates with a valid ExprId `resId`
-  whose denotation in the resulting extended arena `arena'` is `MathExpr.bvar idx.toNat`.
+  whose denotation in the resulting extended arena `arena'` is `Spec.VExpr.bvar idx.toNat`.
 -/
 structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32) (mem : Mem) where
   spec       : FuncSpec
@@ -951,7 +951,7 @@ structure MkBVarSpec (env : ModuleEnv) (idx : UInt32) (globals : Nat → UInt32)
   **Flagship Theorem (`expr_instantiate1_bvar_succ_refines`)**:
   For `e = BVar(k + 1)`, real compiled Wasm32 `$expr_instantiate1(e, subst)` shifts the index
   down by 1 via `$expr_mk_bvar(k)`, returning `resId` with `arena'.denote resId = .bvar k`,
-  matching `MathExpr.instantiate1At (A.denote subst) 0 (.bvar (k + 1))`!
+  matching `Spec.VExpr.instantiate1At (A.denote subst) 0 (.bvar (k + 1))`!
 -/
 theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env : ModuleEnv)
     (e subst : UInt32) (hv : A.valid e) (k : UInt32) (hk : k.toNat + 1 < 2 ^ 32)
@@ -960,7 +960,7 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
     (hmk : MkBVarSpec env k globals mem) :
     execRaw env (hmk.fuelReq + 40) rawBody_expr_instantiate1 [e, subst] globals mem =
       some ([hmk.resId], hmk.globals', hmk.mem') ∧
-    hmk.arena'.denote hmk.resId = MathExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
+    hmk.arena'.denote hmk.resId = Spec.VExpr.instantiate1At (A.denote subst) 0 (A.denote e) := by
   have hkp1_toNat : (k + 1).toNat = k.toNat + 1 := by
     rw [UInt32.toNat_add]
     have h1 : (1 : UInt32).toNat = 1 := rfl
@@ -983,7 +983,7 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
     rw [u32_sub_toNat (by rw [hkp1_toNat, h1]; omega), hkp1_toNat, h1]
     omega
   have hlbrNe0 : mem.read32 (exprAddr e + 24) ≠ 0 := fun hz => by
-    have hl := A.lbr_sound e hv; rw [hbvar, hz] at hl; simp [MathExpr.looseBVarRange] at hl
+    have hl := A.lbr_sound e hv; rw [hbvar, hz] at hl; simp [Spec.VExpr.looseBVarRange] at hl
   have hlbrEq0 : (mem.read32 (exprAddr e + 24) == 0) = false := beq_false_of_ne hlbrNe0
   have heff0 : effectiveAddr (exprAddr e) 0 = some (exprAddr e) := eff_zero (exprAddr e)
   have heff4 : effectiveAddr (exprAddr e) 4 = some (exprAddr e + 4) :=
@@ -997,7 +997,7 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
     mem_load32_of_le mem (exprAddr e + 4) (exprField_inBounds e 4 he (by decide) mem hmem)
   have hload24 : mem.load32 (exprAddr e + 24) = some (mem.read32 (exprAddr e + 24)) :=
     mem_load32_of_le mem (exprAddr e + 24) (exprField_inBounds e 24 he (by decide) mem hmem)
-  refine ⟨?_, by rw [hbvar, hmk.res_denote]; simp [MathExpr.instantiate1At]⟩
+  refine ⟨?_, by rw [hbvar, hmk.res_denote]; simp [Spec.VExpr.instantiate1At]⟩
   unfold execRaw
   rw [decode_expr_instantiate1]
   simp only [exprInstantiate1Instrs, evalInstrs, evalInstr, initLocals, setAt, List.getD,
@@ -1013,16 +1013,16 @@ theorem expr_instantiate1_bvar_succ_refines {mem : Mem} (A : ExprArena mem) (env
   **Flagship Theorem (`r2_subst_bvar_leaf_shift_refines`)**:
   For `depth + n ≤ idx`, real compiled Wasm32 `$r2_subst_bvar_leaf(e, idx, args_ptr, n, depth)`
   shifts the index down by `n` via `$expr_mk_bvar(idx - n)`, matching
-  `MathExpr.instantiateRevClosed args depth.toNat (.bvar idx.toNat) = .bvar (idx.toNat - n.toNat)`!
+  `Spec.VExpr.instantiateRevClosed args depth.toNat (.bvar idx.toNat) = .bvar (idx.toNat - n.toNat)`!
 -/
 theorem r2_subst_bvar_leaf_shift_refines (env : ModuleEnv)
-    (e idx argsPtr n depth : UInt32) (args : List MathExpr) (hlen : args.length = n.toNat)
+    (e idx argsPtr n depth : UInt32) (args : List Spec.VExpr) (hlen : args.length = n.toNat)
     (hge : depth.toNat + n.toNat ≤ idx.toNat)
     (globals : Nat → UInt32) (mem : Mem)
     (hmk : MkBVarSpec env (idx - n) globals mem) :
     execRaw env (hmk.fuelReq + 40) rawBody_r2_subst_bvar_leaf [e, idx, argsPtr, n, depth] globals mem =
       some ([hmk.resId], hmk.globals', hmk.mem') ∧
-    hmk.arena'.denote hmk.resId = MathExpr.instantiateRevClosed args depth.toNat (.bvar idx.toNat) := by
+    hmk.arena'.denote hmk.resId = Spec.VExpr.instantiateRevClosed args depth.toNat (.bvar idx.toNat) := by
   have hnotlt1 : ¬(idx.toNat < depth.toNat) := by omega
   have hlt1 : decide (idx < depth) = false := by
     rw [decide_eq_false_iff_not, UInt32.lt_iff_toNat_lt]; exact hnotlt1
@@ -1041,6 +1041,6 @@ theorem r2_subst_bvar_leaf_shift_refines (env : ModuleEnv)
     rw [hmk.body_ok _ (by omega)]
     simp only [hmk.results_eq, takeResults, List.cons_append, List.nil_append]
   · rw [hmk.res_denote, hsubN]
-    simp only [MathExpr.instantiateRevClosed, hnotlt1, ↓reduceIte, hlen, hnotlt2, ↓reduceDIte]
+    simp only [Spec.VExpr.instantiateRevClosed, hnotlt1, ↓reduceIte, hlen, hnotlt2, ↓reduceDIte]
 
 end Proofs.SubstSound

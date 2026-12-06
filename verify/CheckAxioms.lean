@@ -47,3 +47,15 @@ import Verify
 #print axioms Proofs.LevelOrder.level_is_geq_sound
 #print axioms Proofs.LevelOrder.level_is_equiv_sound
 #print axioms Proofs.ParAcyclicity.par_expr_decls_lt_sound
+#print axioms Proofs.VerticalCore.vertical_sha256_matches_kernel
+#print axioms Proofs.VerticalLeaf.chk_is_closed_sound
+#print axioms Proofs.VerticalMid.env_find_zero_fresh
+#print axioms Proofs.VerticalMid.chk_lparams_unique_sound
+#print axioms Proofs.VerticalMid.chk_expr_lparams_ok_no_lp
+#print axioms Proofs.VerticalMid.level_mk_imax_fast_sound
+#print axioms Proofs.VerticalMid.expr_mk_sort_l1_sound
+#print axioms VerticalSoundness.infer_type_f1_sound
+#print axioms VerticalSoundness.infer_type_only_f1_sound
+#print axioms VerticalSoundness.pi_formation_f1_sound
+#print axioms VerticalSoundness.axiom_decl_f1_sound
+#print axioms VerticalSoundness.axiom_env_f1_sound

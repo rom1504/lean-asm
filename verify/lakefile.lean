@@ -17,5 +17,11 @@ lean_lib Generated where
 lean_lib Kernel where
   roots := #[`Kernel]
 
+lean_lib Spec where
+  globs := #[.submodules `Spec]
+
+lean_lib VerticalSoundness where
+  roots := #[`VerticalSoundness]
+
 lean_lib Proofs where
   globs := #[.submodules `Proofs]
