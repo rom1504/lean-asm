@@ -129,6 +129,22 @@ class NativeX86JIT:
     L.c_get_error.argtypes = []
     L.c_get_error.restype = ctypes.c_uint32
 
+    # Wave 13: cross-declaration cache + List.rec + live hook wrappers
+    L.jit_cache_hits.argtypes = []
+    L.jit_cache_hits.restype = ctypes.c_uint32
+    L.jit_get_hits.argtypes = []
+    L.jit_get_hits.restype = ctypes.c_uint32
+    L.jit_get_bytes.argtypes = []
+    L.jit_get_bytes.restype = ctypes.c_uint32
+    L.jit_try_listrec.argtypes = [ctypes.c_uint32]
+    L.jit_try_listrec.restype = ctypes.c_uint32
+    L.c_jit_try_natrec.argtypes = [
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32
+    ]
+    L.c_jit_try_natrec.restype = ctypes.c_uint32
+    L.c_jit_try_proj.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+    L.c_jit_try_proj.restype = ctypes.c_uint32
+
     assert L.jit_lib_init() == 1, "jit_lib_init() failed!"
 
   def mk_name(self, dotted: str) -> int:
@@ -208,6 +224,11 @@ class NativeX86JIT:
         "Nat.mod": self.mk_const(self.mk_name("Nat.mod")),
         "Nat.beq": self.mk_const(self.mk_name("Nat.beq")),
         "Nat.ble": self.mk_const(self.mk_name("Nat.ble")),
+        "Nat.land": self.mk_const(self.mk_name("Nat.land")),
+        "Nat.lor": self.mk_const(self.mk_name("Nat.lor")),
+        "Nat.xor": self.mk_const(self.mk_name("Nat.xor")),
+        "Nat.shiftLeft": self.mk_const(self.mk_name("Nat.shiftLeft")),
+        "Nat.shiftRight": self.mk_const(self.mk_name("Nat.shiftRight")),
         "Nat.rec1": self.mk_const(self.mk_name("Nat.rec"), [l1]),
         "Bool": self.mk_const(self.mk_name("Bool")),
         "Bool.false": self.mk_const(self.mk_name("Bool.false")),
@@ -216,6 +237,10 @@ class NativeX86JIT:
         "Prod_name": self.mk_name("Prod"),
         "Prod00": self.mk_const(self.mk_name("Prod"), [l0, l0]),
         "Prod.mk00": self.mk_const(self.mk_name("Prod.mk"), [l0, l0]),
+        "List0": self.mk_const(self.mk_name("List"), [l0]),
+        "List.nil0": self.mk_const(self.mk_name("List.nil"), [l0]),
+        "List.cons0": self.mk_const(self.mk_name("List.cons"), [l0]),
+        "List.rec10": self.mk_const(self.mk_name("List.rec"), [l1, l0]),
     }
     return P
 
@@ -323,8 +348,243 @@ class NativeX86JIT:
       assert res_expr != 0, f"[JIT unit {name}] jit_compile_and_run returned 0!"
       val = self.read_nat(res_expr)
       assert val == expected, f"[JIT unit {name}] expected {expected}, got {val}"
+
+    # --- Wave 13 tests: bitwise, modular loops, higher-order Nat.rec, tail-beta, List.rec, cache ---
+    b1, b2, b3 = self.mk_bvar(1), self.mk_bvar(2), self.mk_bvar(3)
+    nat_motive = self.mk_lam(self.mk_name("_"), Nat, Nat)
+    ho_motive = self.mk_lam(self.mk_name("_"), Nat, self.mk_arrow(Nat, Nat))
+
+    # 1. Bitwise ops + shiftLeft overflow fallback
+    bw_cases = [
+        ("nat_land",      self.mk_apps(P["Nat.land"], self.mk_nat(0xF0F0ABCD), self.mk_nat(0x0FF0FFFF)), 0xF0F0ABCD & 0x0FF0FFFF),
+        ("nat_lor",       self.mk_apps(P["Nat.lor"],  self.mk_nat(0xF0F00000), self.mk_nat(0x000F1234)), 0xF0F00000 | 0x000F1234),
+        ("nat_xor",       self.mk_apps(P["Nat.xor"],  self.mk_nat(0xDEADBEEF), self.mk_nat(0x12345678)), 0xDEADBEEF ^ 0x12345678),
+        ("nat_shr_ok",    self.mk_apps(P["Nat.shiftRight"], self.mk_nat(0x123456789ABCDEF0), self.mk_nat(12)), 0x123456789ABCDEF0 >> 12),
+        ("nat_shr_64",    self.mk_apps(P["Nat.shiftRight"], self.mk_nat(0xFFFFFFFFFFFFFFFF), self.mk_nat(64)), 0),
+        ("nat_shl_ok",    self.mk_apps(P["Nat.shiftLeft"],  self.mk_nat(0x0000123456789ABC), self.mk_nat(16)), 0x0000123456789ABC << 16),
+        ("nat_shl_0_big", self.mk_apps(P["Nat.shiftLeft"],  self.mk_nat(0), self.mk_nat(100)), 0),
+    ]
+    # Bitwise xorshift loop inside Nat.rec (1000 iterations)
+    mask32 = (1 << 32) - 1
+    xs_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(
+            self.mk_name("s"), Nat,
+            self.mk_apps(
+                P["Nat.land"],
+                self.mk_apps(
+                    P["Nat.xor"],
+                    b0,
+                    self.mk_apps(P["Nat.shiftLeft"], self.mk_apps(P["Nat.land"], b0, self.mk_nat(0xFFFF)), self.mk_nat(7)),
+                ),
+                self.mk_nat(mask32),
+            ),
+        ),
+    )
+    py_xs = 0x13579BDF
+    for _ in range(1000):
+      py_xs = (py_xs ^ ((py_xs & 0xFFFF) << 7)) & mask32
+    bw_cases.append((
+        "nat_rec_bitwise_1000",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(0x13579BDF), xs_step, self.mk_nat(1000)),
+        py_xs,
+    ))
+
+    # 2. Modular arithmetic loops (powModRec)
+    mod_p = 1000000007
+    powmod_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(
+            self.mk_name("ih"), Nat,
+            self.mk_apps(P["Nat.mod"], self.mk_apps(P["Nat.mul"], self.mk_nat(3), b0), self.mk_nat(mod_p)),
+        ),
+    )
+    bw_cases.append((
+        "powModRec_3_5000",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), powmod_step, self.mk_nat(5000)),
+        pow(3, 5000, mod_p),
+    ))
+    bw_cases.append((
+        "powModRec_3_25000",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), powmod_step, self.mk_nat(25000)),
+        pow(3, 25000, mod_p),
+    ))
+
+    # 3. Higher-order / accumulator Nat.rec (sumAcc Pattern 2, repeatSucc & repeatApply Pattern 1)
+    id_nat = self.mk_lam(self.mk_name("acc"), Nat, b0)
+    sumacc_step = self.mk_lam(
+        self.mk_name("k"), Nat,
+        self.mk_lam(
+            self.mk_name("ih"), self.mk_arrow(Nat, Nat),
+            self.mk_lam(
+                self.mk_name("acc"), Nat,
+                self.mk_app(b1, self.mk_apps(P["Nat.add"], b0, self.mk_app(P["Nat.succ"], b2))),
+            ),
+        ),
+    )
+    bw_cases.append((
+        "ho_natrec_sumAcc_5000",
+        self.mk_apps(P["Nat.rec1"], ho_motive, id_nat, sumacc_step, self.mk_nat(5000), self.mk_nat(0)),
+        5000 * 5001 // 2,
+    ))
+    repsucc_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(
+            self.mk_name("ih"), self.mk_arrow(Nat, Nat),
+            self.mk_lam(self.mk_name("x"), Nat, self.mk_app(P["Nat.succ"], self.mk_app(b1, b0))),
+        ),
+    )
+    bw_cases.append((
+        "ho_natrec_repeatSucc_1000",
+        self.mk_apps(P["Nat.rec1"], ho_motive, id_nat, repsucc_step, self.mk_nat(1000), self.mk_nat(42)),
+        1042,
+    ))
+    lcg_fn = self.mk_lam(
+        self.mk_name("x"), Nat,
+        self.mk_apps(
+            P["Nat.mod"],
+            self.mk_apps(P["Nat.add"], self.mk_apps(P["Nat.mul"], b0, self.mk_nat(3)), self.mk_nat(1)),
+            self.mk_nat(mod_p),
+        ),
+    )
+    repapply_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(
+            self.mk_name("ih"), self.mk_arrow(Nat, Nat),
+            self.mk_lam(self.mk_name("x"), Nat, self.mk_app(lcg_fn, self.mk_app(b1, b0))),
+        ),
+    )
+    py_lcg = 7
+    for _ in range(5000):
+      py_lcg = (py_lcg * 3 + 1) % mod_p
+    bw_cases.append((
+        "ho_natrec_betaIter_5000",
+        self.mk_apps(P["Nat.rec1"], ho_motive, id_nat, repapply_step, self.mk_nat(5000), self.mk_nat(7)),
+        py_lcg,
+    ))
+
+    # 4. Tail-beta chain (betaSubst_500)
+    beta_subst = b0
+    for step in range(499, 0, -1):
+      inner_fn = self.mk_lam(self.mk_name(f"x{step}"), Nat, beta_subst)
+      beta_subst = self.mk_app(inner_fn, self.mk_apps(P["Nat.add"], b0, self.mk_nat(1)))
+    beta_subst = self.mk_app(self.mk_lam(self.mk_name("x0"), Nat, beta_subst), self.mk_nat(0))
+    bw_cases.append(("tail_beta_subst_500", beta_subst, 499))
+
+    # 5. List.rec (length, sum, foldl sum-of-squares)
+    list_nat = self.mk_app(P["List0"], Nat)
+    list_nil = self.mk_app(P["List.nil0"], Nat)
+    def mk_nat_list(vals):
+      cur = list_nil
+      for v in reversed(vals):
+        cur = self.mk_apps(P["List.cons0"], Nat, self.mk_nat(v), cur)
+      return cur
+
+    xs10 = mk_nat_list(list(range(1, 11)))
+    list_motive_nat = self.mk_lam(self.mk_name("_"), list_nat, Nat)
+    list_motive_ho = self.mk_lam(self.mk_name("_"), list_nat, self.mk_arrow(Nat, Nat))
+    len_cons = self.mk_lam(
+        self.mk_name("hd"), Nat,
+        self.mk_lam(self.mk_name("tl"), list_nat,
+                    self.mk_lam(self.mk_name("ih"), Nat, self.mk_app(P["Nat.succ"], b0))),
+    )
+    sum_cons = self.mk_lam(
+        self.mk_name("hd"), Nat,
+        self.mk_lam(self.mk_name("tl"), list_nat,
+                    self.mk_lam(self.mk_name("ih"), Nat, self.mk_apps(P["Nat.add"], b2, b0))),
+    )
+    foldl_sq_cons = self.mk_lam(
+        self.mk_name("hd"), Nat,
+        self.mk_lam(
+            self.mk_name("tl"), list_nat,
+            self.mk_lam(
+                self.mk_name("ih"), self.mk_arrow(Nat, Nat),
+                self.mk_lam(
+                    self.mk_name("acc"), Nat,
+                    self.mk_app(
+                        b1,
+                        self.mk_apps(P["Nat.add"], b0, self.mk_apps(P["Nat.add"], self.mk_apps(P["Nat.mul"], b3, b3), self.mk_nat(1))),
+                    ),
+                ),
+            ),
+        ),
+    )
+    xs50 = mk_nat_list(list(range(50)))
+    e_list_len = self.mk_apps(P["List.rec10"], Nat, list_motive_nat, self.mk_nat(0), len_cons, xs10)
+    e_list_sum = self.mk_apps(P["List.rec10"], Nat, list_motive_nat, self.mk_nat(0), sum_cons, xs10)
+    e_list_foldl = self.mk_apps(P["List.rec10"], Nat, list_motive_ho, id_nat, foldl_sq_cons, xs50, self.mk_nat(0))
+    bw_cases.extend([
+        ("list_rec_len_10",       e_list_len,   10),
+        ("list_rec_sum_10",       e_list_sum,   55),
+        ("list_rec_foldl_sq_50",  e_list_foldl, sum(k * k + 1 for k in range(50))),
+    ])
+
+    for name, expr, expected in bw_cases:
+      self.lib.jit_reset()
+      res_expr = self.lib.jit_compile_and_run(expr)
+      assert res_expr != 0, f"[JIT unit {name}] jit_compile_and_run returned 0!"
+      val = self.read_nat(res_expr)
+      assert val == expected, f"[JIT unit {name}] expected {expected}, got {val}"
+
+    # Verify shiftLeft 64-bit overflow triggers safe fallback (returns 0)
+    self.lib.jit_reset()
+    e_shl_ovf = self.mk_apps(P["Nat.shiftLeft"], self.mk_nat(1), self.mk_nat(64))
+    assert self.lib.jit_compile_and_run(e_shl_ovf) == 0, "Expected shiftLeft(1, 64) to trigger overflow fallback!"
+    e_shl_ovf2 = self.mk_apps(P["Nat.shiftLeft"], self.mk_nat(0x8000000000000000), self.mk_nat(1))
+    assert self.lib.jit_compile_and_run(e_shl_ovf2) == 0, "Expected shiftLeft(1<<63, 1) to trigger overflow fallback!"
+
+    # Verify jit_try_listrec public helper directly
+    self.lib.jit_reset()
+    lr_res = self.lib.jit_try_listrec(e_list_foldl)
+    assert lr_res != 0 and self.read_nat(lr_res) == sum(k * k + 1 for k in range(50))
+
+    # 6. Cross-declaration compiled-code cache verification (c_jit_try_natrec & c_jit_try_proj)
+    self.lib.jit_reset()
+    sum_step = self.mk_lam(
+        self.mk_name("n"), Nat,
+        self.mk_lam(self.mk_name("ih"), Nat,
+                    self.mk_apps(P["Nat.add"], b0, self.mk_app(P["Nat.succ"], b1))),
+    )
+    ch0 = self.lib.jit_cache_hits()
+    r1 = self.lib.c_jit_try_natrec(P["Nat.rec1"], nat_motive, self.mk_nat(0), sum_step, self.mk_nat(100))
+    assert r1 != 0 and self.read_nat(r1) == 5050
+    b_after_first = self.lib.jit_get_bytes()
+    assert self.lib.jit_cache_hits() == ch0, "First compile should be a cache miss!"
+    for n in (500, 1000, 5000):
+      rn = self.lib.c_jit_try_natrec(P["Nat.rec1"], nat_motive, self.mk_nat(0), sum_step, self.mk_nat(n))
+      assert rn != 0 and self.read_nat(rn) == n * (n + 1) // 2
+    assert self.lib.jit_cache_hits() == ch0 + 3, "Expected 3 cross-call Nat.rec cache hits!"
+    assert self.lib.jit_get_bytes() == b_after_first, "Cache hits must emit 0 bytes!"
+
+    prod_nn = self.mk_apps(P["Prod00"], Nat, Nat)
+    fib_motive = self.mk_lam(self.mk_name("_"), Nat, prod_nn)
+    fib_init = self.mk_apps(P["Prod.mk00"], Nat, Nat, self.mk_nat(0), self.mk_nat(1))
+    p_fst = self.mk_proj(P["Prod_name"], 0, b0)
+    p_snd = self.mk_proj(P["Prod_name"], 1, b0)
+    fib_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(self.mk_name("p"), prod_nn,
+                    self.mk_apps(P["Prod.mk00"], Nat, Nat, p_snd, self.mk_apps(P["Nat.add"], p_fst, p_snd))),
+    )
+    ch1 = self.lib.jit_cache_hits()
+    f20 = self.lib.c_jit_try_proj(P["Prod_name"], 0, self.mk_apps(P["Nat.rec1"], fib_motive, fib_init, fib_step, self.mk_nat(20)))
+    assert f20 != 0 and self.read_nat(f20) == 6765
+    b_after_fib = self.lib.jit_get_bytes()
+    f25 = self.lib.c_jit_try_proj(P["Prod_name"], 0, self.mk_apps(P["Nat.rec1"], fib_motive, fib_init, fib_step, self.mk_nat(25)))
+    assert f25 != 0 and self.read_nat(f25) == 75025
+    assert self.lib.jit_cache_hits() == ch1 + 1, "Expected 1 cross-call Prod/Nat.rec cache hit!"
+    assert self.lib.jit_get_bytes() == b_after_fib, "Pair cache hit must emit 0 bytes!"
+
+    # Verify jit_reset() invalidates cache epoch cleanly
+    self.lib.jit_reset()
+    ch2 = self.lib.jit_cache_hits()
+    r_post = self.lib.c_jit_try_natrec(P["Nat.rec1"], nat_motive, self.mk_nat(0), sum_step, self.mk_nat(200))
+    assert r_post != 0 and self.read_nat(r_post) == 20100
+    assert self.lib.jit_cache_hits() == ch2, "jit_reset() must invalidate cache!"
+
+    total_tests = len(cases) + len(bw_cases) + 4
     assert self.lib.c_check_canaries() == 1, "Canaries corrupted after JIT unit tests!"
-    print(f"=== JIT Unit Tests: {len(cases)}/{len(cases)} PASSED (canaries intact) ===")
+    print(f"=== JIT Unit Tests: {total_tests}/{total_tests} PASSED (canaries intact) ===")
 
 
 # =============================================================================
