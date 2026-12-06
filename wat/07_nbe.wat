@@ -1417,62 +1417,30 @@
     (global.set $g_nbe_depth (i32.const 0))
     (global.set $g_nbe_abort (i32.const 0))
 
-    (local.set $v1 (call $nbe_eval_rec (local.get $e1) (i32.const 0)))
-    (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v1)))
-      (then
-        (global.set $g_nbe_budgeted (i32.const 0))
-        (global.set $g_nbe_ptr (i32.const 0x3A800000))
-        (return (i32.const -1))
+    (local.set $eq (i32.const -1))
+    (block $done
+      (local.set $v1 (call $nbe_eval_rec (local.get $e1) (i32.const 0)))
+      (br_if $done (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v1))))
+      (local.set $v2 (call $nbe_eval_rec (local.get $e2) (i32.const 0)))
+      (br_if $done (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v2))))
+      (local.set $eq (call $nbe_val_eq (local.get $v1) (local.get $v2) (i32.const 0)))
+      (if (global.get $g_nbe_abort) (then (local.set $eq (i32.const -1)) (br $done)))
+      (br_if $done (local.get $eq))
+      ;; CRITICAL SOUNDNESS RULE: Only return 0 when BOTH sides reduced to distinct
+      ;; ground non-Prop values (VNat=6, VSort=0, VLitStr=9).
+      (local.set $t1 (i32.load (local.get $v1)))
+      (local.set $t2 (i32.load (local.get $v2)))
+      (if (i32.eqz
+            (i32.and (i32.eq (local.get $t1) (local.get $t2))
+                     (i32.or (i32.eq (local.get $t1) (i32.const 6))
+                             (i32.or (i32.eq (local.get $t1) (i32.const 0))
+                                     (i32.eq (local.get $t1) (i32.const 9))))))
+        (then (local.set $eq (i32.const -1)))
       )
     )
-
-    (local.set $v2 (call $nbe_eval_rec (local.get $e2) (i32.const 0)))
-    (if (i32.or (global.get $g_nbe_abort) (i32.eqz (local.get $v2)))
-      (then
-        (global.set $g_nbe_budgeted (i32.const 0))
-        (global.set $g_nbe_ptr (i32.const 0x3A800000))
-        (return (i32.const -1))
-      )
-    )
-
-    (local.set $eq (call $nbe_val_eq (local.get $v1) (local.get $v2) (i32.const 0)))
-    (if (global.get $g_nbe_abort)
-      (then
-        (global.set $g_nbe_budgeted (i32.const 0))
-        (global.set $g_nbe_ptr (i32.const 0x3A800000))
-        (return (i32.const -1))
-      )
-    )
-
-    (if (local.get $eq)
-      (then
-        (global.set $g_nbe_budgeted (i32.const 0))
-        (global.set $g_nbe_ptr (i32.const 0x3A800000))
-        (return (i32.const 1))
-      )
-    )
-
-    ;; CRITICAL SOUNDNESS RULE: Only return 0 when BOTH sides reduced to distinct
-    ;; ground non-Prop values (VNat=6, VSort=0, VLitStr=9). For any other mismatch
-    ;; (could be equal via proof irrelevance, structure/unit eta, K-rule, Quot),
-    ;; return -1 so syntactic $is_def_eq handles it!
-    (local.set $t1 (i32.load (local.get $v1)))
-    (local.set $t2 (i32.load (local.get $v2)))
     (global.set $g_nbe_budgeted (i32.const 0))
     (global.set $g_nbe_ptr (i32.const 0x3A800000))
-    (if (i32.eq (local.get $t1) (local.get $t2))
-      (then
-        (if (i32.or
-              (i32.eq (local.get $t1) (i32.const 6)) ;; VNat
-              (i32.or
-                (i32.eq (local.get $t1) (i32.const 0)) ;; VSort
-                (i32.eq (local.get $t1) (i32.const 9)))) ;; VLitStr
-          (then (return (i32.const 0)))
-        )
-      )
-    )
-
-    (i32.const -1)
+    (local.get $eq)
   )
 
   ;; Diagnostic export: current Expr arena count (for exact transient-Expr measurement)
