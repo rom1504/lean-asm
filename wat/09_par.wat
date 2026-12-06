@@ -47,6 +47,7 @@
     (i32.store offset=12 (local.get $hdr) (global.get $g_str_ptr))
     (i32.store offset=16 (local.get $hdr) (global.get $g_name_cnt))
     (i32.store offset=20 (local.get $hdr) (global.get $g_name_ht_mask))
+    (i32.store offset=24 (local.get $hdr) (global.get $g_aux_ptr))
   )
 
   (func $par_set_c_state (export "par_set_c_state") (param $hdr i32)
@@ -54,6 +55,7 @@
     (global.set $g_ndj_max_ie (i32.load offset=8 (local.get $hdr)))
     (global.set $g_str_ptr (i32.load offset=12 (local.get $hdr)))
     (global.set $g_name_cnt (i32.load offset=16 (local.get $hdr)))
+    (global.set $g_aux_ptr (i32.load offset=24 (local.get $hdr)))
   )
 
   (func $par_rehash_expr_ht (export "par_rehash_expr_ht")
@@ -234,8 +236,8 @@
   ;; Uses Subst Cache 0x38000000 with sentinel offset 0xFFFFFFFE.
   (func $par_expr_decls_lt (param $root i32) (param $max_decl i32) (result i32)
     (local $sp_base i32)
-    (local $epoch i32)
     (local $e i32)
+    (local $eoff i32)
     (local $caddr i32)
     (local $tag i32)
     (local $name i32)
@@ -244,7 +246,6 @@
     (local $str_d i32)
     (if (i32.eqz (local.get $root)) (then (return (i32.const 1))))
     (local.set $sp_base (global.get $g_sp_b))
-    (local.set $epoch (global.get $g_par_decl_epoch))
     (local.set $nat_d (i32.const -1))
     (local.set $str_d (i32.const -1))
     (if (i32.eqz (call $chk_spb_push (local.get $root)))
@@ -257,6 +258,10 @@
           (global.set $g_sp_b (i32.sub (global.get $g_sp_b) (i32.const 4)))
           (local.set $e (i32.load (global.get $g_sp_b)))
           (br_if $lp (i32.eqz (local.get $e)))
+          (local.set $eoff (i32.shl (local.get $e) (i32.const 5)))
+          (local.set $tag (i32.load offset=0x06800000 (local.get $eoff)))
+          ;; Fast leaf skip: BVar(0), FVar(1), Sort(2) have no Consts or children
+          (br_if $lp (i32.le_u (local.get $tag) (i32.const 2)))
           ;; Dedicated 4 MiB monotonic DAG cache at 0x38400000..0x387FFFF0 (524,288 x 8B: [e, max_decl]).
           ;; Completely isolated from $r2_inst_rev_closed_rec (0x38000000..0x3800FFFF).
           ;; Valid for any future max_decl' >= cached max_decl; zeroed via memory.fill only on $fail.
@@ -275,11 +280,18 @@
           )
           (i32.store (local.get $caddr) (local.get $e))
           (i32.store offset=4 (local.get $caddr) (local.get $max_decl))
-          (local.set $tag (call $chk_expr_tag (local.get $e)))
+          ;; App (tag 4, most frequent): a = fn, b = arg
+          (if (i32.eq (local.get $tag) (i32.const 4))
+            (then
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x06800008 (local.get $eoff)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x06800004 (local.get $eoff)))) (then (br $fail)))
+              (br $lp)
+            )
+          )
           ;; Const (tag 3): a = name
           (if (i32.eq (local.get $tag) (i32.const 3))
             (then
-              (local.set $name (call $chk_expr_a (local.get $e)))
+              (local.set $name (i32.load offset=0x06800004 (local.get $eoff)))
               (local.set $d (call $env_find (local.get $name)))
               (if (i32.or (i32.eqz (local.get $d)) (i32.ge_u (local.get $d) (local.get $max_decl)))
                 (then
@@ -290,28 +302,20 @@
               (br $lp)
             )
           )
-          ;; App (tag 4): a = fn, b = arg
-          (if (i32.eq (local.get $tag) (i32.const 4))
-            (then
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_b (local.get $e)))) (then (br $fail)))
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_a (local.get $e)))) (then (br $fail)))
-              (br $lp)
-            )
-          )
           ;; Lam (tag 5) / ForallE (tag 6): b = dom, c = body
           (if (i32.or (i32.eq (local.get $tag) (i32.const 5)) (i32.eq (local.get $tag) (i32.const 6)))
             (then
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_c (local.get $e)))) (then (br $fail)))
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_b (local.get $e)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x0680000C (local.get $eoff)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x06800008 (local.get $eoff)))) (then (br $fail)))
               (br $lp)
             )
           )
           ;; LetE (tag 7): b = ty, c = val, d = body
           (if (i32.eq (local.get $tag) (i32.const 7))
             (then
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_d (local.get $e)))) (then (br $fail)))
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_c (local.get $e)))) (then (br $fail)))
-              (if (i32.eqz (call $chk_spb_push (call $chk_expr_b (local.get $e)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x06800010 (local.get $eoff)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x0680000C (local.get $eoff)))) (then (br $fail)))
+              (if (i32.eqz (call $chk_spb_push (i32.load offset=0x06800008 (local.get $eoff)))) (then (br $fail)))
               (br $lp)
             )
           )
@@ -491,6 +495,10 @@
   ;; at $decl_id in Phase 1.
   ;; Returns 1 on success, 0 on error (error code recorded via $set_error).
   (func $par_verify_decl (export "par_verify_decl") (param $decl_id i32) (result i32)
+    (call $par_verify_decl_ex (local.get $decl_id) (i32.const 0))
+  )
+
+  (func $par_verify_decl_ex (export "par_verify_decl_ex") (param $decl_id i32) (param $skip_decls_lt i32) (result i32)
     (local $addr i32)
     (local $kind i32)
     (local $type i32)
@@ -529,7 +537,7 @@
 
     ;; For Thm (3) and Opaque (4), verify strict declaration-order acyclicity here
     ;; (Def (2) was already verified in Phase 1 before env_insert).
-    (if (i32.ne (local.get $kind) (i32.const 2))
+    (if (i32.and (i32.ne (local.get $kind) (i32.const 2)) (i32.eqz (local.get $skip_decls_lt)))
       (then
         (if (i32.eqz (call $par_expr_decls_lt (local.get $type) (local.get $decl_id)))
           (then (return (i32.const 0)))
@@ -558,12 +566,21 @@
     (if (i32.ne (local.get $base) (i32.const 0))
       (then
         (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 1048576)))
-        (if (i32.gt_u (local.get $reclaim_lim) (i32.const 20000000))
-          (then (local.set $reclaim_lim (i32.const 20000000)))
+        (if (i32.lt_u (local.get $base) (i32.const 0x015FFFF0))
+          (then
+            (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x015F0000))
+              (then (local.set $reclaim_lim (i32.const 0x015F0000)))
+            )
+          )
+          (else
+            (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x03C00000))
+              (then (local.set $reclaim_lim (i32.const 0x03C00000)))
+            )
+          )
         )
         (local.set $aux_lim (i32.add (local.get $base_aux) (i32.const 0x00200000)))
-        (if (i32.gt_u (local.get $aux_lim) (i32.const 0x32600000))
-          (then (local.set $aux_lim (i32.const 0x32600000)))
+        (if (i32.gt_u (local.get $aux_lim) (i32.const 0x61E00000))
+          (then (local.set $aux_lim (i32.const 0x61E00000)))
         )
         (if (i32.or
               (i32.and

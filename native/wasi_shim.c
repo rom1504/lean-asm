@@ -42,6 +42,11 @@
 #define BATCH_LIMIT     (256u * 1024u)
 #define MAX_JOBS      16
 #define MAX_LPARAMS   256u
+#define EXPR_SEG0_MAX   0x015FFFF0u
+#define EXPR_SEG1_BASE  0x02E00000u
+#define EXPR_SEG1_MAX   0x03CBFFF0u
+#define EXPR_SEG_GAP    (EXPR_SEG1_BASE - EXPR_SEG0_MAX)
+#define LP_BITS_BASE    0x62000000u
 
 typedef struct {
   size_t next_idx;
@@ -806,11 +811,13 @@ typedef struct {
   uint8_t* mem;
   u32* expr_map;
   u32* name_map;
+  u32* lvl_map;
   u32* expr_ht;
   u32* name_ht;
   uint8_t* name_arena;
   uint8_t* expr_arena;
   uint8_t* lp_bits;
+  const uint8_t* lvl_has_lp;
   uint8_t* meta;
   u32* hashes;
   u32 meta_synced_cnt;
@@ -826,8 +833,26 @@ typedef struct {
   u32 str_ptr;
   u32 name_cnt;
   u32 name_ht_mask;
+  u32 aux_ptr;
   int dirty;
 } CExprState;
+
+static inline u32 c_expr_live_count(u32 cnt) {
+  return (cnt >= EXPR_SEG1_BASE) ? (cnt - EXPR_SEG_GAP) : cnt;
+}
+
+static inline u32 c_alloc_expr_id(ParPass1* st, CExprState* cs) {
+  u32 id = cs->expr_cnt;
+  if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
+    id = EXPR_SEG1_BASE;
+  } else if (__builtin_expect(id >= EXPR_SEG1_MAX, 0)) {
+    st->err_code = 1u;
+    return 0u;
+  }
+  cs->expr_cnt = id + 1u;
+  cs->meta_synced_cnt = cs->expr_cnt;
+  return id;
+}
 
 static inline void c_sync_meta(CExprState* cs) {
   u32 cnt = cs->expr_cnt;
@@ -837,6 +862,10 @@ static inline void c_sync_meta(CExprState* cs) {
   const uint8_t* arena = cs->expr_arena;
   const uint8_t* lp = cs->lp_bits;
   while (i < cnt) {
+    if (__builtin_expect(i == EXPR_SEG0_MAX, 0)) {
+      i = EXPR_SEG1_BASE;
+      if (i >= cnt) break;
+    }
     const u32* node = (const u32*)(arena + (size_t)i * 32u);
     u32 lbr = node[6];
     uint8_t m = (lbr < 63u) ? (uint8_t)lbr : 63u;
@@ -858,6 +887,7 @@ static inline void c_reload_state(ParPass1* st, CExprState* cs) {
   cs->str_ptr = hdr[3];
   cs->name_cnt = hdr[4];
   cs->name_ht_mask = hdr[5];
+  cs->aux_ptr = hdr[6];
   cs->ht_rehash_lim = (cs->ht_mask < 0x3FFFFFFu) ? (cs->ht_mask - (cs->ht_mask >> 2)) : 0xFFFFFFFFu;
   cs->dirty = 0;
   if (cs->meta_synced_cnt < cs->expr_cnt) {
@@ -874,6 +904,7 @@ static inline void c_sync_state(ParPass1* st, CExprState* cs) {
   hdr[3] = cs->str_ptr;
   hdr[4] = cs->name_cnt;
   hdr[5] = cs->name_ht_mask;
+  hdr[6] = cs->aux_ptr;
   w2c_lean__kernel__wasi_par_set_c_state(st->inst, C_STATE_HDR_BASE);
   cs->dirty = 0;
 }
@@ -925,7 +956,7 @@ static inline int c_intern_app(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, 
   }
   u32 h = app_hash_c(fn, arg);
   u32 mask = cs->ht_mask;
-  u32 htag = h & 0xFE000000u;
+  u32 htag = h & 0xFC000000u;
   u32 slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
 
@@ -935,12 +966,10 @@ static inline int c_intern_app(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, 
   for (;;) {
     u32 raw = ht[slot];
     if (raw == 0u) {
-      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-        st->err_code = 1u;
+      res = c_alloc_expr_id(st, cs);
+      if (__builtin_expect(res == 0u, 0)) {
         return 0;
       }
-      res = cs->expr_cnt++;
-      cs->meta_synced_cnt = cs->expr_cnt;
       (*cs->stats_misses)++;
       uint8_t m1 = cs->meta[fn];
       uint8_t m2 = cs->meta[arg];
@@ -967,7 +996,7 @@ static inline int c_intern_app(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, 
       if (mor & 0x40u) {
         cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
       }
-      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+      if (__builtin_expect(c_expr_live_count(cs->expr_cnt) >= cs->ht_rehash_lim, 0)) {
         cs->dirty = 1;
         c_sync_state(st, cs);
         w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
@@ -977,8 +1006,8 @@ static inline int c_intern_app(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, 
       }
       break;
     }
-    if ((raw & 0xFE000000u) == htag) {
-      u32 cur = raw & 0x01FFFFFFu;
+    if ((raw & 0xFC000000u) == htag) {
+      u32 cur = raw & 0x03FFFFFFu;
       const u32* node = (const u32*)(arena + (size_t)cur * 32u);
       if (node[0] == 4u && node[1] == fn && node[2] == arg) {
         (*cs->stats_hits)++;
@@ -1016,7 +1045,7 @@ static inline int c_intern_binder(
   h = hash_mix_c(h, body);
   h = hash_mix_c(h, binfo);
   u32 mask = cs->ht_mask;
-  u32 htag = h & 0xFE000000u;
+  u32 htag = h & 0xFC000000u;
   u32 slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
 
@@ -1026,12 +1055,10 @@ static inline int c_intern_binder(
   for (;;) {
     u32 raw = ht[slot];
     if (raw == 0u) {
-      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-        st->err_code = 1u;
+      res = c_alloc_expr_id(st, cs);
+      if (__builtin_expect(res == 0u, 0)) {
         return 0;
       }
-      res = cs->expr_cnt++;
-      cs->meta_synced_cnt = cs->expr_cnt;
       (*cs->stats_misses)++;
       uint8_t m1 = cs->meta[dom];
       uint8_t m2 = cs->meta[body];
@@ -1058,7 +1085,7 @@ static inline int c_intern_binder(
       if (mor & 0x40u) {
         cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
       }
-      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+      if (__builtin_expect(c_expr_live_count(cs->expr_cnt) >= cs->ht_rehash_lim, 0)) {
         cs->dirty = 1;
         c_sync_state(st, cs);
         w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
@@ -1068,8 +1095,8 @@ static inline int c_intern_binder(
       }
       break;
     }
-    if ((raw & 0xFE000000u) == htag) {
-      u32 cur = raw & 0x01FFFFFFu;
+    if ((raw & 0xFC000000u) == htag) {
+      u32 cur = raw & 0x03FFFFFFu;
       const u32* node = (const u32*)(arena + (size_t)cur * 32u);
       if (node[5] == h && node[0] == tag && node[1] == name && node[2] == dom && node[3] == body && node[4] == binfo) {
         (*cs->stats_hits)++;
@@ -1098,7 +1125,7 @@ static inline int c_intern_const0(ParPass1* st, CExprState* cs, u32 ie, u32 name
   u32 h = hash_mix_c(0x103u, name);
   h = hash_mix_c(h, 0u);
   u32 mask = cs->ht_mask;
-  u32 htag = h & 0xFE000000u;
+  u32 htag = h & 0xFC000000u;
   u32 slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
 
@@ -1108,12 +1135,10 @@ static inline int c_intern_const0(ParPass1* st, CExprState* cs, u32 ie, u32 name
   for (;;) {
     u32 raw = ht[slot];
     if (raw == 0u) {
-      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-        st->err_code = 1u;
+      res = c_alloc_expr_id(st, cs);
+      if (__builtin_expect(res == 0u, 0)) {
         return 0;
       }
-      res = cs->expr_cnt++;
-      cs->meta_synced_cnt = cs->expr_cnt;
       (*cs->stats_misses)++;
       cs->meta[res] = 0u;
       u32* dst = (u32*)(arena + (size_t)res * 32u);
@@ -1125,7 +1150,7 @@ static inline int c_intern_const0(ParPass1* st, CExprState* cs, u32 ie, u32 name
       dst[5] = h;
       dst[6] = 0u;
       dst[7] = 0u;
-      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+      if (__builtin_expect(c_expr_live_count(cs->expr_cnt) >= cs->ht_rehash_lim, 0)) {
         cs->dirty = 1;
         c_sync_state(st, cs);
         w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
@@ -1135,8 +1160,8 @@ static inline int c_intern_const0(ParPass1* st, CExprState* cs, u32 ie, u32 name
       }
       break;
     }
-    if ((raw & 0xFE000000u) == htag) {
-      u32 cur = raw & 0x01FFFFFFu;
+    if ((raw & 0xFC000000u) == htag) {
+      u32 cur = raw & 0x03FFFFFFu;
       const u32* node = (const u32*)(arena + (size_t)cur * 32u);
       if (node[5] == h && node[0] == 3u && node[1] == name && node[3] == 0u) {
         (*cs->stats_hits)++;
@@ -1462,6 +1487,7 @@ static int par_pass1_chunk(
       if (!par_register_parsed(st, &parsed)) {
         return 0;
       }
+      c_reload_state(st, cs);
     } else {
       if (is_mmap) {
         size_t full_len = next_pos - pos;
@@ -1497,12 +1523,14 @@ static int par_pass1_direct(ParPass1* st) {
   cs.mem = st->mem->data;
   cs.expr_map = (u32*)(cs.mem + 0x54000000u);
   cs.name_map = (u32*)(cs.mem + 0x3C000000u);
+  cs.lvl_map = (u32*)(cs.mem + 0x3C800000u);
   cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
   cs.name_ht = (u32*)(cs.mem + 0x04000000u);
   cs.name_arena = cs.mem + 0x02000000u;
   cs.expr_arena = cs.mem + 0x06800000u;
-  cs.lp_bits = cs.mem + 0x37800000u;
-  cs.meta = (uint8_t*)malloc(20971520u);
+  cs.lp_bits = cs.mem + LP_BITS_BASE;
+  cs.lvl_has_lp = cs.mem + 0x37400000u;
+  cs.meta = (uint8_t*)malloc((size_t)EXPR_SEG1_MAX);
   if (!cs.meta) {
     st->err_code = 1u;
     return 0;
@@ -1933,12 +1961,10 @@ static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_
     st->err_code = 12u;
     return 0;
   }
-  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-    st->err_code = 1u;
+  u32 res = c_alloc_expr_id(st, cs);
+  if (__builtin_expect(res == 0u, 0)) {
     return 0;
   }
-  u32 res = cs->expr_cnt++;
-  cs->meta_synced_cnt = cs->expr_cnt;
   u32 h = app_hash_c(fn, arg);
   uint8_t m1 = cs->meta[fn];
   uint8_t m2 = cs->meta[arg];
@@ -1988,12 +2014,10 @@ static inline int c_alloc_binder_noht(
     st->err_code = 12u;
     return 0;
   }
-  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-    st->err_code = 1u;
+  u32 res = c_alloc_expr_id(st, cs);
+  if (__builtin_expect(res == 0u, 0)) {
     return 0;
   }
-  u32 res = cs->expr_cnt++;
-  cs->meta_synced_cnt = cs->expr_cnt;
   u32 h = hash_mix_c(0x100u + tag, name);
   h = hash_mix_c(h, dom);
   h = hash_mix_c(h, body);
@@ -2039,15 +2063,13 @@ static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 
   if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
     if (!c_flush_cmds(st, cs)) return 0;
   }
-  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
-    st->err_code = 1u;
+  u32 res = c_alloc_expr_id(st, cs);
+  if (__builtin_expect(res == 0u, 0)) {
     return 0;
   }
   u32 name = cs->name_map[name_in];
   u32 h = hash_mix_c(0x103u, name);
   h = hash_mix_c(h, 0u);
-  u32 res = cs->expr_cnt++;
-  cs->meta_synced_cnt = cs->expr_cnt;
   cs->meta[res] = 0u;
   cs->hashes[res] = h;
   u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
@@ -2059,6 +2081,64 @@ static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 
   dst[5] = h;
   dst[6] = 0u;
   dst[7] = 0u;
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_alloc_const_us_noht(
+    ParPass1* st, CExprState* cs, u32 ie, u32 name_in, const u32* us, u32 us_len) {
+  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
+    if (!c_flush_cmds(st, cs)) return 0;
+  }
+  u32 name = cs->name_map[name_in];
+  u32 us_off = cs->aux_ptr;
+  u32 next_aux = us_off + (us_len << 2);
+  if (__builtin_expect(next_aux > 0x61FFFFF0u || next_aux < us_off, 0)) {
+    st->err_code = 1u;
+    return 0;
+  }
+  u32* aux_dst = (u32*)(cs->mem + us_off);
+  const u32* lmap = cs->lvl_map;
+  const uint8_t* lhp = cs->lvl_has_lp;
+  u32 h = hash_mix_c(0x103u, name);
+  h = hash_mix_c(h, us_len);
+  u32 has_p = 0u;
+  for (u32 k = 0; k < us_len; ++k) {
+    u32 raw_lv = us[k];
+    if (__builtin_expect(raw_lv >= 1048576u, 0)) {
+      st->err_code = 12u;
+      return 0;
+    }
+    u32 lv = lmap[raw_lv];
+    aux_dst[k] = lv;
+    has_p |= lhp[lv];
+    h = hash_mix_c(h, lv);
+  }
+  u32 res = c_alloc_expr_id(st, cs);
+  if (__builtin_expect(res == 0u, 0)) {
+    return 0;
+  }
+  cs->aux_ptr = next_aux;
+  cs->meta[res] = has_p ? 0x40u : 0u;
+  cs->hashes[res] = h;
+  u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
+  dst[0] = 3u;
+  dst[1] = name;
+  dst[2] = us_off;
+  dst[3] = us_len;
+  dst[4] = 0u;
+  dst[5] = h;
+  dst[6] = 0u;
+  dst[7] = 0u;
+  if (has_p) {
+    cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
+  }
   cs->expr_map[ie] = res;
   if (ie > cs->max_ie) cs->max_ie = ie;
   cs->dirty = 1;
@@ -2227,22 +2307,11 @@ static int mt_merge_chunk(ParPass1* st, CExprState* cs, const MtChunkSlot* sl) {
     } else if (tag == REC_IN_NUM) {
       if (!c_intern_name_num(st, cs, id, r.w1, r.w2)) return 0;
     } else if (tag == REC_CONST_US) {
-      u32 name_in = r.w1;
-      c_sync_state(st, cs);
-      u32 us_len = r.w3;
-      uint8_t* dst = cs->mem + LP_SCRATCH_BASE;
-      const u32* src = sl->extra + r.w2;
-      for (u32 k = 0; k < us_len; ++k) {
-        write_u32_le(dst + (size_t)k * 4u, src[k]);
-      }
-      if (!w2c_lean__kernel__wasi_par_ndj_const(st->inst, id, name_in, LP_SCRATCH_BASE, us_len)) {
-        par_set_err_from_wasm(st);
-        return 0;
-      }
-      c_reload_state(st, cs);
+      if (!c_alloc_const_us_noht(st, cs, id, r.w1, sl->extra + r.w2, r.w3)) return 0;
     } else if (tag == REC_DECL) {
       c_sync_state(st, cs);
       if (!par_register_parsed(st, &sl->decls[id])) return 0;
+      c_reload_state(st, cs);
     } else {
       /* REC_FALLBACK */
       c_sync_state(st, cs);
@@ -2320,6 +2389,10 @@ static void* mt_ht_shard_worker(void* arg) {
   u32 pf_cnt = 0u;
 
   for (u32 id = 1u; id < cnt; ++id) {
+    if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
+      id = EXPR_SEG1_BASE;
+      if (id >= cnt) break;
+    }
     u32 h = hashes[id];
     u32 slot = h & mask;
     if ((slot >> sshift) != sid) continue;
@@ -2333,7 +2406,7 @@ static void* mt_ht_shard_worker(void* arg) {
       if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
         ht_shard_push_ovf(a, oh, oid);
       } else {
-        u32 htag = oh & 0xFE000000u;
+        u32 htag = oh & 0xFC000000u;
         while (oslot < send && ht[oslot] != 0u) oslot++;
         if (__builtin_expect(oslot < send, 1)) {
           ht[oslot] = htag | oid;
@@ -2357,7 +2430,7 @@ static void* mt_ht_shard_worker(void* arg) {
     if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
       ht_shard_push_ovf(a, oh, oid);
     } else {
-      u32 htag = oh & 0xFE000000u;
+      u32 htag = oh & 0xFC000000u;
       while (oslot < send && ht[oslot] != 0u) oslot++;
       if (__builtin_expect(oslot < send, 1)) {
         ht[oslot] = htag | oid;
@@ -2373,20 +2446,21 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
   u32 cnt = cs->expr_cnt;
   if (cnt <= 1u) return 1;
 
+  u32 live_cnt = c_expr_live_count(cnt);
   u32 mask = 0x3FFFFu;
-  while (mask < 0x3FFFFFFu && (mask - (mask >> 2)) <= cnt) {
+  while (mask < 0x3FFFFFFu && (mask - (mask >> 2)) <= live_cnt) {
     mask = (mask << 1) | 1u;
   }
   w2c_lean__kernel__wasi_par_set_expr_ht_mask(st->inst, mask);
   cs->ht_mask = mask;
 
-  int n_shards = (jobs >= 4) ? 4 : 2;
+  int n_shards = (jobs >= 8) ? 8 : ((jobs >= 4) ? 4 : 2);
   u32 total_slots = mask + 1u;
   u32 shard_slots = total_slots / (u32)n_shards;
   u32 shard_shift = (u32)__builtin_ctz(shard_slots);
 
-  HtShardArg args[4];
-  pthread_t tids[4];
+  HtShardArg args[8];
+  pthread_t tids[8];
   memset(args, 0, sizeof(args));
 
   for (int s = 0; s < n_shards; ++s) {
@@ -2420,7 +2494,7 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
       u32 id = args[s].ovf[k].id;
       u32 slot = h & mask;
       if (slot == 0x3FFFFFFu) slot = 0u;
-      u32 htag = h & 0xFE000000u;
+      u32 htag = h & 0xFC000000u;
       while (ht[slot] != 0u) {
         slot = (slot + 1u) & mask;
         if (slot == 0x3FFFFFFu) slot = 0u;
@@ -2436,6 +2510,17 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
   return 1;
 }
 
+typedef struct {
+  const uint8_t* mem;
+  u32 expr_cnt;
+  u32 name_cnt;
+  u32 decl_cnt;
+  u32* deferred_items;
+  size_t n_decls;
+} PrecheckArg;
+
+static void* c_precheck_thread(void* arg);
+
 static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int jobs) {
   if (file_size == 0u) return 1;
 
@@ -2444,13 +2529,15 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   cs.mem = st->mem->data;
   cs.expr_map = (u32*)(cs.mem + 0x54000000u);
   cs.name_map = (u32*)(cs.mem + 0x3C000000u);
+  cs.lvl_map = (u32*)(cs.mem + 0x3C800000u);
   cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
   cs.name_ht = (u32*)(cs.mem + 0x04000000u);
   cs.name_arena = cs.mem + 0x02000000u;
   cs.expr_arena = cs.mem + 0x06800000u;
-  cs.lp_bits = cs.mem + 0x37800000u;
-  cs.meta = (uint8_t*)malloc(20971520u);
-  cs.hashes = (u32*)malloc(20971520u * sizeof(u32));
+  cs.lp_bits = cs.mem + LP_BITS_BASE;
+  cs.lvl_has_lp = cs.mem + 0x37400000u;
+  cs.meta = (uint8_t*)malloc((size_t)EXPR_SEG1_MAX);
+  cs.hashes = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
   if (!cs.meta || !cs.hashes) {
     free(cs.meta);
     free(cs.hashes);
@@ -2513,7 +2600,7 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   pthread_cond_init(&pl.cv_ready, NULL);
 
   int n_parse = (jobs > 1) ? (jobs - 1) : 1;
-  if (n_parse > 3) n_parse = 3;
+  if (n_parse > 4) n_parse = 4;
   if ((size_t)n_parse > num_chunks) n_parse = (int)num_chunks;
 
   pthread_t tids[MAX_JOBS];
@@ -2566,8 +2653,26 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
       c_sync_state(st, &cs);
       c_reload_state(st, &cs);
       uint64_t ht_t0 = st->prof ? monotonic_ns() : 0u;
+      /* Overlap O(1) decl-acyclicity precheck with parallel Expr HT build (100% disjoint memory!) */
+      PrecheckArg pa;
+      pthread_t pre_tid;
+      int pre_started = 0;
+      if (st->deferred.len >= 256u && cs.expr_cnt > 1u) {
+        pa.mem = cs.mem;
+        pa.expr_cnt = cs.expr_cnt;
+        pa.name_cnt = cs.name_cnt;
+        pa.decl_cnt = w2c_lean__kernel__wasi_par_get_decl_cnt(st->inst);
+        pa.deferred_items = st->deferred.items;
+        pa.n_decls = st->deferred.len;
+        if (pthread_create(&pre_tid, NULL, c_precheck_thread, &pa) == 0) {
+          pre_started = 1;
+        }
+      }
       if (!mt_build_expr_ht_sharded(st, &cs, jobs)) {
         ok = 0;
+      }
+      if (pre_started) {
+        pthread_join(pre_tid, NULL);
       }
       if (st->prof) {
         st->ns_ht_build = monotonic_ns() - ht_t0;
@@ -2610,6 +2715,143 @@ static inline size_t claim_guided_chunk(
   }
 }
 
+static void c_precheck_decls_lt_raw(
+    const uint8_t* mem,
+    u32 expr_cnt,
+    u32 name_cnt,
+    u32 decl_cnt,
+    u32* deferred_items,
+    size_t n_decls) {
+  if (n_decls < 256u || expr_cnt <= 1u || name_cnt <= 1u || decl_cnt <= 1u) return;
+
+  u32* name_to_decl = (u32*)calloc((size_t)name_cnt, sizeof(u32));
+  u32* max_dep = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
+  if (!name_to_decl || !max_dep) {
+    free(name_to_decl);
+    free(max_dep);
+    return;
+  }
+
+  const uint8_t* decl_arena = mem + 0x32800000u;
+  const uint8_t* name_arena = mem + 0x02000000u;
+  u32 nat_d = 0u;
+  u32 str_d = 0u;
+  for (u32 d = 1u; d < decl_cnt; ++d) {
+    const u32* dn = (const u32*)(decl_arena + (size_t)d * 64u);
+    u32 nm = dn[1];
+    if (nm < name_cnt) {
+      name_to_decl[nm] = d;
+      if (nat_d == 0u || str_d == 0u) {
+        const u32* nn = (const u32*)(name_arena + (size_t)nm * 16u);
+        if (nn[0] == 1u && nn[1] == 0u) {
+          u32 soff = nn[2];
+          u32 slen = read_u32_le(mem + soff);
+          if (slen == 3u && memcmp(mem + soff + 4u, "Nat", 3) == 0) nat_d = d;
+          else if (slen == 6u && memcmp(mem + soff + 4u, "String", 6) == 0) str_d = d;
+        }
+      }
+    }
+  }
+
+  max_dep[0] = 0u;
+  const uint8_t* expr_arena = mem + 0x06800000u;
+  for (u32 id = 1u; id < expr_cnt; ++id) {
+    if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
+      id = EXPR_SEG1_BASE;
+      if (id >= expr_cnt) break;
+    }
+    const u32* e = (const u32*)(expr_arena + (size_t)id * 32u);
+    u32 tag = e[0];
+    u32 m;
+    if (__builtin_expect(tag == 4u, 1)) {
+      u32 a = e[1], b = e[2];
+      if (__builtin_expect(a < id && b < id, 1)) {
+        u32 ma = max_dep[a], mb = max_dep[b];
+        m = (ma >= mb) ? ma : mb;
+      } else {
+        m = 0xFFFFFFFFu;
+      }
+    } else if (tag == 5u || tag == 6u) {
+      u32 b = e[2], c = e[3];
+      if (__builtin_expect(b < id && c < id, 1)) {
+        u32 mb = max_dep[b], mc = max_dep[c];
+        m = (mb >= mc) ? mb : mc;
+      } else {
+        m = 0xFFFFFFFFu;
+      }
+    } else if (tag == 3u) {
+      u32 nm = e[1];
+      u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
+      m = d ? d : 0xFFFFFFFFu;
+    } else if (tag <= 2u) {
+      m = 0u;
+    } else if (tag == 7u) {
+      u32 b = e[2], c = e[3], d = e[4];
+      if (b < id && c < id && d < id) {
+        u32 mb = max_dep[b], mc = max_dep[c], md = max_dep[d];
+        m = (mb >= mc) ? mb : mc;
+        if (md > m) m = md;
+      } else {
+        m = 0xFFFFFFFFu;
+      }
+    } else if (tag == 8u) {
+      m = nat_d ? nat_d : 0xFFFFFFFFu;
+    } else if (tag == 9u) {
+      m = str_d ? str_d : 0xFFFFFFFFu;
+    } else if (tag == 10u) {
+      u32 nm = e[1], c = e[3];
+      u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
+      if (d && c < id) {
+        u32 mc = max_dep[c];
+        m = (d >= mc) ? d : mc;
+      } else {
+        m = 0xFFFFFFFFu;
+      }
+    } else if (tag == 11u) {
+      u32 a = e[1];
+      m = (a < id) ? max_dep[a] : 0xFFFFFFFFu;
+    } else {
+      m = 0xFFFFFFFFu;
+    }
+    max_dep[id] = m;
+  }
+
+  for (size_t i = 0; i < n_decls; ++i) {
+    u32 did = deferred_items[i];
+    const u32* dn = (const u32*)(decl_arena + (size_t)did * 64u);
+    u32 kind = dn[0];
+    if (kind != 2u) {
+      u32 ty = dn[4], val = dn[5];
+      if (ty < expr_cnt && val < expr_cnt &&
+          max_dep[ty] < did && max_dep[val] < did) {
+        deferred_items[i] = did | 0x80000000u;
+      }
+    }
+  }
+
+  free(name_to_decl);
+  free(max_dep);
+}
+
+static void* c_precheck_thread(void* arg) {
+  PrecheckArg* a = (PrecheckArg*)arg;
+  c_precheck_decls_lt_raw(a->mem, a->expr_cnt, a->name_cnt, a->decl_cnt, a->deferred_items, a->n_decls);
+  return NULL;
+}
+
+static void c_precheck_decls_lt(
+    w2c_lean__kernel__wasi* inst,
+    const uint8_t* mem,
+    u32 expr_cnt,
+    u32* deferred_items,
+    size_t n_decls) {
+  if (n_decls < 256u || expr_cnt <= 1u) return;
+  w2c_lean__kernel__wasi_par_get_c_state(inst, C_STATE_HDR_BASE);
+  u32 name_cnt = read_u32_le(mem + C_STATE_HDR_BASE + 16u);
+  u32 decl_cnt = w2c_lean__kernel__wasi_par_get_decl_cnt(inst);
+  c_precheck_decls_lt_raw(mem, expr_cnt, name_cnt, decl_cnt, deferred_items, n_decls);
+}
+
 static u32 run_worker(
     w2c_lean__kernel__wasi* inst,
     const u32* decls,
@@ -2645,12 +2887,14 @@ static u32 run_worker(
       size_t rend = n_decls - base;
       for (size_t i = rbase; i < rend; ++i) {
         uint64_t dt0 = prof ? monotonic_ns() : 0u;
-        u32 ok = w2c_lean__kernel__wasi_par_verify_decl(inst, decls[i]);
+        u32 raw_id = decls[i];
+        u32 did = raw_id & 0x7FFFFFFFu;
+        u32 ok = w2c_lean__kernel__wasi_par_verify_decl_ex(inst, did, raw_id >> 31);
         if (prof) {
           uint64_t dt = monotonic_ns() - dt0;
           if (dt > max_decl_ns) {
             max_decl_ns = dt;
-            max_decl_id = decls[i];
+            max_decl_id = did;
           }
           done++;
         }
@@ -2675,7 +2919,8 @@ static u32 run_worker(
         end = n_decls;
       }
       for (size_t i = base; i < end; ++i) {
-        if (!w2c_lean__kernel__wasi_par_verify_decl(inst, decls[i])) {
+        u32 raw_id = decls[i];
+        if (!w2c_lean__kernel__wasi_par_verify_decl_ex(inst, raw_id & 0x7FFFFFFFu, raw_id >> 31)) {
           u32 err = w2c_lean__kernel__wasi_check_canaries(inst)
                         ? w2c_lean__kernel__wasi_get_error(inst)
                         : 99u;
@@ -2783,6 +3028,9 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
   /* Record Expr arena high-water mark so Phase 2 workers reclaim cleanly without thrashing caches */
   u32 p1_exprs = w2c_lean__kernel__wasi_expr_mark(inst);
   u32 p1_aux = w2c_lean__kernel__wasi_aux_mark(inst);
+  if (!mapped_file) {
+    c_precheck_decls_lt(inst, mem->data, p1_exprs, st.deferred.items, st.deferred.len);
+  }
   w2c_lean__kernel__wasi_par_set_phase2_base(inst);
 
   /* Pass 2: verify all deferred Def/Thm/Opaque declarations in parallel across fork() COW workers */

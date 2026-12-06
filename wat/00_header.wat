@@ -3,15 +3,19 @@
   ;;                 Bump Allocators & Canaries
   ;; ===========================================================================
 
-  ;; 1,472 MiB = 23,552 pages of 64 KiB (demand-paged virtual memory on Linux)
-  (memory (export "memory") 23552 32768)
+  ;; 2,048 MiB = 32,768 pages of 64 KiB (demand-paged virtual memory on Linux)
+  ;;   0x06800000..0x327FFFF0 : Expr Arena Seg 0 (704 MiB, 23,068,655 Exprs, id < 0x015FFFF0)
+  ;;   0x5C000000..0x61FFFFF0 : Aux List Arena   (96 MiB)
+  ;;   0x62000000..0x627FFFF0 : expr_has_lp bits (8 MiB, 67,108,864 bits)
+  ;;   0x62800000..0x7FFFFFF0 : Expr Arena Seg 1 (472 MiB, 15,466,480 Exprs, id in [0x02E00000, 0x03CBFFF0))
+  (memory (export "memory") 32768 32768)
 
   ;; Arena pointers & counters
   (global $g_str_ptr      (mut i32) (i32.const 0x00010000))
   (global $g_name_cnt     (mut i32) (i32.const 1))          ;; 0 = Name.anonymous
   (global $g_level_cnt    (mut i32) (i32.const 1))          ;; 0 = Level.zero
   (global $g_expr_cnt     (mut i32) (i32.const 1))          ;; 0 = NULL; valid >= 1
-  (global $g_aux_ptr      (mut i32) (i32.const 0x2E800000))
+  (global $g_aux_ptr      (mut i32) (i32.const 0x5C000000))
   (global $g_decl_cnt     (mut i32) (i32.const 1))          ;; 0 = NULL; valid >= 1
   (global $g_lctx_sp      (mut i32) (i32.const 0))          ;; fvar_id = 1..g_lctx_sp
   (global $g_lctx_gen     (mut i32) (i32.const 1))          ;; monotonic gen bumped on lctx_push
@@ -75,7 +79,6 @@
     (i32.store (i32.const 0x04FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x05FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x067FFFFC) (i32.const 0xDEADBEEF))
-    (i32.store (i32.const 0x2E7FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x327FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x347FFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x34FFFFFC) (i32.const 0xDEADBEEF))
@@ -86,6 +89,9 @@
     (i32.store (i32.const 0x41FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x53FFFFFC) (i32.const 0xDEADBEEF))
     (i32.store (i32.const 0x5BFFFFFC) (i32.const 0xDEADBEEF))
+    (i32.store (i32.const 0x61FFFFFC) (i32.const 0xDEADBEEF))
+    (i32.store (i32.const 0x627FFFFC) (i32.const 0xDEADBEEF))
+    (i32.store (i32.const 0x7FFFFFFC) (i32.const 0xDEADBEEF))
   )
 
   (func $check_canaries (result i32)
@@ -95,7 +101,6 @@
     (if (i32.ne (i32.load (i32.const 0x04FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x05FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x067FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
-    (if (i32.ne (i32.load (i32.const 0x2E7FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x327FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x347FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x34FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
@@ -106,6 +111,9 @@
     (if (i32.ne (i32.load (i32.const 0x41FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x53FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (if (i32.ne (i32.load (i32.const 0x5BFFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 0x61FFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 0x627FFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
+    (if (i32.ne (i32.load (i32.const 0x7FFFFFFC)) (i32.const 0xDEADBEEF)) (then (return (i32.const 0))))
     (i32.const 1)
   )
 
@@ -122,7 +130,7 @@
     (global.set $g_name_cnt    (i32.const 1))
     (global.set $g_level_cnt   (i32.const 1))
     (global.set $g_expr_cnt    (i32.const 1))
-    (global.set $g_aux_ptr     (i32.const 0x2E800000))
+    (global.set $g_aux_ptr     (i32.const 0x5C000000))
     (global.set $g_decl_cnt    (i32.const 1))
     (global.set $g_lctx_sp     (i32.const 0))
     (global.set $g_lctx_gen    (i32.const 1))
@@ -156,6 +164,7 @@
         (memory.fill (i32.const 0x34800000) (i32.const 0) (local.get $sz))
 
         (memory.fill (i32.const 0x35000000) (i32.const 0) (i32.const 0x03FFFFFC))
+        (memory.fill (i32.const 0x62000000) (i32.const 0) (i32.const 0x007FFFFC))
       )
     )
     ;; Reset dynamic hash table masks to initial sizes
@@ -213,7 +222,7 @@
     (local $next i32)
     (local.set $ptr (global.get $g_aux_ptr))
     (local.set $next (i32.add (local.get $ptr) (i32.shl (local.get $count_u32) (i32.const 2))))
-    (if (i32.gt_u (local.get $next) (i32.const 0x327FFFF0))
+    (if (i32.gt_u (local.get $next) (i32.const 0x61FFFFF0))
       (then
         (call $set_error (i32.const 1) (local.get $ptr) (local.get $count_u32))
         (return (i32.const 0))
