@@ -118,14 +118,30 @@
     (i32.load (i32.add (i32.const 0x06800018) (i32.shl (local.get $e) (i32.const 5))))
   )
 
+  ;; Leaf BVar substitution helper for closed-arg instantiation
+  (func $r2_subst_bvar_leaf (param $e i32) (param $idx i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (result i32)
+    (local $k i32)
+    (if (i32.lt_u (local.get $idx) (local.get $depth))
+      (then (return (local.get $e)))
+    )
+    (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
+    (if (i32.lt_u (local.get $k) (local.get $n))
+      (then
+        (return
+          (i32.load
+            (i32.add (local.get $args_ptr)
+              (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
+      )
+    )
+    (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n)))
+  )
+
   ;; Self-contained batch instantiation for closed args (lbr == 0 for all args[0..n-1]).
   ;; Substitutes BVar(depth + k) -> args[n - 1 - k] for 0 <= k < n, shifts BVar >= depth + n down by n.
-  ;; Recursive memoized instantiation for closed args (uses 64 KiB L2 Subst Cache 0x38000000)
+  ;; Recursive memoized instantiation for closed args (uses 512 KiB L2 Subst Cache 0x38000000)
   (func $r2_inst_rev_closed_rec (param $e i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (param $epoch i32) (result i32)
     (local $eaddr i32)
     (local $tag i32)
-    (local $idx i32)
-    (local $k i32)
     (local $a i32)
     (local $b i32)
     (local $c i32)
@@ -146,21 +162,7 @@
     ;; BVar (0) — leaf, no cache needed
     (if (i32.eqz (local.get $tag))
       (then
-        (local.set $idx (i32.load offset=4 (local.get $eaddr)))
-        (if (i32.lt_u (local.get $idx) (local.get $depth))
-          (then (return (local.get $e)))
-        )
-        (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-        (if (i32.lt_u (local.get $k) (local.get $n))
-          (then
-            (return
-              (i32.load
-                (i32.add
-                  (local.get $args_ptr)
-                  (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-          )
-        )
-        (return (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n))))
+        (return (call $r2_subst_bvar_leaf (local.get $e) (i32.load offset=4 (local.get $eaddr)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
       )
     )
 
@@ -189,59 +191,27 @@
           (local.set $a (i32.load offset=4 (local.get $eaddr)))
           (local.set $b (i32.load offset=8 (local.get $eaddr)))
           (local.set $d (i32.shl (local.get $a) (i32.const 5)))
-          (if (i32.le_u (i32.load offset=0x06800018 (local.get $d)) (local.get $depth))
-            (then (local.set $r1 (local.get $a)))
-            (else
-              (if (i32.eqz (i32.load offset=0x06800000 (local.get $d)))
-                (then
-                  (local.set $idx (i32.load offset=0x06800004 (local.get $d)))
-                  (if (i32.lt_u (local.get $idx) (local.get $depth))
-                    (then (local.set $r1 (local.get $a)))
-                    (else
-                      (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-                      (if (i32.lt_u (local.get $k) (local.get $n))
-                        (then
-                          (local.set $r1
-                            (i32.load
-                              (i32.add (local.get $args_ptr)
-                                (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-                        )
-                        (else (local.set $r1 (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n)))))
-                      )
-                    )
-                  )
+          (local.set $r1
+            (if (result i32) (i32.le_u (i32.load offset=0x06800018 (local.get $d)) (local.get $depth))
+              (then (local.get $a))
+              (else
+                (if (result i32) (i32.eqz (i32.load offset=0x06800000 (local.get $d)))
+                  (then (call $r2_subst_bvar_leaf (local.get $a) (i32.load offset=0x06800004 (local.get $d)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
+                  (else (call $r2_inst_rev_closed_rec (local.get $a) (local.get $args_ptr) (local.get $n) (local.get $depth) (local.get $epoch)))
                 )
-                (else (local.set $r1 (call $r2_inst_rev_closed_rec (local.get $a) (local.get $args_ptr) (local.get $n) (local.get $depth) (local.get $epoch))))
               )
-            )
-          )
+            ))
           (local.set $d (i32.shl (local.get $b) (i32.const 5)))
-          (if (i32.le_u (i32.load offset=0x06800018 (local.get $d)) (local.get $depth))
-            (then (local.set $r2 (local.get $b)))
-            (else
-              (if (i32.eqz (i32.load offset=0x06800000 (local.get $d)))
-                (then
-                  (local.set $idx (i32.load offset=0x06800004 (local.get $d)))
-                  (if (i32.lt_u (local.get $idx) (local.get $depth))
-                    (then (local.set $r2 (local.get $b)))
-                    (else
-                      (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-                      (if (i32.lt_u (local.get $k) (local.get $n))
-                        (then
-                          (local.set $r2
-                            (i32.load
-                              (i32.add (local.get $args_ptr)
-                                (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-                        )
-                        (else (local.set $r2 (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n)))))
-                      )
-                    )
-                  )
+          (local.set $r2
+            (if (result i32) (i32.le_u (i32.load offset=0x06800018 (local.get $d)) (local.get $depth))
+              (then (local.get $b))
+              (else
+                (if (result i32) (i32.eqz (i32.load offset=0x06800000 (local.get $d)))
+                  (then (call $r2_subst_bvar_leaf (local.get $b) (i32.load offset=0x06800004 (local.get $d)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
+                  (else (call $r2_inst_rev_closed_rec (local.get $b) (local.get $args_ptr) (local.get $n) (local.get $depth) (local.get $epoch)))
                 )
-                (else (local.set $r2 (call $r2_inst_rev_closed_rec (local.get $b) (local.get $args_ptr) (local.get $n) (local.get $depth) (local.get $epoch))))
               )
-            )
-          )
+            ))
           (local.set $res
             (if (result i32) (i32.and (i32.eq (local.get $r1) (local.get $a)) (i32.eq (local.get $r2) (local.get $b)))
               (then (local.get $e))
@@ -341,8 +311,6 @@
   (func $r2_inst_rev_closed (param $e i32) (param $args_ptr i32) (param $n i32) (param $depth i32) (result i32)
     (local $eaddr i32)
     (local $tag i32)
-    (local $idx i32)
-    (local $k i32)
     (local $r1 i32)
     (local $r2 i32)
     (local $o1 i32)
@@ -355,21 +323,7 @@
     ;; Leaf BVar fast-path (no epoch bump)
     (if (i32.eqz (local.get $tag))
       (then
-        (local.set $idx (i32.load offset=4 (local.get $eaddr)))
-        (if (i32.lt_u (local.get $idx) (local.get $depth))
-          (then (return (local.get $e)))
-        )
-        (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-        (if (i32.lt_u (local.get $k) (local.get $n))
-          (then
-            (return
-              (i32.load
-                (i32.add
-                  (local.get $args_ptr)
-                  (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-          )
-        )
-        (return (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n))))
+        (return (call $r2_subst_bvar_leaf (local.get $e) (i32.load offset=4 (local.get $eaddr)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
       )
     )
     ;; Shallow App fast-path: both children are closed (lbr <= depth) or BVar (zero epoch bump, zero Subst Cache)
@@ -387,40 +341,12 @@
           (then
             (if (i32.gt_u (i32.load offset=0x06800018 (local.get $o1)) (local.get $depth))
               (then
-                (local.set $idx (i32.load offset=0x06800004 (local.get $o1)))
-                (if (i32.ge_u (local.get $idx) (local.get $depth))
-                  (then
-                    (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-                    (if (i32.lt_u (local.get $k) (local.get $n))
-                      (then
-                        (local.set $r1
-                          (i32.load
-                            (i32.add (local.get $args_ptr)
-                              (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-                      )
-                      (else (local.set $r1 (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n)))))
-                    )
-                  )
-                )
+                (local.set $r1 (call $r2_subst_bvar_leaf (local.get $r1) (i32.load offset=0x06800004 (local.get $o1)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
               )
             )
             (if (i32.gt_u (i32.load offset=0x06800018 (local.get $o2)) (local.get $depth))
               (then
-                (local.set $idx (i32.load offset=0x06800004 (local.get $o2)))
-                (if (i32.ge_u (local.get $idx) (local.get $depth))
-                  (then
-                    (local.set $k (i32.sub (local.get $idx) (local.get $depth)))
-                    (if (i32.lt_u (local.get $k) (local.get $n))
-                      (then
-                        (local.set $r2
-                          (i32.load
-                            (i32.add (local.get $args_ptr)
-                              (i32.shl (i32.sub (i32.sub (local.get $n) (i32.const 1)) (local.get $k)) (i32.const 2)))))
-                      )
-                      (else (local.set $r2 (call $expr_mk_bvar (i32.sub (local.get $idx) (local.get $n)))))
-                    )
-                  )
-                )
+                (local.set $r2 (call $r2_subst_bvar_leaf (local.get $r2) (i32.load offset=0x06800004 (local.get $o2)) (local.get $args_ptr) (local.get $n) (local.get $depth)))
               )
             )
             (return (call $expr_mk_app (local.get $r1) (local.get $r2)))
@@ -845,6 +771,59 @@
     (i32.const 1)
   )
 
+  (func $r2_spa_push3 (param $a i32) (param $b i32) (param $c i32) (result i32)
+    (local $sp i32)
+    (local.set $sp (global.get $g_sp_a))
+    (if (i32.gt_u (i32.add (local.get $sp) (i32.const 12)) (i32.const 0x3AFFFFF0))
+      (then
+        (call $set_error (i32.const 13) (local.get $sp) (local.get $a))
+        (return (i32.const 0))
+      )
+    )
+    (i32.store (local.get $sp) (local.get $a))
+    (i32.store offset=4 (local.get $sp) (local.get $b))
+    (i32.store offset=8 (local.get $sp) (local.get $c))
+    (global.set $g_sp_a (i32.add (local.get $sp) (i32.const 12)))
+    (i32.const 1)
+  )
+
+  ;; Unwind App/MData spine onto Work Stack A; returns head ExprId, or -1 on stack overflow.
+  (func $r2_unwind_app_spa (param $cur i32) (result i32)
+    (local $tag i32)
+    (block $done
+      (loop $lp
+        (local.set $tag (call $r2_expr_tag (local.get $cur)))
+        (if (i32.eq (local.get $tag) (i32.const 11)) ;; MData
+          (then (local.set $cur (call $r2_expr_a (local.get $cur))) (br $lp))
+        )
+        (if (i32.eq (local.get $tag) (i32.const 4)) ;; App
+          (then
+            (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $cur))))
+              (then (return (i32.const -1)))
+            )
+            (local.set $cur (call $r2_expr_a (local.get $cur)))
+            (br $lp)
+          )
+        )
+        (br $done)
+      )
+    )
+    (local.get $cur)
+  )
+
+  ;; Rebuild App spine from Work Stack A down to $base_sp
+  (func $r2_rebuild_app (param $cur i32) (param $base_sp i32) (result i32)
+    (block $done
+      (loop $lp
+        (br_if $done (i32.le_u (global.get $g_sp_a) (local.get $base_sp)))
+        (global.set $g_sp_a (i32.sub (global.get $g_sp_a) (i32.const 4)))
+        (local.set $cur (call $expr_mk_app (local.get $cur) (i32.load (global.get $g_sp_a))))
+        (br $lp)
+      )
+    )
+    (local.get $cur)
+  )
+
   ;; ---------------------------------------------------------------------------
   ;; String & Name comparison helpers (zero allocation)
   ;; ---------------------------------------------------------------------------
@@ -1242,38 +1221,62 @@
       (call $r2_lit_str_to_list (local.get $lit_str)))
   )
 
-  ;; Store a closed expr -> result entry into the 2-way WHNF cache (0x35000000)
-  (func $r2_whnf_cache_put_closed (param $e i32) (param $res i32)
+  ;; Store an (e, ctx_key) -> res entry into the 2-way WHNF cache (0x35000000)
+  (func $r2_whnf_cache_store (param $e i32) (param $res i32) (param $ctx_key i32)
     (local $epoch i32)
     (local $h i32)
-    (local $set_idx i32)
     (local $slot0 i32)
     (local $slot1 i32)
-    (if (i32.or (i32.eqz (local.get $e)) (i32.eq (local.get $e) (local.get $res)))
-      (then (return))
-    )
-    (if (i32.and (call $r2_expr_flags (local.get $e)) (i32.const 1))
-      (then (return))
-    )
+    (local $dst i32)
     (local.set $epoch (call $cache_epoch_for (local.get $e) (local.get $res)))
-    (local.set $h (i32.mul (local.get $e) (i32.const 0x9E3779B1)))
-    (local.set $set_idx (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0xFFFF)))
-    (local.set $slot0 (i32.add (i32.const 0x35000000) (i32.shl (local.get $set_idx) (i32.const 5))))
+    (local.set $h
+      (i32.xor
+        (i32.mul (local.get $e) (i32.const 0x9E3779B1))
+        (i32.mul (local.get $ctx_key) (i32.const 0x85EBCA6B))))
+    (local.set $slot0
+      (i32.add (i32.const 0x35000000)
+        (i32.shl (i32.and (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16))) (i32.const 0xFFFF)) (i32.const 5))))
     (local.set $slot1 (i32.add (local.get $slot0) (i32.const 16)))
-    (if (i32.eqz (call $cache_epoch_valid (i32.load (i32.add (local.get $slot0) (i32.const 8)))))
-      (then
-        (i32.store (local.get $slot0) (local.get $e))
-        (i32.store (i32.add (local.get $slot0) (i32.const 4)) (local.get $res))
-        (i32.store (i32.add (local.get $slot0) (i32.const 8)) (local.get $epoch))
-        (i32.store (i32.add (local.get $slot0) (i32.const 12)) (i32.const 0))
-      )
+    (if (i32.eqz (call $cache_epoch_valid (i32.load offset=8 (local.get $slot0))))
+      (then (local.set $dst (local.get $slot0)))
       (else
-        (i32.store (local.get $slot1) (local.get $e))
-        (i32.store (i32.add (local.get $slot1) (i32.const 4)) (local.get $res))
-        (i32.store (i32.add (local.get $slot1) (i32.const 8)) (local.get $epoch))
-        (i32.store (i32.add (local.get $slot1) (i32.const 12)) (i32.const 0))
+        (if (i32.eqz (call $cache_epoch_valid (i32.load offset=8 (local.get $slot1))))
+          (then (local.set $dst (local.get $slot1)))
+          (else
+            (i64.store (local.get $slot1) (i64.load (local.get $slot0)))
+            (i64.store offset=8 (local.get $slot1) (i64.load offset=8 (local.get $slot0)))
+            (local.set $dst (local.get $slot0))
+          )
+        )
       )
     )
+    (i32.store (local.get $dst) (local.get $e))
+    (i32.store offset=4 (local.get $dst) (local.get $res))
+    (i32.store offset=8 (local.get $dst) (local.get $epoch))
+    (i32.store offset=12 (local.get $dst) (local.get $ctx_key))
+  )
+
+  ;; Dispatch binary Nat.* op (3..16) on two concrete LitNat exprs
+  (func $r2_apply_nat_binop (param $op i32) (param $na1 i32) (param $na2 i32) (result i32)
+    (if (i32.eq (local.get $op) (i32.const 3))  (then (return (call $nat_add (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 4))  (then (return (call $nat_sub (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 5))  (then (return (call $nat_mul (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 6))  (then (return (call $nat_div (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 7))  (then (return (call $nat_mod (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 8))  (then (return (call $nat_pow (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 9))  (then (return (call $nat_gcd (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 10))
+      (then (return (call $expr_mk_const (call $r2_get_bool_name (call $nat_beq (local.get $na1) (local.get $na2))) (i32.const 0) (i32.const 0))))
+    )
+    (if (i32.eq (local.get $op) (i32.const 11))
+      (then (return (call $expr_mk_const (call $r2_get_bool_name (call $nat_ble (local.get $na1) (local.get $na2))) (i32.const 0) (i32.const 0))))
+    )
+    (if (i32.eq (local.get $op) (i32.const 12)) (then (return (call $nat_land (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 13)) (then (return (call $nat_lor (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 14)) (then (return (call $nat_xor (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 15)) (then (return (call $nat_shift_left (local.get $na1) (local.get $na2)))))
+    (if (i32.eq (local.get $op) (i32.const 16)) (then (return (call $nat_shift_right (local.get $na1) (local.get $na2)))))
+    (i32.const 0)
   )
 
   ;; ---------------------------------------------------------------------------
@@ -1318,9 +1321,7 @@
         )
         (if (local.get $succ_k)
           (then
-            (if (i32.eqz (call $r2_spa_push (i32.const 1))) (then (br $fail)))
-            (if (i32.eqz (call $r2_spa_push (i32.const 1))) (then (br $fail)))
-            (if (i32.eqz (call $r2_spa_push (local.get $succ_k))) (then (br $fail)))
+            (br_if $fail (i32.eqz (call $r2_spa_push3 (i32.const 1) (i32.const 1) (local.get $succ_k))))
           )
         )
 
@@ -1355,9 +1356,7 @@
                     (local.set $op (call $red_match_nat_op (call $r2_expr_a (local.get $f1))))
                     (if (i32.and (i32.ge_u (local.get $op) (i32.const 1)) (i32.le_u (local.get $op) (i32.const 2)))
                       (then
-                        (if (i32.eqz (call $r2_spa_push (i32.const 1))) (then (br $fail)))
-                        (if (i32.eqz (call $r2_spa_push (local.get $op))) (then (br $fail)))
-                        (if (i32.eqz (call $r2_spa_push (i32.const 1))) (then (br $fail)))
+                        (br_if $fail (i32.eqz (call $r2_spa_push3 (i32.const 1) (local.get $op) (i32.const 1))))
                         (local.set $cur (call $r2_expr_b (local.get $cur)))
                         (br $eval)
                       )
@@ -1380,9 +1379,7 @@
                                            (i32.ne (local.get $op) (i32.const 11))))
                               (then
                                 ;; Push (BIN_LEFT=2, op, arg2) and evaluate arg1
-                                (if (i32.eqz (call $r2_spa_push (i32.const 2))) (then (br $fail)))
-                                (if (i32.eqz (call $r2_spa_push (local.get $op))) (then (br $fail)))
-                                (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $cur)))) (then (br $fail)))
+                                (br_if $fail (i32.eqz (call $r2_spa_push3 (i32.const 2) (local.get $op) (call $r2_expr_b (local.get $cur)))))
                                 (local.set $cur (call $r2_expr_b (local.get $f1)))
                                 (br $eval)
                               )
@@ -1405,7 +1402,11 @@
         (loop $apply
           (if (i32.le_u (global.get $g_sp_a) (local.get $sp0))
             (then
-              (call $r2_whnf_cache_put_closed (local.get $e) (local.get $val))
+              (if (i32.and
+                    (i32.and (i32.ne (local.get $e) (i32.const 0)) (i32.ne (local.get $e) (local.get $val)))
+                    (i32.eqz (i32.and (call $r2_expr_flags (local.get $e)) (i32.const 1))))
+                (then (call $r2_whnf_cache_store (local.get $e) (local.get $val) (i32.const 0)))
+              )
               (global.set $g_r2_in_red_nat (local.get $old_in))
               (return (local.get $val))
             )
@@ -1413,8 +1414,8 @@
           (local.set $fp (i32.sub (global.get $g_sp_a) (i32.const 12)))
           (global.set $g_sp_a (local.get $fp))
           (local.set $kind    (i32.load (local.get $fp)))
-          (local.set $op      (i32.load (i32.add (local.get $fp) (i32.const 4))))
-          (local.set $payload (i32.load (i32.add (local.get $fp) (i32.const 8))))
+          (local.set $op      (i32.load offset=4 (local.get $fp)))
+          (local.set $payload (i32.load offset=8 (local.get $fp)))
 
           ;; UNARY (1): op=1 -> add payload (coalesced Nat.succ^k), op=2 -> nat_pred
           (if (i32.eq (local.get $kind) (i32.const 1))
@@ -1436,27 +1437,14 @@
           ;; BIN_LEFT (2): finished arg1=$val, now push (BIN_RIGHT=3, op, na1=$val) and eval arg2=$payload
           (if (i32.eq (local.get $kind) (i32.const 2))
             (then
-              (if (i32.eqz (call $r2_spa_push (i32.const 3))) (then (br $fail)))
-              (if (i32.eqz (call $r2_spa_push (local.get $op))) (then (br $fail)))
-              (if (i32.eqz (call $r2_spa_push (local.get $val))) (then (br $fail)))
+              (br_if $fail (i32.eqz (call $r2_spa_push3 (i32.const 3) (local.get $op) (local.get $val))))
               (local.set $cur (local.get $payload))
               (br $eval)
             )
           )
 
           ;; BIN_RIGHT (3): na1=$payload, na2=$val
-          (if (i32.eq (local.get $op) (i32.const 3))  (then (local.set $val (call $nat_add (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 4))  (then (local.set $val (call $nat_sub (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 5))  (then (local.set $val (call $nat_mul (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 6))  (then (local.set $val (call $nat_div (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 7))  (then (local.set $val (call $nat_mod (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 8))  (then (local.set $val (call $nat_pow (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 9))  (then (local.set $val (call $nat_gcd (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 12)) (then (local.set $val (call $nat_land (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 13)) (then (local.set $val (call $nat_lor (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 14)) (then (local.set $val (call $nat_xor (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 15)) (then (local.set $val (call $nat_shift_left (local.get $payload) (local.get $val)))))
-          (if (i32.eq (local.get $op) (i32.const 16)) (then (local.set $val (call $nat_shift_right (local.get $payload) (local.get $val)))))
+          (local.set $val (call $r2_apply_nat_binop (local.get $op) (local.get $payload) (local.get $val)))
           (br_if $fail (i32.eqz (local.get $val)))
           (br $apply)
         )
@@ -1477,35 +1465,7 @@
     (if (i32.eqz (local.get $na1)) (then (return (i32.const 0))))
     (local.set $na2 (call $red_to_lit_nat (local.get $a2)))
     (if (i32.eqz (local.get $na2)) (then (return (i32.const 0))))
-    (if (i32.eq (local.get $nat_op) (i32.const 3))  (then (return (call $nat_add (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 4))  (then (return (call $nat_sub (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 5))  (then (return (call $nat_mul (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 6))  (then (return (call $nat_div (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 7))  (then (return (call $nat_mod (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 8))  (then (return (call $nat_pow (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 9))  (then (return (call $nat_gcd (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 10))
-      (then
-        (return
-          (call $expr_mk_const
-            (call $r2_get_bool_name (call $nat_beq (local.get $na1) (local.get $na2)))
-            (i32.const 0) (i32.const 0)))
-      )
-    )
-    (if (i32.eq (local.get $nat_op) (i32.const 11))
-      (then
-        (return
-          (call $expr_mk_const
-            (call $r2_get_bool_name (call $nat_ble (local.get $na1) (local.get $na2)))
-            (i32.const 0) (i32.const 0)))
-      )
-    )
-    (if (i32.eq (local.get $nat_op) (i32.const 12)) (then (return (call $nat_land (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 13)) (then (return (call $nat_lor (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 14)) (then (return (call $nat_xor (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 15)) (then (return (call $nat_shift_left (local.get $na1) (local.get $na2)))))
-    (if (i32.eq (local.get $nat_op) (i32.const 16)) (then (return (call $nat_shift_right (local.get $na1) (local.get $na2)))))
-    (i32.const 0)
+    (call $r2_apply_nat_binop (local.get $nat_op) (local.get $na1) (local.get $na2))
   )
 
   ;; ---------------------------------------------------------------------------
@@ -1521,14 +1481,14 @@
     (if (i32.eq (local.get $tag) (i32.const 1)) (then (return (i32.const 1))))
     (if (i32.eq (local.get $tag) (i32.const 2))
       (then
-        (if (call $r2_level_is_nonzero (i32.load (i32.add (local.get $addr) (i32.const 4))))
+        (if (call $r2_level_is_nonzero (i32.load offset=4 (local.get $addr)))
           (then (return (i32.const 1)))
         )
-        (return (call $r2_level_is_nonzero (i32.load (i32.add (local.get $addr) (i32.const 8)))))
+        (return (call $r2_level_is_nonzero (i32.load offset=8 (local.get $addr))))
       )
     )
     (if (i32.eq (local.get $tag) (i32.const 3))
-      (then (return (call $r2_level_is_nonzero (i32.load (i32.add (local.get $addr) (i32.const 8))))))
+      (then (return (call $r2_level_is_nonzero (i32.load offset=8 (local.get $addr)))))
     )
     (i32.const 0)
   )
@@ -1550,7 +1510,7 @@
         (br_if $s1_done (i32.eqz (local.get $l1)))
         (local.set $a1 (i32.add (i32.const 0x05000000) (i32.shl (local.get $l1) (i32.const 4))))
         (br_if $s1_done (i32.ne (i32.load (local.get $a1)) (i32.const 1)))
-        (local.set $l1 (i32.load (i32.add (local.get $a1) (i32.const 4))))
+        (local.set $l1 (i32.load offset=4 (local.get $a1)))
         (local.set $o1 (i32.add (local.get $o1) (i32.const 1)))
         (br $s1)
       )
@@ -1562,7 +1522,7 @@
         (br_if $s2_done (i32.eqz (local.get $l2)))
         (local.set $a2 (i32.add (i32.const 0x05000000) (i32.shl (local.get $l2) (i32.const 4))))
         (br_if $s2_done (i32.ne (i32.load (local.get $a2)) (i32.const 1)))
-        (local.set $l2 (i32.load (i32.add (local.get $a2) (i32.const 4))))
+        (local.set $l2 (i32.load offset=4 (local.get $a2)))
         (local.set $o2 (i32.add (local.get $o2) (i32.const 1)))
         (br $s2)
       )
@@ -1589,21 +1549,21 @@
         (if (i32.eqz
               (call $r2_level_is_geq_off
                 (local.get $l1) (local.get $o1)
-                (i32.load (i32.add (local.get $a2) (i32.const 4))) (local.get $o2)))
+                (i32.load offset=4 (local.get $a2)) (local.get $o2)))
           (then (return (i32.const 0)))
         )
         (return
           (call $r2_level_is_geq_off
             (local.get $l1) (local.get $o1)
-            (i32.load (i32.add (local.get $a2) (i32.const 8))) (local.get $o2)))
+            (i32.load offset=8 (local.get $a2)) (local.get $o2)))
       )
     )
 
     ;; l2 == IMax(x2, y2)
     (if (i32.eq (local.get $t2) (i32.const 3))
       (then
-        (local.set $x2 (i32.load (i32.add (local.get $a2) (i32.const 4))))
-        (local.set $y2 (i32.load (i32.add (local.get $a2) (i32.const 8))))
+        (local.set $x2 (i32.load offset=4 (local.get $a2)))
+        (local.set $y2 (i32.load offset=8 (local.get $a2)))
         (if (i32.eqz (local.get $y2))
           (then (return (i32.ge_u (local.get $o1) (local.get $o2))))
         )
@@ -1611,10 +1571,10 @@
           (then
             (if (i32.and
                   (call $r2_level_is_geq_off
-                    (i32.load (i32.add (local.get $a1) (i32.const 4))) (i32.const 0)
+                    (i32.load offset=4 (local.get $a1)) (i32.const 0)
                     (local.get $x2) (i32.const 0))
                   (call $r2_level_is_geq_off
-                    (i32.load (i32.add (local.get $a1) (i32.const 8))) (i32.const 0)
+                    (i32.load offset=8 (local.get $a1)) (i32.const 0)
                     (local.get $y2) (i32.const 0)))
               (then (return (i32.const 1)))
             )
@@ -1632,13 +1592,13 @@
     (if (i32.eq (local.get $t1) (i32.const 2))
       (then
         (if (call $r2_level_is_geq_off
-              (i32.load (i32.add (local.get $a1) (i32.const 4))) (local.get $o1)
+              (i32.load offset=4 (local.get $a1)) (local.get $o1)
               (local.get $l2) (local.get $o2))
           (then (return (i32.const 1)))
         )
         (return
           (call $r2_level_is_geq_off
-            (i32.load (i32.add (local.get $a1) (i32.const 8))) (local.get $o1)
+            (i32.load offset=8 (local.get $a1)) (local.get $o1)
             (local.get $l2) (local.get $o2)))
       )
     )
@@ -1646,8 +1606,8 @@
     ;; l1 == IMax(x1, y1)
     (if (i32.eq (local.get $t1) (i32.const 3))
       (then
-        (local.set $x1 (i32.load (i32.add (local.get $a1) (i32.const 4))))
-        (local.set $y1 (i32.load (i32.add (local.get $a1) (i32.const 8))))
+        (local.set $x1 (i32.load offset=4 (local.get $a1)))
+        (local.set $y1 (i32.load offset=8 (local.get $a1)))
         (if (call $r2_level_is_nonzero (local.get $y1))
           (then
             (if (call $r2_level_is_geq_off (local.get $x1) (local.get $o1) (local.get $l2) (local.get $o2))
@@ -1721,6 +1681,40 @@
   ;;   +28 : ctx_key
   ;;   +32 : prev_fp (0 if outermost)
   ;; ---------------------------------------------------------------------------
+  ;; Push a 36-byte WHNF continuation frame onto Work Stack A; returns new_fp, or 0 on overflow.
+  (func $r2_whnf_push_frame
+    (param $kind i32) (param $orig_e i32) (param $base_sp i32) (param $cur i32) (param $aux0 i32)
+    (param $allow_delta i32) (param $reduced i32) (param $prev_stopped i32) (param $do_cache i32)
+    (param $ctx_key i32) (param $prev_fp i32) (result i32)
+    (local $new_fp i32)
+    (local $flags i32)
+    (local.set $new_fp (global.get $g_sp_a))
+    (if (i32.gt_u (i32.add (local.get $new_fp) (i32.const 36)) (i32.const 0x3AFFFFF0))
+      (then
+        (call $set_error (i32.const 13) (local.get $new_fp) (local.get $kind))
+        (return (i32.const 0))
+      )
+    )
+    (local.set $flags
+      (i32.or (local.get $allow_delta)
+        (i32.or (i32.shl (local.get $reduced) (i32.const 1))
+          (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
+            (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
+                    (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
+    (global.set $g_r2_in_red_nat (i32.const 0))
+    (i32.store (local.get $new_fp) (local.get $kind))
+    (i32.store offset=4  (local.get $new_fp) (local.get $orig_e))
+    (i32.store offset=8  (local.get $new_fp) (local.get $base_sp))
+    (i32.store offset=12 (local.get $new_fp) (local.get $new_fp))
+    (i32.store offset=16 (local.get $new_fp) (local.get $cur))
+    (i32.store offset=20 (local.get $new_fp) (local.get $aux0))
+    (i32.store offset=24 (local.get $new_fp) (local.get $flags))
+    (i32.store offset=28 (local.get $new_fp) (local.get $ctx_key))
+    (i32.store offset=32 (local.get $new_fp) (local.get $prev_fp))
+    (global.set $g_sp_a (i32.add (local.get $new_fp) (i32.const 36)))
+    (local.get $new_fp)
+  )
+
   (func $whnf_eval (param $e i32) (param $allow_delta i32) (result i32)
     (local $top_e i32)
     (local $outer_sp i32)
@@ -2023,32 +2017,11 @@
                 ;; 5. Projection reduction: Proj(sname, field_idx, struct_e) -> push PROJ frame & eval struct_e
                 (if (i32.eq (local.get $tag) (i32.const 10)) ;; Proj
                   (then
-                    (local.set $new_fp (global.get $g_sp_a))
-                    (if (i32.gt_u (i32.add (local.get $new_fp) (i32.const 36)) (i32.const 0x3AFFFFF0))
-                      (then
-                        (global.set $g_sp_a (local.get $outer_sp))
-                        (call $set_error (i32.const 13) (local.get $new_fp) (i32.const 1))
-                        (return (local.get $top_e))
-                      )
-                    )
-                    (local.set $flags
-                      (i32.or (local.get $allow_delta)
-                        (i32.or (i32.shl (local.get $reduced) (i32.const 1))
-                          (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                            (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
-                                    (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
-                    (global.set $g_r2_in_red_nat (i32.const 0))
-                    (i32.store (local.get $new_fp) (i32.const 1)) ;; PROJ
-                    (i32.store offset=4  (local.get $new_fp) (local.get $orig_e))
-                    (i32.store offset=8  (local.get $new_fp) (local.get $base_sp))
-                    (i32.store offset=12 (local.get $new_fp) (local.get $new_fp)) ;; sp_rec
-                    (i32.store offset=16 (local.get $new_fp) (local.get $cur))
-                    (i32.store offset=20 (local.get $new_fp) (i32.const 0))
-                    (i32.store offset=24 (local.get $new_fp) (local.get $flags))
-                    (i32.store offset=28 (local.get $new_fp) (local.get $ctx_key))
-                    (i32.store offset=32 (local.get $new_fp) (local.get $fp))
+                    (local.set $new_fp
+                      (call $r2_whnf_push_frame (i32.const 1) (local.get $orig_e) (local.get $base_sp) (local.get $cur) (i32.const 0)
+                        (local.get $allow_delta) (local.get $reduced) (local.get $prev_stopped) (local.get $do_cache) (local.get $ctx_key) (local.get $fp)))
+                    (if (i32.eqz (local.get $new_fp)) (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e))))
                     (local.set $fp (local.get $new_fp))
-                    (global.set $g_sp_a (i32.add (local.get $new_fp) (i32.const 36)))
                     (local.set $e (call $r2_expr_c (local.get $cur))) ;; struct_e
                     (local.set $allow_delta (i32.const 1))
                     (local.set $mode (i32.const 0))
@@ -2170,36 +2143,15 @@
                           (then (br $done))
                         )
 
-                        (local.set $sp_rec (global.get $g_sp_a))
-                        (if (i32.gt_u (i32.add (local.get $sp_rec) (i32.const 36)) (i32.const 0x3AFFFFF0))
-                          (then
-                            (global.set $g_sp_a (local.get $outer_sp))
-                            (call $set_error (i32.const 13) (local.get $sp_rec) (i32.const 2))
-                            (return (local.get $top_e))
-                          )
-                        )
                         (local.set $major
                           (i32.load
-                            (i32.sub (local.get $sp_rec)
+                            (i32.sub (global.get $g_sp_a)
                               (i32.shl (i32.add (local.get $major_idx) (i32.const 1)) (i32.const 2)))))
-                        (local.set $flags
-                          (i32.or (local.get $allow_delta)
-                            (i32.or (i32.shl (local.get $reduced) (i32.const 1))
-                              (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                                (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
-                                        (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
-                        (global.set $g_r2_in_red_nat (i32.const 0))
-                        (i32.store (local.get $sp_rec) (i32.const 2)) ;; REC_MAJOR
-                        (i32.store offset=4  (local.get $sp_rec) (local.get $orig_e))
-                        (i32.store offset=8  (local.get $sp_rec) (local.get $base_sp))
-                        (i32.store offset=12 (local.get $sp_rec) (local.get $sp_rec))
-                        (i32.store offset=16 (local.get $sp_rec) (local.get $cur))
-                        (i32.store offset=20 (local.get $sp_rec) (local.get $decl_id))
-                        (i32.store offset=24 (local.get $sp_rec) (local.get $flags))
-                        (i32.store offset=28 (local.get $sp_rec) (local.get $ctx_key))
-                        (i32.store offset=32 (local.get $sp_rec) (local.get $fp))
-                        (local.set $fp (local.get $sp_rec))
-                        (global.set $g_sp_a (i32.add (local.get $sp_rec) (i32.const 36)))
+                        (local.set $new_fp
+                          (call $r2_whnf_push_frame (i32.const 2) (local.get $orig_e) (local.get $base_sp) (local.get $cur) (local.get $decl_id)
+                            (local.get $allow_delta) (local.get $reduced) (local.get $prev_stopped) (local.get $do_cache) (local.get $ctx_key) (local.get $fp)))
+                        (if (i32.eqz (local.get $new_fp)) (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e))))
+                        (local.set $fp (local.get $new_fp))
                         (local.set $e (local.get $major))
                         (local.set $allow_delta (i32.const 1))
                         (local.set $mode (i32.const 0))
@@ -2225,33 +2177,12 @@
                         )
                         (if (local.get $q_pop_bytes)
                           (then
-                            (local.set $sp_rec (global.get $g_sp_a))
-                            (if (i32.gt_u (i32.add (local.get $sp_rec) (i32.const 36)) (i32.const 0x3AFFFFF0))
-                              (then
-                                (global.set $g_sp_a (local.get $outer_sp))
-                                (call $set_error (i32.const 13) (local.get $sp_rec) (i32.const 3))
-                                (return (local.get $top_e))
-                              )
-                            )
-                            (local.set $major (i32.load (i32.sub (local.get $sp_rec) (local.get $q_pop_bytes))))
-                            (local.set $flags
-                              (i32.or (local.get $allow_delta)
-                                (i32.or (i32.shl (local.get $reduced) (i32.const 1))
-                                  (i32.or (i32.shl (local.get $prev_stopped) (i32.const 2))
-                                    (i32.or (i32.shl (local.get $do_cache) (i32.const 3))
-                                            (i32.shl (global.get $g_r2_in_red_nat) (i32.const 4)))))))
-                            (global.set $g_r2_in_red_nat (i32.const 0))
-                            (i32.store (local.get $sp_rec) (i32.const 3)) ;; QUOT_MAJOR
-                            (i32.store offset=4  (local.get $sp_rec) (local.get $orig_e))
-                            (i32.store offset=8  (local.get $sp_rec) (local.get $base_sp))
-                            (i32.store offset=12 (local.get $sp_rec) (local.get $sp_rec))
-                            (i32.store offset=16 (local.get $sp_rec) (local.get $cur))
-                            (i32.store offset=20 (local.get $sp_rec) (local.get $q_pop_bytes))
-                            (i32.store offset=24 (local.get $sp_rec) (local.get $flags))
-                            (i32.store offset=28 (local.get $sp_rec) (local.get $ctx_key))
-                            (i32.store offset=32 (local.get $sp_rec) (local.get $fp))
-                            (local.set $fp (local.get $sp_rec))
-                            (global.set $g_sp_a (i32.add (local.get $sp_rec) (i32.const 36)))
+                            (local.set $major (i32.load (i32.sub (global.get $g_sp_a) (local.get $q_pop_bytes))))
+                            (local.set $new_fp
+                              (call $r2_whnf_push_frame (i32.const 3) (local.get $orig_e) (local.get $base_sp) (local.get $cur) (local.get $q_pop_bytes)
+                                (local.get $allow_delta) (local.get $reduced) (local.get $prev_stopped) (local.get $do_cache) (local.get $ctx_key) (local.get $fp)))
+                            (if (i32.eqz (local.get $new_fp)) (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e))))
+                            (local.set $fp (local.get $new_fp))
                             (local.set $e (local.get $major))
                             (local.set $allow_delta (i32.const 1))
                             (local.set $mode (i32.const 0))
@@ -2310,15 +2241,7 @@
             (local.set $res (local.get $orig_e))
           )
           (else
-            (block $reb_done
-              (loop $reb
-                (br_if $reb_done (i32.le_u (global.get $g_sp_a) (local.get $base_sp)))
-                (global.set $g_sp_a (i32.sub (global.get $g_sp_a) (i32.const 4)))
-                (local.set $cur (call $expr_mk_app (local.get $cur) (i32.load (global.get $g_sp_a))))
-                (br $reb)
-              )
-            )
-            (local.set $res (local.get $cur))
+            (local.set $res (call $r2_rebuild_app (local.get $cur) (local.get $base_sp)))
           )
         )
 
@@ -2330,45 +2253,7 @@
                   (i32.eqz (local.get $stopped))
                   (i32.or (i32.eqz (local.get $ctx_key)) (i32.eq (call $r2_ctx_get) (local.get $ctx_key))))
               (then
-                (local.set $epoch (call $cache_epoch_for (local.get $orig_e) (local.get $res)))
-                (local.set $h
-                  (i32.xor
-                    (i32.mul (local.get $orig_e) (i32.const 0x9E3779B1))
-                    (i32.mul (local.get $ctx_key) (i32.const 0x85EBCA6B))))
-                (local.set $set_idx
-                  (i32.and
-                    (i32.xor (local.get $h) (i32.shr_u (local.get $h) (i32.const 16)))
-                    (i32.const 0xFFFF)))
-                (local.set $slot0 (i32.add (i32.const 0x35000000) (i32.shl (local.get $set_idx) (i32.const 5))))
-                (local.set $slot1 (i32.add (local.get $slot0) (i32.const 16)))
-                (if (i32.eqz (call $cache_epoch_valid (i32.load (i32.add (local.get $slot0) (i32.const 8)))))
-                  (then
-                    (i32.store (local.get $slot0) (local.get $orig_e))
-                    (i32.store (i32.add (local.get $slot0) (i32.const 4)) (local.get $res))
-                    (i32.store (i32.add (local.get $slot0) (i32.const 8)) (local.get $epoch))
-                    (i32.store (i32.add (local.get $slot0) (i32.const 12)) (local.get $ctx_key))
-                  )
-                  (else
-                    (if (i32.eqz (call $cache_epoch_valid (i32.load (i32.add (local.get $slot1) (i32.const 8)))))
-                      (then
-                        (i32.store (local.get $slot1) (local.get $orig_e))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 4)) (local.get $res))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 8)) (local.get $epoch))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 12)) (local.get $ctx_key))
-                      )
-                      (else
-                        (i32.store (local.get $slot1) (i32.load (local.get $slot0)))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 4)) (i32.load (i32.add (local.get $slot0) (i32.const 4))))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 8)) (i32.load (i32.add (local.get $slot0) (i32.const 8))))
-                        (i32.store (i32.add (local.get $slot1) (i32.const 12)) (i32.load (i32.add (local.get $slot0) (i32.const 12))))
-                        (i32.store (local.get $slot0) (local.get $orig_e))
-                        (i32.store (i32.add (local.get $slot0) (i32.const 4)) (local.get $res))
-                        (i32.store (i32.add (local.get $slot0) (i32.const 8)) (local.get $epoch))
-                        (i32.store (i32.add (local.get $slot0) (i32.const 12)) (local.get $ctx_key))
-                      )
-                    )
-                  )
-                )
+                (call $r2_whnf_cache_store (local.get $orig_e) (local.get $res) (local.get $ctx_key))
               )
             )
           )
@@ -2429,30 +2314,9 @@
           )
 
           ;; Unwind major_whnf App/MData spine above sp_rec
-          (local.set $m_cur (local.get $major_whnf))
-          (block $pu_done
-            (loop $pu
-              (local.set $m_tag (call $r2_expr_tag (local.get $m_cur)))
-              (if (i32.eq (local.get $m_tag) (i32.const 11)) ;; MData
-                (then
-                  (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                  (br $pu)
-                )
-              )
-              (if (i32.eq (local.get $m_tag) (i32.const 4)) ;; App
-                (then
-                  (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $m_cur))))
-                    (then
-                      (global.set $g_sp_a (local.get $outer_sp))
-                      (return (local.get $top_e))
-                    )
-                  )
-                  (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                  (br $pu)
-                )
-              )
-              (br $pu_done)
-            )
+          (local.set $m_cur (call $r2_unwind_app_spa (local.get $major_whnf)))
+          (if (i32.lt_s (local.get $m_cur) (i32.const 0))
+            (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e)))
           )
           (local.set $tmp (i32.const 0))
           (if (i32.eq (call $r2_expr_tag (local.get $m_cur)) (i32.const 3)) ;; Const
@@ -2535,8 +2399,8 @@
                       (local.set $r_ctor (i32.load (local.get $r_addr)))
                       (if (call $r2_name_is_nat_zero (local.get $r_ctor))
                         (then
-                          (local.set $r_nfields (i32.load (i32.add (local.get $r_addr) (i32.const 4))))
-                          (local.set $r_rhs     (i32.load (i32.add (local.get $r_addr) (i32.const 8))))
+                          (local.set $r_nfields (i32.load offset=4 (local.get $r_addr)))
+                          (local.set $r_rhs     (i32.load offset=8 (local.get $r_addr)))
                           (local.set $matched (i32.const 1))
                           (br $nr0_done)
                         )
@@ -2623,8 +2487,8 @@
                       (local.set $r_ctor (i32.load (local.get $r_addr)))
                       (if (call $r2_name_is_nat_succ (local.get $r_ctor))
                         (then
-                          (local.set $r_nfields (i32.load (i32.add (local.get $r_addr) (i32.const 4))))
-                          (local.set $r_rhs     (i32.load (i32.add (local.get $r_addr) (i32.const 8))))
+                          (local.set $r_nfields (i32.load offset=4 (local.get $r_addr)))
+                          (local.set $r_rhs     (i32.load offset=8 (local.get $r_addr)))
                           (local.set $nat_pred  (call $nat_pred (local.get $major_whnf)))
                           (local.set $matched (i32.const 1))
                           (br $nrs_done)
@@ -2645,30 +2509,9 @@
                 )
               )
               ;; Unwind major_whnf App/MData spine above sp_rec
-              (local.set $m_cur (local.get $major_whnf))
-              (block $mu_done
-                (loop $mu
-                  (local.set $m_tag (call $r2_expr_tag (local.get $m_cur)))
-                  (if (i32.eq (local.get $m_tag) (i32.const 11)) ;; MData
-                    (then
-                      (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                      (br $mu)
-                    )
-                  )
-                  (if (i32.eq (local.get $m_tag) (i32.const 4)) ;; App
-                    (then
-                      (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $m_cur))))
-                        (then
-                          (global.set $g_sp_a (local.get $outer_sp))
-                          (return (local.get $top_e))
-                        )
-                      )
-                      (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                      (br $mu)
-                    )
-                  )
-                  (br $mu_done)
-                )
+              (local.set $m_cur (call $r2_unwind_app_spa (local.get $major_whnf)))
+              (if (i32.lt_s (local.get $m_cur) (i32.const 0))
+                (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e)))
               )
               (local.set $sp_major_end (global.get $g_sp_a))
               (local.set $m_nargs (i32.shr_u (i32.sub (local.get $sp_major_end) (local.get $sp_rec)) (i32.const 2)))
@@ -2683,8 +2526,8 @@
                       (local.set $r_addr (i32.add (local.get $rules_off) (i32.mul (local.get $r_idx) (i32.const 12))))
                       (if (i32.eq (i32.load (local.get $r_addr)) (local.get $tmp))
                         (then
-                          (local.set $r_nfields (i32.load (i32.add (local.get $r_addr) (i32.const 4))))
-                          (local.set $r_rhs     (i32.load (i32.add (local.get $r_addr) (i32.const 8))))
+                          (local.set $r_nfields (i32.load offset=4 (local.get $r_addr)))
+                          (local.set $r_rhs     (i32.load offset=8 (local.get $r_addr)))
                           (if (i32.ge_u (local.get $m_nargs) (local.get $r_nfields))
                             (then (local.set $matched (i32.const 1)))
                           )
@@ -2773,7 +2616,7 @@
                   (i32.eq (local.get $num_minors) (i32.const 1))))
             (then
               (local.set $r_ctor    (i32.load (local.get $rules_off)))
-              (local.set $r_nfields (i32.load (i32.add (local.get $rules_off) (i32.const 4))))
+              (local.set $r_nfields (i32.load offset=4 (local.get $rules_off)))
               (if (i32.eqz (local.get $r_nfields))
                 (then
                   (local.set $major
@@ -2786,20 +2629,7 @@
                       (if (call $is_prop (local.get $major_ty))
                         (then
                           (local.set $ind_name (call $r2_decl_value (local.get $decl_id)))
-                          (local.set $m_cur (call $whnf (local.get $major_ty)))
-                          (block $kty_done
-                            (loop $kty_lp
-                              (local.set $m_tag (call $r2_expr_tag (local.get $m_cur)))
-                              (if (i32.or (i32.eq (local.get $m_tag) (i32.const 4))
-                                          (i32.eq (local.get $m_tag) (i32.const 11)))
-                                (then
-                                  (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                                  (br $kty_lp)
-                                )
-                              )
-                              (br $kty_done)
-                            )
-                          )
+                          (local.set $m_cur (call $r2_app_head (call $whnf (local.get $major_ty))))
                           (local.set $k_ok
                             (i32.and
                               (i32.eq (call $r2_expr_tag (local.get $m_cur)) (i32.const 3))
@@ -2880,41 +2710,20 @@
             (then
               (local.set $ind_name (call $r2_decl_value (local.get $decl_id)))
               (local.set $ind_decl (call $env_find (local.get $ind_name)))
-              (if (i32.and
-                    (i32.ne (local.get $ind_decl) (i32.const 0))
-                    (i32.and
-                      (i32.eq (call $r2_decl_kind (local.get $ind_decl)) (i32.const 6)) ;; Induct
-                      (i32.and
-                        (i32.eqz (call $r2_decl_extra1 (local.get $ind_decl))) ;; num_indices == 0
-                        (i32.and
-                          (i32.eq (call $r2_decl_extra2 (local.get $ind_decl)) (i32.const 1)) ;; num_ctors == 1
-                          (i32.eqz (i32.and (call $r2_decl_extra4 (local.get $ind_decl)) (i32.const 1))))))) ;; non-recursive
+              (if (call $r2_is_struct_ind (local.get $ind_decl))
                 (then
                   (local.set $major_ty (call $infer_type_only (local.get $major_whnf)))
                   (if (local.get $major_ty)
                     (then
                       (if (i32.eqz (call $is_prop (local.get $major_ty)))
                         (then
-                          (local.set $m_cur (call $whnf (local.get $major_ty)))
-                          (block $sty_done
-                            (loop $sty_lp
-                              (local.set $m_tag (call $r2_expr_tag (local.get $m_cur)))
-                              (if (i32.or (i32.eq (local.get $m_tag) (i32.const 4))
-                                          (i32.eq (local.get $m_tag) (i32.const 11)))
-                                (then
-                                  (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-                                  (br $sty_lp)
-                                )
-                              )
-                              (br $sty_done)
-                            )
-                          )
+                          (local.set $m_cur (call $r2_app_head (call $whnf (local.get $major_ty))))
                           (if (i32.and
                                 (i32.eq (call $r2_expr_tag (local.get $m_cur)) (i32.const 3))
                                 (i32.eq (call $r2_expr_a (local.get $m_cur)) (local.get $ind_name)))
                             (then
-                              (local.set $r_nfields (i32.load (i32.add (local.get $rules_off) (i32.const 4))))
-                              (local.set $r_rhs     (i32.load (i32.add (local.get $rules_off) (i32.const 8))))
+                              (local.set $r_nfields (i32.load offset=4 (local.get $rules_off)))
+                              (local.set $r_rhs     (i32.load offset=8 (local.get $rules_off)))
                               (local.set $cur
                                 (call $r2_subst_levels
                                   (local.get $r_rhs)
@@ -2971,30 +2780,9 @@
       ;; Continuation 3: QUOT_MAJOR ($res = major_whnf, $decl_id = q_pop_bytes)
       ;; -----------------------------------------------------------------------
       (local.set $q_pop_bytes (local.get $decl_id))
-      (local.set $m_cur (local.get $res))
-      (block $qu_done
-        (loop $qu
-          (local.set $m_tag (call $r2_expr_tag (local.get $m_cur)))
-          (if (i32.eq (local.get $m_tag) (i32.const 11)) ;; MData
-            (then
-              (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-              (br $qu)
-            )
-          )
-          (if (i32.eq (local.get $m_tag) (i32.const 4)) ;; App
-            (then
-              (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $m_cur))))
-                (then
-                  (global.set $g_sp_a (local.get $outer_sp))
-                  (return (local.get $top_e))
-                )
-              )
-              (local.set $m_cur (call $r2_expr_a (local.get $m_cur)))
-              (br $qu)
-            )
-          )
-          (br $qu_done)
-        )
+      (local.set $m_cur (call $r2_unwind_app_spa (local.get $res)))
+      (if (i32.lt_s (local.get $m_cur) (i32.const 0))
+        (then (global.set $g_sp_a (local.get $outer_sp)) (return (local.get $top_e)))
       )
       (local.set $sp_major_end (global.get $g_sp_a))
       (local.set $m_nargs (i32.shr_u (i32.sub (local.get $sp_major_end) (local.get $sp_rec)) (i32.const 2)))
@@ -3040,22 +2828,8 @@
   ;; Returns DeclId if head of e (walking App/MData) is a reducible Def (kind==2, hints!=0), else 0
   (func $r2_get_def_decl (param $e i32) (result i32)
     (local $cur i32)
-    (local $tag i32)
     (local $decl_id i32)
-    (local.set $cur (local.get $e))
-    (block $done
-      (loop $lp
-        (local.set $tag (call $r2_expr_tag (local.get $cur)))
-        (if (i32.or (i32.eq (local.get $tag) (i32.const 4))
-                    (i32.eq (local.get $tag) (i32.const 11)))
-          (then
-            (local.set $cur (call $r2_expr_a (local.get $cur)))
-            (br $lp)
-          )
-        )
-        (br $done)
-      )
-    )
+    (local.set $cur (call $r2_app_head (local.get $e)))
     (if (i32.ne (call $r2_expr_tag (local.get $cur)) (i32.const 3)) ;; Const
       (then (return (i32.const 0)))
     )
@@ -3066,10 +2840,8 @@
         (return (i32.const 0))
       )
     )
-    (if (i32.ne (call $r2_decl_kind (local.get $decl_id)) (i32.const 2)) ;; Def
-      (then (return (i32.const 0)))
-    )
-    (if (i32.eqz (call $r2_decl_hints (local.get $decl_id))) ;; opaque hint == 0
+    (if (i32.or (i32.ne (call $r2_decl_kind (local.get $decl_id)) (i32.const 2))
+                (i32.eqz (call $r2_decl_hints (local.get $decl_id))))
       (then (return (i32.const 0)))
     )
     (local.get $decl_id)
@@ -3079,7 +2851,6 @@
   (func $r2_unfold_def_step (param $e i32) (result i32)
     (local $base_sp i32)
     (local $cur i32)
-    (local $tag i32)
     (local $decl_id i32)
     (local $val i32)
     (local $nat_op i32)
@@ -3090,21 +2861,8 @@
     (local $k i32)
 
     ;; Fast check: walk to head WITHOUT pushing args onto stack first
-    (local.set $cur (local.get $e))
-    (block $hd_done
-      (loop $hd
-        (local.set $tag (call $r2_expr_tag (local.get $cur)))
-        (if (i32.or (i32.eq (local.get $tag) (i32.const 4))
-                    (i32.eq (local.get $tag) (i32.const 11)))
-          (then
-            (local.set $cur (call $r2_expr_a (local.get $cur)))
-            (br $hd)
-          )
-        )
-        (br $hd_done)
-      )
-    )
-    (if (i32.ne (local.get $tag) (i32.const 3))
+    (local.set $cur (call $r2_app_head (local.get $e)))
+    (if (i32.ne (call $r2_expr_tag (local.get $cur)) (i32.const 3))
       (then (return (i32.const 0)))
     )
     (local.set $nat_op (i32.const 0))
@@ -3151,30 +2909,9 @@
     )
 
     (local.set $base_sp (global.get $g_sp_a))
-    (local.set $cur (local.get $e))
-    (block $uw_done
-      (loop $uw
-        (local.set $tag (call $r2_expr_tag (local.get $cur)))
-        (if (i32.eq (local.get $tag) (i32.const 11)) ;; MData
-          (then
-            (local.set $cur (call $r2_expr_a (local.get $cur)))
-            (br $uw)
-          )
-        )
-        (if (i32.eq (local.get $tag) (i32.const 4)) ;; App
-          (then
-            (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $cur))))
-              (then
-                (global.set $g_sp_a (local.get $base_sp))
-                (return (i32.const 0))
-              )
-            )
-            (local.set $cur (call $r2_expr_a (local.get $cur)))
-            (br $uw)
-          )
-        )
-        (br $uw_done)
-      )
+    (local.set $cur (call $r2_unwind_app_spa (local.get $e)))
+    (if (i32.lt_s (local.get $cur) (i32.const 0))
+      (then (global.set $g_sp_a (local.get $base_sp)) (return (i32.const 0)))
     )
 
     ;; Try kernel Nat.* fast-path on lazy delta unfold before unfolding the Def body
@@ -3263,14 +3000,7 @@
       )
     )
 
-    (block $reb_done
-      (loop $reb
-        (br_if $reb_done (i32.le_u (global.get $g_sp_a) (local.get $base_sp)))
-        (global.set $g_sp_a (i32.sub (global.get $g_sp_a) (i32.const 4)))
-        (local.set $val (call $expr_mk_app (local.get $val) (i32.load (global.get $g_sp_a))))
-        (br $reb)
-      )
-    )
+    (local.set $val (call $r2_rebuild_app (local.get $val) (local.get $base_sp)))
     (call $stat_inc (i32.const 0x18))
     (local.get $val)
   )
@@ -3313,26 +3043,24 @@
     (i32.const 0)
   )
 
-  ;; ---------------------------------------------------------------------------
+  ;; Strip leading MData (11) wrappers
+  (func $r2_strip_mdata (param $e i32) (result i32)
+    (block $done
+      (loop $lp
+        (br_if $done (i32.ne (call $r2_expr_tag (local.get $e)) (i32.const 11)))
+        (local.set $e (call $r2_expr_a (local.get $e)))
+        (br $lp)
+      )
+    )
+    (local.get $e)
+  )
+
   ;; Optimistic structural comparison of two Const/App spines without unfolding
-  ;; ---------------------------------------------------------------------------
   (func $r2_is_def_eq_args (param $e1 i32) (param $e2 i32) (result i32)
     (local $t1 i32)
     (local $t2 i32)
-    (block $md1_done
-      (loop $md1
-        (br_if $md1_done (i32.ne (call $r2_expr_tag (local.get $e1)) (i32.const 11)))
-        (local.set $e1 (call $r2_expr_a (local.get $e1)))
-        (br $md1)
-      )
-    )
-    (block $md2_done
-      (loop $md2
-        (br_if $md2_done (i32.ne (call $r2_expr_tag (local.get $e2)) (i32.const 11)))
-        (local.set $e2 (call $r2_expr_a (local.get $e2)))
-        (br $md2)
-      )
-    )
+    (local.set $e1 (call $r2_strip_mdata (local.get $e1)))
+    (local.set $e2 (call $r2_strip_mdata (local.get $e2)))
     (if (i32.eq (local.get $e1) (local.get $e2))
       (then (return (i32.const 1)))
     )
@@ -3368,20 +3096,8 @@
   (func $r2_is_def_eq_app (param $e1 i32) (param $e2 i32) (result i32)
     (local $t1 i32)
     (local $t2 i32)
-    (block $md1_done
-      (loop $md1
-        (br_if $md1_done (i32.ne (call $r2_expr_tag (local.get $e1)) (i32.const 11)))
-        (local.set $e1 (call $r2_expr_a (local.get $e1)))
-        (br $md1)
-      )
-    )
-    (block $md2_done
-      (loop $md2
-        (br_if $md2_done (i32.ne (call $r2_expr_tag (local.get $e2)) (i32.const 11)))
-        (local.set $e2 (call $r2_expr_a (local.get $e2)))
-        (br $md2)
-      )
-    )
+    (local.set $e1 (call $r2_strip_mdata (local.get $e1)))
+    (local.set $e2 (call $r2_strip_mdata (local.get $e2)))
     (if (i32.eq (local.get $e1) (local.get $e2))
       (then (return (i32.const 1)))
     )
@@ -3447,24 +3163,7 @@
   (func $r2_def_eq_lit_str (param $lit i32) (param $other i32) (result i32)
     (local $fn i32)
     (local $did i32)
-    (local.set $fn (local.get $other))
-    (block $uw_done
-      (loop $uw
-        (if (i32.eq (call $r2_expr_tag (local.get $fn)) (i32.const 4))
-          (then
-            (local.set $fn (call $r2_expr_a (local.get $fn)))
-            (br $uw)
-          )
-        )
-        (if (i32.eq (call $r2_expr_tag (local.get $fn)) (i32.const 11))
-          (then
-            (local.set $fn (call $r2_expr_a (local.get $fn)))
-            (br $uw)
-          )
-        )
-        (br $uw_done)
-      )
-    )
+    (local.set $fn (call $r2_app_head (local.get $other)))
     (if (i32.and
           (i32.eq (call $r2_expr_tag (local.get $fn)) (i32.const 3))
           (i32.eqz (call $r2_expr_c (local.get $fn))))
@@ -3547,22 +3246,8 @@
 
     (block $fail
       ;; Unwind ctor_e App / MData spine onto Work Stack A
-      (block $uw_done
-        (loop $uw
-          (local.set $tag (call $r2_expr_tag (local.get $cur)))
-          (if (i32.eq (local.get $tag) (i32.const 11))
-            (then (local.set $cur (call $r2_expr_a (local.get $cur))) (br $uw))
-          )
-          (if (i32.eq (local.get $tag) (i32.const 4))
-            (then
-              (br_if $fail (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $cur)))))
-              (local.set $cur (call $r2_expr_a (local.get $cur)))
-              (br $uw)
-            )
-          )
-          (br $uw_done)
-        )
-      )
+      (local.set $cur (call $r2_unwind_app_spa (local.get $ctor_e)))
+      (br_if $fail (i32.lt_s (local.get $cur) (i32.const 0)))
 
       (local.set $sp_end (global.get $g_sp_a))
       (local.set $nargs (i32.shr_u (i32.sub (local.get $sp_end) (local.get $sp0)) (i32.const 2)))
@@ -3779,6 +3464,30 @@
     (local.get $res)
   )
 
+  ;; Eta expansion check: Lam vs non-Lam
+  (func $r2_def_eq_eta (param $lam i32) (param $other i32) (result i32)
+    (local $saved_ctx i32)
+    (local $fvar i32)
+    (local $fv_e i32)
+    (local $res i32)
+    (local.set $saved_ctx (call $r2_lctx_save))
+    (local.set $fvar
+      (call $r2_lctx_push
+        (call $r2_expr_a (local.get $lam))
+        (call $r2_expr_b (local.get $lam))
+        (i32.const 0)
+        (call $r2_expr_d (local.get $lam))))
+    (if (i32.eqz (local.get $fvar)) (then (return (i32.const 0))))
+    (local.set $fv_e (call $expr_mk_fvar (local.get $fvar)))
+    (local.set $res
+      (call $is_def_eq
+        (call $expr_instantiate1 (call $r2_expr_c (local.get $lam)) (local.get $fv_e))
+        (call $expr_mk_app (local.get $other) (local.get $fv_e))))
+    (call $lctx_pop)
+    (call $r2_lctx_restore (local.get $saved_ctx))
+    (local.get $res)
+  )
+
   ;; ---------------------------------------------------------------------------
   ;; Core definitional equality (without cache wrapper)
   ;; ---------------------------------------------------------------------------
@@ -3946,48 +3655,24 @@
           )
         )
 
-        ;; Both are reducible Defs (unfold step)
+        ;; Unfold step: unfold higher reducibility height (or both if equal / same decl)
         (if (i32.and (i32.ne (local.get $da) (i32.const 0)) (i32.ne (local.get $db) (i32.const 0)))
           (then
-            (if (i32.eq (local.get $da) (local.get $db))
-              (then
-                ;; Fallback: unfold both one step
-                (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a))))
-                (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b))))
-                (br $delta_lp)
-              )
-            )
             (local.set $ha (call $r2_decl_hints (local.get $da)))
             (local.set $hb (call $r2_decl_hints (local.get $db)))
-            (if (i32.gt_u (local.get $ha) (local.get $hb))
-              (then
-                (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a))))
-                (br $delta_lp)
-              )
+            (if (i32.or (i32.eq (local.get $da) (local.get $db)) (i32.ge_u (local.get $ha) (local.get $hb)))
+              (then (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a)))))
             )
-            (if (i32.gt_u (local.get $hb) (local.get $ha))
-              (then
-                (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b))))
-                (br $delta_lp)
-              )
+            (if (i32.or (i32.eq (local.get $da) (local.get $db)) (i32.ge_u (local.get $hb) (local.get $ha)))
+              (then (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b)))))
             )
-            ;; Equal heights: unfold both
-            (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a))))
-            (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b))))
             (br $delta_lp)
           )
         )
-
-        ;; Only a is a reducible Def
         (if (local.get $da)
-          (then
-            (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a))))
-            (br $delta_lp)
-          )
+          (then (local.set $a (call $whnf_core (call $r2_unfold_def_step (local.get $a)))))
+          (else (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b)))))
         )
-
-        ;; Only b is a reducible Def
-        (local.set $b (call $whnf_core (call $r2_unfold_def_step (local.get $b))))
         (br $delta_lp)
       )
     )
@@ -3999,47 +3684,12 @@
     (local.set $ta (call $r2_expr_tag (local.get $a)))
     (local.set $tb (call $r2_expr_tag (local.get $b)))
 
-    ;; 4a. Eta expansion: Lam vs non-Lam (fall through on failure to proof irrelevance)
+    ;; 4a. Eta expansion: Lam vs non-Lam (symmetric, fall through on failure)
     (if (i32.and (i32.eq (local.get $ta) (i32.const 5)) (i32.ne (local.get $tb) (i32.const 5)))
-      (then
-        (local.set $saved_ctx (call $r2_lctx_save))
-        (local.set $fvar
-          (call $r2_lctx_push
-            (call $r2_expr_a (local.get $a))
-            (call $r2_expr_b (local.get $a))
-            (i32.const 0)
-            (call $r2_expr_d (local.get $a))))
-        (if (i32.eqz (local.get $fvar)) (then (return (i32.const 0))))
-        (local.set $fv_e (call $expr_mk_fvar (local.get $fvar)))
-        (local.set $res
-          (call $is_def_eq
-            (call $expr_instantiate1 (call $r2_expr_c (local.get $a)) (local.get $fv_e))
-            (call $expr_mk_app (local.get $b) (local.get $fv_e))))
-        (call $lctx_pop)
-        (call $r2_lctx_restore (local.get $saved_ctx))
-        (if (local.get $res) (then (return (i32.const 1))))
-      )
+      (then (if (call $r2_def_eq_eta (local.get $a) (local.get $b)) (then (return (i32.const 1)))))
     )
-    ;; Symmetric Eta: non-Lam vs Lam
     (if (i32.and (i32.ne (local.get $ta) (i32.const 5)) (i32.eq (local.get $tb) (i32.const 5)))
-      (then
-        (local.set $saved_ctx (call $r2_lctx_save))
-        (local.set $fvar
-          (call $r2_lctx_push
-            (call $r2_expr_a (local.get $b))
-            (call $r2_expr_b (local.get $b))
-            (i32.const 0)
-            (call $r2_expr_d (local.get $b))))
-        (if (i32.eqz (local.get $fvar)) (then (return (i32.const 0))))
-        (local.set $fv_e (call $expr_mk_fvar (local.get $fvar)))
-        (local.set $res
-          (call $is_def_eq
-            (call $expr_mk_app (local.get $a) (local.get $fv_e))
-            (call $expr_instantiate1 (call $r2_expr_c (local.get $b)) (local.get $fv_e))))
-        (call $lctx_pop)
-        (call $r2_lctx_restore (local.get $saved_ctx))
-        (if (local.get $res) (then (return (i32.const 1))))
-      )
+      (then (if (call $r2_def_eq_eta (local.get $b) (local.get $a)) (then (return (i32.const 1)))))
     )
 
     ;; 4b. LitNat vs Nat.zero / Nat.succ
@@ -4231,7 +3881,7 @@
     (local.set $slot1 (i32.add (local.get $slot0) (i32.const 16)))
 
     ;; Way 0 probe
-    (local.set $packed (i32.load (i32.add (local.get $slot0) (i32.const 12))))
+    (local.set $packed (i32.load offset=12 (local.get $slot0)))
     (if (i32.and
           (i32.and
             (call $cache_epoch_valid (i32.shr_u (local.get $packed) (i32.const 2)))
@@ -4239,8 +3889,8 @@
           (i32.and
             (i32.eq (i32.load (local.get $slot0)) (local.get $e1))
             (i32.and
-              (i32.eq (i32.load (i32.add (local.get $slot0) (i32.const 4))) (local.get $e2))
-              (i32.eq (i32.load (i32.add (local.get $slot0) (i32.const 8))) (local.get $ctx_key)))))
+              (i32.eq (i32.load offset=4 (local.get $slot0)) (local.get $e2))
+              (i32.eq (i32.load offset=8 (local.get $slot0)) (local.get $ctx_key)))))
       (then
         (call $stat_inc (i32.const 0x20)) ;; defeq_hits
         (return (i32.sub (i32.and (local.get $packed) (i32.const 3)) (i32.const 1)))
@@ -4248,7 +3898,7 @@
     )
 
     ;; Way 1 probe
-    (local.set $packed (i32.load (i32.add (local.get $slot1) (i32.const 12))))
+    (local.set $packed (i32.load offset=12 (local.get $slot1)))
     (if (i32.and
           (i32.and
             (call $cache_epoch_valid (i32.shr_u (local.get $packed) (i32.const 2)))
@@ -4256,8 +3906,8 @@
           (i32.and
             (i32.eq (i32.load (local.get $slot1)) (local.get $e1))
             (i32.and
-              (i32.eq (i32.load (i32.add (local.get $slot1) (i32.const 4))) (local.get $e2))
-              (i32.eq (i32.load (i32.add (local.get $slot1) (i32.const 8))) (local.get $ctx_key)))))
+              (i32.eq (i32.load offset=4 (local.get $slot1)) (local.get $e2))
+              (i32.eq (i32.load offset=8 (local.get $slot1)) (local.get $ctx_key)))))
       (then
         (call $stat_inc (i32.const 0x20)) ;; defeq_hits
         (return (i32.sub (i32.and (local.get $packed) (i32.const 3)) (i32.const 1)))
@@ -4290,35 +3940,23 @@
         (local.set $epoch (call $cache_epoch_for (local.get $e1) (local.get $e2)))
         (local.set $packed (i32.or (i32.shl (local.get $epoch) (i32.const 2)) (i32.add (local.get $res) (i32.const 1))))
         ;; Write to Way 0 if empty/stale; else Way 1 if empty/stale; else shift Way 0 -> Way 1 and write Way 0
-        (if (i32.eqz (call $cache_epoch_valid (i32.shr_u (i32.load (i32.add (local.get $slot0) (i32.const 12))) (i32.const 2))))
-          (then
-            (i32.store (local.get $slot0) (local.get $e1))
-            (i32.store (i32.add (local.get $slot0) (i32.const 4)) (local.get $e2))
-            (i32.store (i32.add (local.get $slot0) (i32.const 8)) (local.get $ctx_key))
-            (i32.store (i32.add (local.get $slot0) (i32.const 12)) (local.get $packed))
-          )
+        (if (i32.eqz (call $cache_epoch_valid (i32.shr_u (i32.load offset=12 (local.get $slot0)) (i32.const 2))))
+          (then (local.set $tmp (local.get $slot0)))
           (else
-            (if (i32.eqz (call $cache_epoch_valid (i32.shr_u (i32.load (i32.add (local.get $slot1) (i32.const 12))) (i32.const 2))))
-              (then
-                (i32.store (local.get $slot1) (local.get $e1))
-                (i32.store (i32.add (local.get $slot1) (i32.const 4)) (local.get $e2))
-                (i32.store (i32.add (local.get $slot1) (i32.const 8)) (local.get $ctx_key))
-                (i32.store (i32.add (local.get $slot1) (i32.const 12)) (local.get $packed))
-              )
+            (if (i32.eqz (call $cache_epoch_valid (i32.shr_u (i32.load offset=12 (local.get $slot1)) (i32.const 2))))
+              (then (local.set $tmp (local.get $slot1)))
               (else
-                ;; Both ways occupied: shift Way 0 -> Way 1, write new entry to Way 0
-                (i32.store (local.get $slot1) (i32.load (local.get $slot0)))
-                (i32.store (i32.add (local.get $slot1) (i32.const 4)) (i32.load (i32.add (local.get $slot0) (i32.const 4))))
-                (i32.store (i32.add (local.get $slot1) (i32.const 8)) (i32.load (i32.add (local.get $slot0) (i32.const 8))))
-                (i32.store (i32.add (local.get $slot1) (i32.const 12)) (i32.load (i32.add (local.get $slot0) (i32.const 12))))
-                (i32.store (local.get $slot0) (local.get $e1))
-                (i32.store (i32.add (local.get $slot0) (i32.const 4)) (local.get $e2))
-                (i32.store (i32.add (local.get $slot0) (i32.const 8)) (local.get $ctx_key))
-                (i32.store (i32.add (local.get $slot0) (i32.const 12)) (local.get $packed))
+                (i64.store (local.get $slot1) (i64.load (local.get $slot0)))
+                (i64.store offset=8 (local.get $slot1) (i64.load offset=8 (local.get $slot0)))
+                (local.set $tmp (local.get $slot0))
               )
             )
           )
         )
+        (i32.store (local.get $tmp) (local.get $e1))
+        (i32.store offset=4 (local.get $tmp) (local.get $e2))
+        (i32.store offset=8 (local.get $tmp) (local.get $ctx_key))
+        (i32.store offset=12 (local.get $tmp) (local.get $packed))
       )
     )
 

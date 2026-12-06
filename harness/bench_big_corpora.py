@@ -5,7 +5,8 @@ Wraps `harness/bench_pure_wasm.py` with Wave 12 defaults so a single command
 produces the complete 5-engine scorecard across small, compute-hard, and all
 massive corpora (Init 332 MiB, Std.Data.HashMap 361 MiB,
 Mathlib.Algebra.Group.Defs 489 MiB, Mathlib.CategoryTheory.Category.Basic 640 MiB,
-Mathlib.Topology.MetricSpace.Basic 1006 MiB), together with exact LOC and
+Mathlib.Topology.MetricSpace.Basic 1006 MiB,
+Mathlib.Analysis.Calculus.Deriv.Basic 1428 MiB), together with exact LOC and
 binary-size tracking.
 
 Examples:
