@@ -33,7 +33,7 @@ def envFindLoopBody : List Instr :=
   [.localGet 3, .localGet 1, .i32GtU, .brIf 1,
    .i32Const 0x34800000, .localGet 2, .i32Const 2, .i32Shl, .i32Add, .i32Load 2 0, .localSet 4,
    .localGet 4, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-   .localGet 4, .call 209, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
+   .localGet 4, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
    .localGet 5, .localGet 0, .i32Eq, .ifElse .empty [.localGet 4, .ret] [],
    .localGet 2, .i32Const 1, .i32Add, .localGet 1, .i32And, .localSet 2,
    .localGet 3, .i32Const 1, .i32Add, .localSet 3,
@@ -43,7 +43,7 @@ def envFindInstrs : List Instr :=
   [.globalGet 5, .i32Const 1, .i32LeU,
    .ifElse .empty [.i32Const 0xFFFF, .globalSet 40, .i32Const 0, .ret] [],
    .globalGet 40, .localSet 1,
-   .localGet 0, .call 210, .localGet 1, .i32And, .localSet 2,
+   .localGet 0, .call 223, .localGet 1, .i32And, .localSet 2,
    .i32Const 0, .localSet 3,
    .block .empty [.loop .empty envFindLoopBody],
    .i32Const 0]
@@ -77,13 +77,13 @@ set_option maxRecDepth 8192 in
 theorem decode_chk_expr_lparams_ok_prefix :
     ∃ rest, Decode.decodeBody rawBody_chk_expr_lparams_ok = some ⟨8,
       [.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [],
-       .localGet 0, .call 47, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ rest⟩ :=
+       .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ rest⟩ :=
   ⟨_, rfl⟩
 
 def r2SubstLevelsInstrs : List Instr :=
   [.globalGet 3, .localSet 4,
    .globalGet 4, .localSet 5,
-   .localGet 0, .localGet 1, .localGet 2, .localGet 3, .call 85, .localSet 6,
+   .localGet 0, .localGet 1, .localGet 2, .localGet 3, .call 90, .localSet 6,
    .globalGet 3, .localGet 4, .i32Eq,
    .ifElse .empty [.localGet 5, .globalSet 4] [],
    .localGet 6]
@@ -91,15 +91,12 @@ def r2SubstLevelsInstrs : List Instr :=
 theorem decode_r2_subst_levels :
     Decode.decodeBody rawBody_r2_subst_levels = some ⟨3, r2SubstLevelsInstrs⟩ := rfl
 
-theorem decode_chk_subst_levels :
-    Decode.decodeBody rawBody_chk_subst_levels = some ⟨3, r2SubstLevelsInstrs⟩ := rfl
-
 set_option maxRecDepth 8192 in
 theorem decode_expr_subst_levels_prefix :
     ∃ rest, Decode.decodeBody rawBody_expr_subst_levels = some ⟨16,
       [.localGet 3, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
        .i32Const 0x06800000, .localGet 0, .i32Const 5, .i32Shl, .i32Add, .localSet 4,
-       .localGet 0, .call 47, .i32Eqz, .ifElse .empty [.localGet 0, .ret] []] ++ rest⟩ :=
+       .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.localGet 0, .ret] []] ++ rest⟩ :=
   ⟨_, rfl⟩
 
 theorem decode_level_mk_succ :
@@ -131,17 +128,25 @@ theorem decode_level_intern_struct :
        .i32Const 0]⟩ :=
   ⟨_, rfl⟩
 
+def exprMkSortInstrs : List Instr :=
+  [.i32Const 2, .localGet 0, .i32Const 0,
+   .localGet 0, .i32Load8U 0 0x37400000, .i32Const 1, .i32Shl,
+   .i32Const 0x35201800, .i32Const 256, .call 63]
+
+theorem decode_expr_mk_sort :
+    Decode.decodeBody rawBody_expr_mk_sort = some ⟨0, exprMkSortInstrs⟩ := rfl
+
 set_option maxRecDepth 8192 in
-theorem decode_expr_mk_sort_l1_struct :
-    ∃ missBranch tail, Decode.decodeBody rawBody_expr_mk_sort = some ⟨5,
-      [.localGet 0, .i32Const 256, .i32LtU,
+theorem decode_expr_mk_unary_cached_l1_struct :
+    ∃ missBranch tail, Decode.decodeBody rawBody_expr_mk_unary_cached = some ⟨5,
+      [.localGet 1, .localGet 5, .i32LtU,
        .ifElse .empty
-         ([.i32Const 0x35201800, .localGet 0, .i32Const 3, .i32Shl, .i32Add, .localSet 2,
-           .globalGet 14, .i32Const 1, .i32Shl, .localSet 3,
-           .localGet 2, .i32Load 2 0, .localSet 4,
-           .localGet 4, .i32Const 1, .i32Eq,
-           .localGet 4, .localGet 3, .i32Eq, .i32Or,
-           .ifElse .empty [.localGet 2, .i32Load 2 4, .ret] []] ++ missBranch)
+         ([.localGet 4, .localGet 1, .i32Const 3, .i32Shl, .i32Add, .localSet 7,
+           .globalGet 14, .i32Const 1, .i32Shl, .localSet 8,
+           .localGet 7, .i32Load 2 0, .localSet 9,
+           .localGet 9, .i32Const 1, .i32Eq,
+           .localGet 9, .localGet 8, .i32Eq, .i32Or,
+           .ifElse .empty [.localGet 7, .i32Load 2 4, .ret] []] ++ missBranch)
          []] ++ tail⟩ :=
   ⟨_, _, rfl⟩
 
@@ -293,7 +298,7 @@ theorem eval_env_find_loop {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx
         rcases hcont1 with ⟨_, hb⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
         · obtain ⟨fb, _, hb⟩ := step_localGet hb; rw [hl4_4] at hb
           obtain ⟨_, fb, _, _, _, _, _, _, _, hpop, _, hev209, htake, hb⟩ :=
-            step_call (show verticalEnv 209 = some _ from rfl) decode_chk_decl_addr hb
+            step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hb
           simp only [popArgs] at hpop; cases hpop
           obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
           rw [hs209] at htake; simp only [takeResults] at htake; cases htake
@@ -415,7 +420,7 @@ theorem eval_env_find_found {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
       rw [hl0] at h
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev210, htake, h⟩ :=
-        step_call (show verticalEnv 210 = some _ from rfl) decode_chk_name_hash h
+        step_call (show verticalEnv 223 = some _ from rfl) decode_chk_name_hash h
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs210, hg210, hm210⟩ := eval_chk_name_hash hev210
       rw [hs210] at htake; simp only [takeResults] at htake; cases htake
@@ -524,7 +529,7 @@ theorem eval_env_find_loop_fresh {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
       rcases hcont1 with ⟨_, hb⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
       · obtain ⟨fb, _, hb⟩ := step_localGet hb; rw [hl4_4] at hb
         obtain ⟨_, fb, _, _, _, _, _, _, _, hpop, _, hev209, htake, hb⟩ :=
-          step_call (show verticalEnv 209 = some _ from rfl) decode_chk_decl_addr hb
+          step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hb
         simp only [popArgs] at hpop; cases hpop
         obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
         rw [hs209] at htake; simp only [takeResults] at htake; cases htake
@@ -636,7 +641,7 @@ theorem env_find_zero_fresh {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
       rw [hl0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev210, htake210, hev⟩ :=
-        step_call (show verticalEnv 210 = some _ from rfl) decode_chk_name_hash hev
+        step_call (show verticalEnv 223 = some _ from rfl) decode_chk_name_hash hev
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs210, hg210, hm210⟩ := eval_chk_name_hash hev210
       rw [hs210] at htake210; simp only [takeResults] at htake210; cases htake210
@@ -1020,7 +1025,7 @@ theorem chk_expr_lparams_ok_no_lp {fuel : Nat} {m m' : ByteMem} {g g' : Nat → 
     · obtain ⟨fuel, _, hev⟩ := step_localGet hev
       rw [hl0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev47, htake47, hev⟩ :=
-        step_call (show verticalEnv 47 = some _ from rfl) decode_expr_get_has_lp hev
+        step_call (show verticalEnv 49 = some _ from rfl) decode_expr_get_has_lp hev
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs47, hg47, hm47⟩ := eval_expr_get_has_lp hev47
       rw [hs47] at htake47; simp only [takeResults] at htake47; cases htake47
@@ -1028,10 +1033,10 @@ theorem chk_expr_lparams_ok_no_lp {fuel : Nat} {m m' : ByteMem} {g g' : Nat → 
       obtain ⟨fuel, _, hev⟩ := step_i32Eqz hev
       obtain ⟨fb1, fuel, cb1, st1, _, _, hb1, hcont1⟩ := step_ifElse hev
       rw [boolToU32_ne_zero] at hb1
-      have hbit0 : ((((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) == 0) = true := by
+      have hbit0 : ((((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) == 0) = true := by
         unfold exprHasLpBit at hnoLp
-        cases hb : (((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 == 0)
-        · have hne : (((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 != 0) = true := by
+        cases hb : (((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 == 0)
+        · have hne : (((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 != 0) = true := by
             simp [bne, hb]
           rw [hne] at hnoLp; cases hnoLp
         · rfl
@@ -1060,7 +1065,7 @@ theorem eval_expr_subst_levels_no_lp {fuel : Nat} {m : ByteMem} {g : Nat → UIn
     (h : byteEvalInstrs verticalEnv fuel
           ([.localGet 3, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
             .i32Const 0x06800000, .localGet 0, .i32Const 5, .i32Shl, .i32Add, .localSet 4,
-            .localGet 0, .call 47, .i32Eqz, .ifElse .empty [.localGet 0, .ret] []] ++ rest)
+            .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.localGet 0, .ret] []] ++ rest)
           { locals := initLocals [e, paramsOff, lvlsOff, n], globals := g, mem := m, stack := [] } =
           .ok c st') :
     c = .ret ∧ st'.stack = [e] ∧ st'.globals = g ∧ st'.mem = m := by
@@ -1099,7 +1104,7 @@ theorem eval_expr_subst_levels_no_lp {fuel : Nat} {m : ByteMem} {g : Nat → UIn
           ((0x06800000 : UInt32) + (initLocals [e, paramsOff, lvlsOff, n] 0 <<< (5 &&& 31))) 0 = e := rfl
       rw [hl0] at h
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev47, htake47, h⟩ :=
-        step_call (show verticalEnv 47 = some _ from rfl) decode_expr_get_has_lp h
+        step_call (show verticalEnv 49 = some _ from rfl) decode_expr_get_has_lp h
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs47, hg47, hm47⟩ := eval_expr_get_has_lp hev47
       rw [hs47] at htake47; simp only [takeResults] at htake47; cases htake47
@@ -1107,10 +1112,10 @@ theorem eval_expr_subst_levels_no_lp {fuel : Nat} {m : ByteMem} {g : Nat → UIn
       obtain ⟨fuel, _, h⟩ := step_i32Eqz h
       obtain ⟨fb1, fuel, cb1, st1, _, _, hb1, hcont1⟩ := step_ifElse h
       rw [boolToU32_ne_zero] at hb1
-      have hbit0 : ((((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) == 0) = true := by
+      have hbit0 : ((((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) == 0) = true := by
         unfold exprHasLpBit at hnoLp
-        cases hb : (((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 == 0)
-        · have hne : (((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 != 0) = true := by
+        cases hb : (((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 == 0)
+        · have hne : (((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1 != 0) = true := by
             simp [bne, hb]
           rw [hne] at hnoLp; cases hnoLp
         · rfl
@@ -1147,7 +1152,7 @@ theorem eval_r2_subst_levels_no_lp {fuel : Nat} {m : ByteMem} {g : Nat → UInt3
   obtain ⟨fuel, _, h⟩ := step_localGet h
   obtain ⟨rest85, hdec85⟩ := decode_expr_subst_levels_prefix
   obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev85, htake85, h⟩ :=
-    step_call (show verticalEnv 85 = some _ from rfl) hdec85 h
+    step_call (show verticalEnv 90 = some _ from rfl) hdec85 h
   simp only [popArgs] at hpop; cases hpop
   obtain ⟨_, hs85, hg85, hm85⟩ := eval_expr_subst_levels_no_lp hfast hev85
   rw [hs85] at htake85; simp only [takeResults] at htake85; cases htake85
@@ -1844,41 +1849,40 @@ theorem level_mk_imax_fast_sound {fuel : Nat} {m m' : ByteMem} {g g' : Nat → U
     · cases hcb0.symm.trans h0
     · cases hcb0.symm.trans h0
 
-/-- `$expr_mk_sort` (func 63) L1 cache-hit soundness:
-    when `lvl.toNat < 256`, `A.lvlValid lvl`, and the L1 Sort cache entry is live
-    (`cep == 1 || cep == (g 14 <<< 1)`), `$expr_mk_sort` returns `[r]` with
-    `A.exprValid r`, `A.denoteExpr r = .sort (A.denoteLevel lvl)`, and unchanged `g, m`! -/
-theorem eval_expr_mk_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
+/-- `$expr_mk_unary_cached` (func 63) L1 cache-hit soundness specialized to Sort (`tag=2`, `cache_base=0x35201800`, `cache_cap=256`). -/
+theorem eval_expr_mk_unary_cached_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
     {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx)
-    {lvl : UInt32} (hlvl : lvl.toNat < 256) (hlvlV : A.lvlValid lvl)
+    {lvl fl : UInt32} (hlvl : lvl.toNat < 256) (hlvlV : A.lvlValid lvl)
     (hlive : (m.read32 (sortL1Addr lvl) == 1 || m.read32 (sortL1Addr lvl) == (g 14 <<< 1)) = true)
     {c : Control} {st' : ByteState} {missBranch tail : List Instr}
     (h : byteEvalInstrs verticalEnv fuel
-          ([.localGet 0, .i32Const 256, .i32LtU,
+          ([.localGet 1, .localGet 5, .i32LtU,
             .ifElse .empty
-              ([.i32Const 0x35201800, .localGet 0, .i32Const 3, .i32Shl, .i32Add, .localSet 2,
-                .globalGet 14, .i32Const 1, .i32Shl, .localSet 3,
-                .localGet 2, .i32Load 2 0, .localSet 4,
-                .localGet 4, .i32Const 1, .i32Eq,
-                .localGet 4, .localGet 3, .i32Eq, .i32Or,
-                .ifElse .empty [.localGet 2, .i32Load 2 4, .ret] []] ++ missBranch)
+              ([.localGet 4, .localGet 1, .i32Const 3, .i32Shl, .i32Add, .localSet 7,
+                .globalGet 14, .i32Const 1, .i32Shl, .localSet 8,
+                .localGet 7, .i32Load 2 0, .localSet 9,
+                .localGet 9, .i32Const 1, .i32Eq,
+                .localGet 9, .localGet 8, .i32Eq, .i32Or,
+                .ifElse .empty [.localGet 7, .i32Load 2 4, .ret] []] ++ missBranch)
               []] ++ tail)
-          { locals := initLocals [lvl], globals := g, mem := m, stack := [] } = .ok c st') :
+          { locals := initLocals [2, lvl, 0, fl, 0x35201800, 256], globals := g, mem := m, stack := [] } = .ok c st') :
     c = .ret ∧ st'.globals = g ∧ st'.mem = m ∧
     ∃ r : UInt32, st'.stack = [r] ∧ A.exprValid r ∧ A.denoteExpr r = .sort (A.denoteLevel lvl) := by
   simp only [List.cons_append, List.nil_append] at h
   obtain ⟨fuel, _, h⟩ := step_localGet h
-  have hl0 : initLocals [lvl] 0 = lvl := rfl
-  rw [hl0] at h
-  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨fuel, _, h⟩ := step_localGet h
+  have hl1 : initLocals [2, lvl, 0, fl, 0x35201800, 256] 1 = lvl := rfl
+  have hl4 : initLocals [2, lvl, 0, fl, 0x35201800, 256] 4 = 0x35201800 := rfl
+  have hl5 : initLocals [2, lvl, 0, fl, 0x35201800, 256] 5 = 256 := rfl
+  rw [hl1, hl5] at h
   obtain ⟨fuel, _, h⟩ := step_i32LtU h
   obtain ⟨fb0, fuel, cb0, st0, _, _, hb0, hcont0⟩ := step_ifElse h
   rw [boolToU32_ne_zero] at hb0
   have hlt256 : decide (lvl < 256) = true := by
     rw [decide_eq_true_iff]; show lvl.toNat < (256 : UInt32).toNat; exact hlvl
   rw [hlt256] at hb0; simp only [↓reduceIte] at hb0
-  obtain ⟨fb0, _, hb0⟩ := step_i32Const hb0
-  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0
+  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl4] at hb0
+  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl1] at hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Const hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Shl hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Add hb0
@@ -1896,17 +1900,17 @@ theorem eval_expr_mk_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
   obtain ⟨fb0, _, hb0⟩ := step_localSet hb0
   let saddr := sortL1Addr lvl
   let cep := m.read32 saddr
-  let loc4 := setAt (setAt (setAt (initLocals [lvl]) 2 saddr) 3 (g 14 <<< 1)) 4 cep
-  have hl4_2 : loc4 2 = saddr := rfl
-  have hl4_3 : loc4 3 = g 14 <<< 1 := rfl
-  have hl4_4 : loc4 4 = cep := rfl
+  let loc9 := setAt (setAt (setAt (initLocals [2, lvl, 0, fl, 0x35201800, 256]) 7 saddr) 8 (g 14 <<< 1)) 9 cep
+  have hl9_7 : loc9 7 = saddr := rfl
+  have hl9_8 : loc9 8 = g 14 <<< 1 := rfl
+  have hl9_9 : loc9 9 = cep := rfl
   obtain ⟨fb0, _, hb0⟩ := step_localGet hb0
-  change byteEvalInstrs verticalEnv fb0 _ ⟨loc4, g, m, loc4 4 :: []⟩ = _ at hb0
-  rw [hl4_4] at hb0
+  change byteEvalInstrs verticalEnv fb0 _ ⟨loc9, g, m, loc9 9 :: []⟩ = _ at hb0
+  rw [hl9_9] at hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Const hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Eq hb0
-  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl4_4] at hb0
-  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl4_3] at hb0
+  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl9_9] at hb0
+  obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl9_8] at hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Eq hb0
   obtain ⟨fb0, _, hb0⟩ := step_i32Or hb0
   obtain ⟨fb1, fb0, cb1, st1, _, _, hb1, hcont1⟩ := step_ifElse hb0
@@ -1918,7 +1922,7 @@ theorem eval_expr_mk_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
     · rfl
     · rfl
   rw [if_pos horTrue] at hb1
-  obtain ⟨fb1, _, hb1⟩ := step_localGet hb1; rw [hl4_2] at hb1
+  obtain ⟨fb1, _, hb1⟩ := step_localGet hb1; rw [hl9_7] at hb1
   obtain ⟨fb1, ea, _, hea, hb1⟩ := step_i32Load hb1
   have hea4 : ea = saddr + 4 := by
     unfold effectiveAddr at hea
@@ -1945,15 +1949,48 @@ theorem eval_expr_mk_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
     · have ⟨hv, hd⟩ := A.sort_l1_sound lvl hlvl hlvlV hlive
       exact ⟨rfl, rfl, rfl, m.read32 (sortL1Addr lvl + 4), rfl, hv, hd⟩
 
-/-- Top-level `byteExecRaw` soundness for `$expr_mk_sort` (func 63) on L1 cache hits. -/
+/-- `$expr_mk_sort` (func 66 → `$expr_mk_unary_cached` func 63) L1 cache-hit soundness:
+    when `lvl.toNat < 256`, `A.lvlValid lvl`, and the L1 Sort cache entry is live
+    (`cep == 1 || cep == (g 14 <<< 1)`), `$expr_mk_sort` returns `[r]` with
+    `A.exprValid r`, `A.denoteExpr r = .sort (A.denoteLevel lvl)`, and unchanged `g, m`! -/
+theorem eval_expr_mk_sort_l1 {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
+    {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx)
+    {lvl : UInt32} (hlvl : lvl.toNat < 256) (hlvlV : A.lvlValid lvl)
+    (hlive : (m.read32 (sortL1Addr lvl) == 1 || m.read32 (sortL1Addr lvl) == (g 14 <<< 1)) = true)
+    {c : Control} {st' : ByteState}
+    (h : byteEvalInstrs verticalEnv fuel exprMkSortInstrs
+          { locals := initLocals [lvl], globals := g, mem := m, stack := [] } = .ok c st') :
+    c = .normal ∧ st'.globals = g ∧ st'.mem = m ∧
+    ∃ r : UInt32, st'.stack = [r] ∧ A.exprValid r ∧ A.denoteExpr r = .sort (A.denoteLevel lvl) := by
+  unfold exprMkSortInstrs at h
+  have hl0 : initLocals [lvl] 0 = lvl := rfl
+  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨fuel, _, h⟩ := step_localGet h; rw [hl0] at h
+  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨fuel, _, h⟩ := step_localGet h; rw [hl0] at h
+  obtain ⟨fuel, ea, _, hea, h⟩ := step_i32Load8U h
+  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨fuel, _, h⟩ := step_i32Shl h
+  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨fuel, _, h⟩ := step_i32Const h
+  obtain ⟨miss, tail, hdec63⟩ := decode_expr_mk_unary_cached_l1_struct
+  obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev63, htake63, h⟩ :=
+    step_call (show verticalEnv 63 = some _ from rfl) hdec63 h
+  simp only [popArgs] at hpop; cases hpop
+  obtain ⟨_, hg63, hm63, r, hr, hv, hd⟩ := eval_expr_mk_unary_cached_sort_l1 A hlvl hlvlV hlive hev63
+  rw [hr] at htake63; simp only [takeResults] at htake63; cases htake63
+  rw [hg63, hm63] at h; simp only [List.cons_append, List.nil_append] at h
+  obtain ⟨hc, rfl⟩ := step_nil h
+  exact ⟨hc, rfl, rfl, r, rfl, hv, hd⟩
+
+/-- Top-level `byteExecRaw` soundness for `$expr_mk_sort` (func 66) on L1 cache hits. -/
 theorem expr_mk_sort_l1_sound {fuel : Nat} {m m' : ByteMem} {g g' : Nat → UInt32}
     {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx)
     {lvl r : UInt32} (hlvl : lvl.toNat < 256) (hlvlV : A.lvlValid lvl)
     (hlive : (m.read32 (sortL1Addr lvl) == 1 || m.read32 (sortL1Addr lvl) == (g 14 <<< 1)) = true)
     (h : byteExecRaw verticalEnv fuel rawBody_expr_mk_sort [lvl] g m = some ([r], g', m')) :
     A.exprValid r ∧ A.denoteExpr r = .sort (A.denoteLevel lvl) ∧ g' = g ∧ m' = m := by
-  obtain ⟨miss, tail, hdec⟩ := decode_expr_mk_sort_l1_struct
-  obtain ⟨c, st', _, hev, hstk, rfl, rfl⟩ := byteExecRaw_inv hdec h
+  obtain ⟨c, st', _, hev, hstk, rfl, rfl⟩ := byteExecRaw_inv decode_expr_mk_sort h
   obtain ⟨_, hg, hm, r', hr', hv, hd⟩ := eval_expr_mk_sort_l1 A hlvl hlvlV hlive hev
   rw [hr'] at hstk; cases hstk
   exact ⟨hv, hd, hg, hm⟩

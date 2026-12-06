@@ -34,7 +34,7 @@ def exprHasLpMaxId : Nat := 67108832
 
 /-- Local Context (lctx) Arena bounds (`wat/00_header.wat`): `[0x39000000 .. 0x39FFFFF0]`, canaries at `0x38FFFFFC` & `0x39FFFFFC`. -/
 def lctxArenaStart : Nat := 0x39000000
-def lctxMaxEntries : Nat := 1048570
+def lctxMaxEntries : Nat := 786430
 def lctxCanaryPre  : UInt32 := 0x38FFFFFC
 def lctxCanaryPost : UInt32 := 0x39FFFFFC
 
@@ -197,6 +197,7 @@ theorem decode_aux_alloc_isSome : (Decode.decodeBody rawBody_aux_alloc).isSome =
 theorem decode_aux_mark_isSome : (Decode.decodeBody rawBody_aux_mark).isSome = true := by rfl
 theorem decode_aux_reclaim_isSome : (Decode.decodeBody rawBody_aux_reclaim).isSome = true := by rfl
 theorem decode_str_intern_isSome : (Decode.decodeBody rawBody_str_intern).isSome = true := by rfl
+set_option maxRecDepth 2048 in
 theorem decode_lctx_push_isSome : (Decode.decodeBody rawBody_lctx_push).isSome = true := by rfl
 theorem decode_lctx_pop_isSome : (Decode.decodeBody rawBody_lctx_pop).isSome = true := by rfl
 theorem decode_lctx_get_type_isSome : (Decode.decodeBody rawBody_lctx_get_type).isSome = true := by rfl

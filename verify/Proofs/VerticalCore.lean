@@ -57,12 +57,18 @@ def verticalEnv : ModuleEnv := fun fidx =>
     some { numParams := 8, numResults := 1, rawBytes := rawBody_expr_alloc_node }
   else if fidx == FuncId.expr_intern then
     some { numParams := 8, numResults := 1, rawBytes := rawBody_expr_intern }
+  else if fidx == FuncId.expr_mk_unary_cached then
+    some { numParams := 6, numResults := 1, rawBytes := rawBody_expr_mk_unary_cached }
   else if fidx == FuncId.expr_mk_sort then
     some { numParams := 1, numResults := 1, rawBytes := rawBody_expr_mk_sort }
   else if fidx == FuncId.expr_subst_levels then
     some { numParams := 4, numResults := 1, rawBytes := rawBody_expr_subst_levels }
   else if fidx == FuncId.r2_ctx_get then
     some { numParams := 0, numResults := 1, rawBytes := rawBody_r2_ctx_get }
+  else if fidx == FuncId.r2_ctx_for then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_ctx_for }
+  else if fidx == FuncId.r2_expr_flags then
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_flags }
   else if fidx == FuncId.r2_subst_levels then
     some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_subst_levels }
   else if fidx == FuncId.chk_expr_tag then
@@ -83,10 +89,6 @@ def verticalEnv : ModuleEnv := fun fidx =>
     some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr }
   else if fidx == FuncId.chk_name_hash then
     some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash }
-  else if fidx == FuncId.chk_subst_levels then
-    some { numParams := 4, numResults := 1, rawBytes := rawBody_chk_subst_levels }
-  else if fidx == FuncId.chk_ctx_get then
-    some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_ctx_get }
   else if fidx == FuncId.chk_spb_push then
     some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_spb_push }
   else if fidx == FuncId.chk_is_closed then
@@ -180,28 +182,39 @@ theorem mem_readU32ListFrom_iff (m : ByteMem) (off : UInt32) (i len : Nat) (x : 
     omega
 termination_by len - i
 
-/-- Exact mirror of `$expr_get_has_lp` (func 47). -/
+/-- Exact mirror of `$expr_get_has_lp` (func 49). -/
 def exprHasLpBit (m : ByteMem) (e : UInt32) : Bool :=
-  ((((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) != 0)
+  ((((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1) != 0)
 
-/-- Exact mirror of `$r2_ctx_get` (func 112). -/
+/-- Exact mirror of `$r2_ctx_get` (func 117). -/
 def r2CtxKey (m : ByteMem) (g : Nat → UInt32) : UInt32 :=
   if g 6 == 0 then 0
-  else if m.read32 0x30 == g 6 && m.read32 0x34 == g 10 then m.read32 0x2C
+  else if m.read32 0x30 == g 6 && m.read32 0x34 == g 11 then m.read32 0x2C
   else g 7
+
+/-- Exact mirror of `$r2_ctx_for` (func 121). -/
+def r2CtxForKey (m : ByteMem) (g : Nat → UInt32) (e : UInt32) : UInt32 :=
+  if g 6 == 0 then 0
+  else
+    let mf := m.read32 (exprAddr e + 28) >>> 1
+    if mf != 0 then
+      if mf ≤ g 6 then m.read32 ((0x39C00000 : UInt32) + (mf <<< 2))
+      else g 7
+    else if m.read32 (exprAddr e + 20) == 0 then r2CtxKey m g
+    else 0
 
 /-- Exact mirror of `$cache_epoch_valid` (func 13). -/
 def cacheEpochValid (g : Nat → UInt32) (ep : UInt32) : Bool :=
-  (ep == (g 10 <<< 1)) || (ep == ((g 11 <<< 1) ||| 1))
+  (ep == (g 11 <<< 1)) || (ep == ((g 12 <<< 1) ||| 1))
 
 /-- Exact mirror of `$cache_epoch_for` (func 12). -/
 def cacheEpochFor (g : Nat → UInt32) (a b : UInt32) : UInt32 :=
-  if a < g 12 && b < g 12 then g 10 <<< 1 else (g 11 <<< 1) ||| 1
+  if a < g 13 && b < g 13 then g 11 <<< 1 else (g 12 <<< 1) ||| 1
 
 /-- Exact mirror of the InferType Cache slot address in `$chk_infer_cache_get/put`. -/
 def inferCacheSlot (e lk : UInt32) : UInt32 :=
   let h := (e * (0x9E3779B1 : UInt32)) ^^^ (lk * (0x85EBCA6B : UInt32))
-  (h ^^^ (h >>> 16)) &&& (0x1FFFF : UInt32)
+  (h ^^^ (h >>> 16)) &&& (0x3FFF : UInt32)
 
 def inferCacheAddr (e lk : UInt32) : UInt32 :=
   (0x36000000 : UInt32) + (inferCacheSlot e lk <<< 4)
@@ -388,8 +401,8 @@ structure ArenaValid (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLc
         did ≠ 0 ∧ m.read32 (declAddr did + 4) = name ∧
         ∀ j : Nat, j < k → m.read32 (envHtAddr (probeSlot startSlot (g 40) j)) ≠ 0)
 
-  -- InferType Cache (`0x36000000`, 131,072 entries × 16B)
-  infer_cache_sound : ∀ s : UInt32, s.toNat < 131072 →
+  -- InferType Cache (`0x36000000`, 16,384 entries × 16B)
+  infer_cache_sound : ∀ s : UInt32, s.toNat < 16384 →
     let caddr := (0x36000000 : UInt32) + (s <<< 4)
     let e   := m.read32 caddr
     let lk  := m.read32 (caddr + 4)
@@ -397,7 +410,7 @@ structure ArenaValid (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLc
     let ep  := m.read32 (caddr + 12)
     exprValid e →
     cacheEpochValid g ep = true →
-    (lk = (if ((m.read32 (exprAddr e + 28) &&& 1) != 0) then r2CtxKey m g else 0)) →
+    lk = r2CtxForKey m g e →
     (toInt32 val ≥ 0 ∨ g 41 ≠ 0) →
     let ty := val &&& 0x7FFFFFFF
     ty ≠ 0 →
@@ -491,10 +504,10 @@ theorem sortL1Addr_toNat (lvl : UInt32) (hl : lvl.toNat < 256) :
   have hb : (0x35201800 : UInt32).toNat = 0x35201800 := by decide
   rw [h3, hb]; omega
 
-theorem inferCacheSlot_lt (e lk : UInt32) : (inferCacheSlot e lk).toNat < 131072 := by
+theorem inferCacheSlot_lt (e lk : UInt32) : (inferCacheSlot e lk).toNat < 16384 := by
   unfold inferCacheSlot
   rw [UInt32.toNat_and]
-  have hm : (0x1FFFF : UInt32).toNat = 131071 := by decide
+  have hm : (0x3FFF : UInt32).toNat = 16383 := by decide
   rw [hm]
   exact Nat.lt_of_le_of_lt Nat.and_le_right (by omega)
 
@@ -507,18 +520,67 @@ theorem inferCacheAddr_toNat (e lk : UInt32) :
   have hb : (0x36000000 : UInt32).toNat = 0x36000000 := by decide
   rw [h4, hb]; omega
 
+theorem r2CtxForKey_eq_of_memAgreeOn {m m' : ByteMem} {g : Nat → UInt32} {e : UInt32}
+    (he : e.toNat < exprMaxEntries)
+    (hsp : (g 6).toNat ≤ Kernel.lctxMaxEntries)
+    (hlo : memAgreeOn m m' 0x2C 0x35000000)
+    (hhi : memAgreeOn m m' 0x37400000 0x5C000000) :
+    r2CtxForKey m' g e = r2CtxForKey m g e := by
+  have hea := exprAddr_toNat e he
+  have h28 : (exprAddr e + 28).toNat = 0x06800000 + e.toNat * 32 + 28 := by
+    rw [UInt32.toNat_add, hea]; have : (28 : UInt32).toNat = 28 := rfl; unfold exprMaxEntries at he; omega
+  have h20 : (exprAddr e + 20).toNat = 0x06800000 + e.toNat * 32 + 20 := by
+    rw [UInt32.toNat_add, hea]; have : (20 : UInt32).toNat = 20 := rfl; unfold exprMaxEntries at he; omega
+  have hr28 : m'.read32 (exprAddr e + 28) = m.read32 (exprAddr e + 28) :=
+    (read32_eq_of_memAgreeOn hlo (by omega) (by unfold exprMaxEntries at he; omega) (by unfold exprMaxEntries at he; omega)).symm
+  have hr20 : m'.read32 (exprAddr e + 20) = m.read32 (exprAddr e + 20) :=
+    (read32_eq_of_memAgreeOn hlo (by omega) (by unfold exprMaxEntries at he; omega) (by unfold exprMaxEntries at he; omega)).symm
+  have hr2c : m'.read32 0x2C = m.read32 0x2C :=
+    (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
+  have hr30 : m'.read32 0x30 = m.read32 0x30 :=
+    (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
+  have hr34 : m'.read32 0x34 = m.read32 0x34 :=
+    (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
+  unfold r2CtxForKey r2CtxKey
+  rw [hr28, hr20, hr2c, hr30, hr34]
+  by_cases h0 : (g 6 == 0) = true
+  · simp [h0]
+  · simp only [h0, ↓reduceIte]
+    by_cases hmf : ((m.read32 (exprAddr e + 28) >>> 1) != 0) = true
+    · simp only [hmf, ↓reduceIte]
+      by_cases hle : m.read32 (exprAddr e + 28) >>> 1 ≤ g 6
+      · simp only [hle, ↓reduceIte]
+        have hmfLe : (m.read32 (exprAddr e + 28) >>> 1).toNat ≤ Kernel.lctxMaxEntries :=
+          Nat.le_trans (UInt32.le_iff_toNat_le.mp hle) hsp
+        have hsh : ((m.read32 (exprAddr e + 28) >>> 1) <<< 2).toNat =
+            (m.read32 (exprAddr e + 28) >>> 1).toNat * 4 := by
+          rw [UInt32.toNat_shiftLeft]
+          have h2 : (2 : UInt32).toNat % 32 = 2 := by decide
+          rw [h2]; unfold Kernel.lctxMaxEntries at hmfLe; omega
+        have hga : ((0x39C00000 : UInt32) + ((m.read32 (exprAddr e + 28) >>> 1) <<< 2)).toNat =
+            0x39C00000 + (m.read32 (exprAddr e + 28) >>> 1).toNat * 4 := by
+          rw [UInt32.toNat_add, hsh]
+          have hb : (0x39C00000 : UInt32).toNat = 0x39C00000 := by decide
+          rw [hb]; unfold Kernel.lctxMaxEntries at hmfLe; omega
+        exact (read32_eq_of_memAgreeOn hhi (by omega) (by unfold Kernel.lctxMaxEntries at hmfLe; omega)
+          (by unfold Kernel.lctxMaxEntries at hmfLe; omega)).symm
+      · simp [hle]
+    · simp [hmf]
+
 /--
   Master Frame Preservation Theorem:
-  If `m'` has the same size as `m`, agrees with `m` on `[0x2C, 0x36000000)` and
-  `[0x36200000, 0x5C000000)`, and preserves `infer_cache_sound`, then `ArenaValid`
-  is preserved with the exact same `lvlValid`, `denoteLevel`, `exprValid`, `denoteExpr`.
+  If `m'` has the same size as `m`, agrees with `m` on `[0x2C, 0x36000000)`,
+  `[0x36200000, 0x5C000000)`, and `[0x62000000, 0x62800000)`, and preserves
+  `infer_cache_sound`, then `ArenaValid` is preserved with the exact same
+  `lvlValid`, `denoteLevel`, `exprValid`, `denoteExpr`.
 -/
 def ArenaValid.preserveDisjoint {m m' : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx)
     (hsize : m'.sizeBytes = m.sizeBytes)
     (hlo : memAgreeOn m m' 0x2C 0x36000000)
     (hhi : memAgreeOn m m' 0x36200000 0x5C000000)
-    (hcache : ∀ s : UInt32, s.toNat < 131072 →
+    (hlp : memAgreeOn m m' 0x62000000 0x62800000)
+    (hcache : ∀ s : UInt32, s.toNat < 16384 →
       let caddr := (0x36000000 : UInt32) + (s <<< 4)
       let e   := m'.read32 caddr
       let lk  := m'.read32 (caddr + 4)
@@ -526,7 +588,7 @@ def ArenaValid.preserveDisjoint {m m' : ByteMem} {g : Nat → UInt32} {env : VEn
       let ep  := m'.read32 (caddr + 12)
       A.exprValid e →
       cacheEpochValid g ep = true →
-      (lk = (if ((m'.read32 (exprAddr e + 28) &&& 1) != 0) then r2CtxKey m' g else 0)) →
+      lk = r2CtxForKey m' g e →
       (toInt32 val ≥ 0 ∨ g 41 ≠ 0) →
       let ty := val &&& 0x7FFFFFFF
       ty ≠ 0 →
@@ -621,11 +683,11 @@ def ArenaValid.preserveDisjoint {m m' : ByteMem} {g : Nat → UInt32} {env : VEn
         rw [UInt32.toNat_shiftRight]
         have h3 : (3 : UInt32).toNat % 32 = 3 := by decide
         rw [h3]; simp [Nat.shiftRight_eq_div_pow]
-      have ha : ((0x37800000 : UInt32) + (e >>> 3)).toNat = 0x37800000 + e.toNat / 8 := by
+      have ha : ((0x62000000 : UInt32) + (e >>> 3)).toNat = 0x62000000 + e.toNat / 8 := by
         rw [UInt32.toNat_add, hsh]
-        have hb : (0x37800000 : UInt32).toNat = 0x37800000 := by decide
+        have hb : (0x62000000 : UInt32).toNat = 0x62000000 := by decide
         rw [hb]; unfold exprMaxEntries at hlt; omega
-      have hb := (hhi ((0x37800000 : UInt32) + (e >>> 3)) (by omega) (by unfold exprMaxEntries at hlt; omega)).symm
+      have hb := (hlp ((0x62000000 : UInt32) + (e >>> 3)) (by omega) (by unfold exprMaxEntries at hlt; omega)).symm
       rw [hb]; exact A.expr_lp_sound e he
     expr_node_spec := fun e he => by
       have hlt := A.expr_valid_lt e he

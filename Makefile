@@ -94,15 +94,15 @@ gate: aot
 	@echo "=== [Gate 1/4] Checking SHA-256 & bytecode sync (verify/check_sync.py) ==="
 	python3 verify/check_sync.py
 	@echo "=== [Gate 2/4] Checking for zero sorry in verify/ ==="
-	@if grep -rn '\bsorry\b' verify/Wasm verify/Kernel.lean verify/Proofs verify/Verify.lean verify/Generated verify/OBLIGATIONS.md; then \
+	@if grep -rn --include='*.lean' '\bsorry\b' verify/; then \
 	  echo "ERROR: found 'sorry' in verify/!" >&2; exit 1; \
 	fi
 	@echo "=== [Gate 3/4] Building Lean 4 formal verification suite & auditing axioms ==="
 	cd verify && $(LAKE) build
 	cd verify && $(LAKE) env lean CheckAxioms.lean
-	@echo "=== [Gate 4/4] Running conformance checks (lean-kernel-arena & differential oracle) ==="
+	@echo "=== [Gate 4/4] Running conformance checks (lean-kernel-arena & 5-way differential) ==="
 	python3 -m unittest tests/test_arena.py
-	@if [ -f corpora/Init.Prelude.ndjson ]; then \
-	  python3 harness/diff_oracle.py corpora/Init.Prelude.ndjson; \
+	@if [ -f corpora/Init.Prelude.ndjson ] && [ -x build/lean-asm-wasm2c ] && [ -x x86_64/build/lean-asm-x86 ]; then \
+	  python3 harness/bench_pure_wasm.py; \
 	fi
 	@echo "=== GATE PASSED ==="

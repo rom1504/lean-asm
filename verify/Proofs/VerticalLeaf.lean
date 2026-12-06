@@ -42,34 +42,51 @@ def ctxGetInstrs : List Instr :=
   [.globalGet 6, .i32Eqz,
    .ifElse .empty [.i32Const 0, .ret] [],
    .i32Const 48, .i32Load 2 0, .globalGet 6, .i32Eq,
-   .i32Const 52, .i32Load 2 0, .globalGet 10, .i32Eq, .i32And,
+   .i32Const 52, .i32Load 2 0, .globalGet 11, .i32Eq, .i32And,
    .ifElse .empty [.i32Const 44, .i32Load 2 0, .ret] [],
    .globalGet 7]
 
 theorem decode_r2_ctx_get : Decode.decodeBody rawBody_r2_ctx_get = some ⟨0, ctxGetInstrs⟩ := rfl
-theorem decode_chk_ctx_get : Decode.decodeBody rawBody_chk_ctx_get = some ⟨0, ctxGetInstrs⟩ := rfl
+
+def r2CtxForInstrs : List Instr :=
+  [.globalGet 6, .i32Eqz,
+   .ifElse .empty [.i32Const 0, .ret] [],
+   .localGet 0, .call 129, .i32Const 1, .i32ShrU, .localSet 1,
+   .localGet 1,
+   .ifElse .empty
+     [.localGet 1, .globalGet 6, .i32LeU,
+      .ifElse .empty [.localGet 1, .i32Const 2, .i32Shl, .i32Load 2 0x39C00000, .ret] [],
+      .globalGet 7, .ret]
+     [],
+   .i32Const 0x06800014, .localGet 0, .i32Const 5, .i32Shl, .i32Add, .i32Load 2 0, .i32Eqz,
+   .ifElse .empty [.call 117, .ret] [],
+   .i32Const 0]
+
+theorem decode_r2_ctx_for : Decode.decodeBody rawBody_r2_ctx_for = some ⟨1, r2CtxForInstrs⟩ := rfl
 
 theorem decode_expr_get_has_lp : Decode.decodeBody rawBody_expr_get_has_lp = some {
     numLocals := 0,
-    instrs := [.localGet 0, .i32Const 3, .i32ShrU, .i32Load8U 0 0x37800000,
+    instrs := [.localGet 0, .i32Const 3, .i32ShrU, .i32Load8U 0 0x62000000,
                .localGet 0, .i32Const 7, .i32And, .i32ShrU, .i32Const 1, .i32And] } := rfl
 
 theorem decode_cache_epoch_valid : Decode.decodeBody rawBody_cache_epoch_valid = some {
     numLocals := 0,
-    instrs := [.localGet 0, .globalGet 10, .i32Const 1, .i32Shl, .i32Eq,
-               .localGet 0, .globalGet 11, .i32Const 1, .i32Shl, .i32Const 1, .i32Or, .i32Eq,
+    instrs := [.localGet 0, .globalGet 11, .i32Const 1, .i32Shl, .i32Eq,
+               .localGet 0, .globalGet 12, .i32Const 1, .i32Shl, .i32Const 1, .i32Or, .i32Eq,
                .i32Or] } := rfl
 
 theorem decode_cache_epoch_for : Decode.decodeBody rawBody_cache_epoch_for = some {
     numLocals := 1,
-    instrs := [.globalGet 12, .localSet 2,
+    instrs := [.globalGet 13, .localSet 2,
                .localGet 0, .localGet 2, .i32LtU,
                .localGet 1, .localGet 2, .i32LtU, .i32And,
-               .ifElse .empty [.globalGet 10, .i32Const 1, .i32Shl, .ret] [],
-               .globalGet 11, .i32Const 1, .i32Shl, .i32Const 1, .i32Or] } := rfl
+               .ifElse .empty [.globalGet 11, .i32Const 1, .i32Shl, .ret] [],
+               .globalGet 12, .i32Const 1, .i32Shl, .i32Const 1, .i32Or] } := rfl
 
 def exprFieldInstrs (base : UInt32) : List Instr :=
   [.i32Const base, .localGet 0, .i32Const 5, .i32Shl, .i32Add, .i32Load 2 0]
+
+theorem decode_r2_expr_flags : Decode.decodeBody rawBody_r2_expr_flags = some ⟨0, exprFieldInstrs 0x0680001C⟩ := rfl
 
 theorem decode_chk_expr_tag : Decode.decodeBody rawBody_chk_expr_tag = some ⟨0, exprFieldInstrs 0x06800000⟩ := rfl
 theorem decode_chk_expr_a : Decode.decodeBody rawBody_chk_expr_a = some ⟨0, exprFieldInstrs 0x06800004⟩ := rfl
@@ -90,9 +107,9 @@ theorem decode_set_error : Decode.decodeBody rawBody_set_error = some ⟨0, setE
 def chkIsClosedInstrs : List Instr :=
   [.localGet 0, .i32Eqz,
    .ifElse .empty [.i32Const 12, .i32Const 0, .i32Const 0, .call 4, .i32Const 0, .ret] [],
-   .localGet 0, .call 207,
-   .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 207, .call 4, .i32Const 0, .ret] [],
-   .localGet 0, .call 208, .i32Const 1, .i32And,
+   .localGet 0, .call 220,
+   .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 220, .call 4, .i32Const 0, .ret] [],
+   .localGet 0, .call 221, .i32Const 1, .i32And,
    .ifElse .empty [.i32Const 7, .localGet 0, .i32Const 1, .call 4, .i32Const 0, .ret] [],
    .i32Const 1]
 
@@ -103,7 +120,7 @@ def chkInferCacheGetInstrs : List Instr :=
    .localGet 1, .i32Const 0x85EBCA6B, .i32Mul, .i32Xor, .localSet 2,
    .i32Const 0x36000000,
    .localGet 2, .localGet 2, .i32Const 16, .i32ShrU, .i32Xor,
-   .i32Const 0x1FFFF, .i32And, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
+   .i32Const 0x3FFF, .i32And, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
    .localGet 3, .i32Load 2 0, .localGet 0, .i32Eq,
    .ifElse .empty
      [.localGet 3, .i32Load 2 4, .localGet 1, .i32Eq,
@@ -124,7 +141,7 @@ def chkInferCachePutInstrs : List Instr :=
    .localGet 1, .i32Const 0x85EBCA6B, .i32Mul, .i32Xor, .localSet 3,
    .i32Const 0x36000000,
    .localGet 3, .localGet 3, .i32Const 16, .i32ShrU, .i32Xor,
-   .i32Const 0x1FFFF, .i32And, .i32Const 4, .i32Shl, .i32Add, .localSet 4,
+   .i32Const 0x3FFF, .i32And, .i32Const 4, .i32Shl, .i32Add, .localSet 4,
    .localGet 4, .localGet 0, .i32Store 2 0,
    .localGet 4, .localGet 1, .i32Store 2 4,
    .localGet 4, .localGet 2, .globalGet 41, .i32Const 31, .i32Shl, .i32Or, .i32Store 2 8,
@@ -149,18 +166,11 @@ def ArenaValid.preserveStatStore {m m' : ByteMem} {g : Nat → UInt32} {env : VE
     memAgreeOn_store32_disjoint hs (by omega) (Or.inl haddr)
   have hhi : memAgreeOn m m' 0x36200000 0x5C000000 :=
     memAgreeOn_store32_disjoint hs (by omega) (Or.inl (by omega))
+  have hlp : memAgreeOn m m' 0x62000000 0x62800000 :=
+    memAgreeOn_store32_disjoint hs (by omega) (Or.inl (by omega))
   have hcacheMem : memAgreeOn m m' 0x36000000 0x36200000 :=
     memAgreeOn_store32_disjoint hs (by omega) (Or.inl (by omega))
-  have hr2 : r2CtxKey m' g = r2CtxKey m g := by
-    unfold r2CtxKey
-    have h2c : m'.read32 0x2C = m.read32 0x2C :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    have h30 : m'.read32 0x30 = m.read32 0x30 :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    have h34 : m'.read32 0x34 = m.read32 0x34 :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    simp only [h2c, h30, h34]
-  refine A.preserveDisjoint hsize hlo hhi (fun s hlt => ?_)
+  refine A.preserveDisjoint hsize hlo hhi hlp (fun s hlt => ?_)
   have hc0 : ((0x36000000 : UInt32) + (s <<< 4)).toNat = 0x36000000 + s.toNat * 16 := by
     rw [UInt32.toNat_add, UInt32.toNat_shiftLeft]
     have h4 : (4 : UInt32).toNat % 32 = 4 := by decide
@@ -179,18 +189,10 @@ def ArenaValid.preserveStatStore {m m' : ByteMem} {g : Nat → UInt32} {env : VE
   have h8 := hr 8 (by decide)
   have h12 := hr 12 (by decide)
   dsimp only
-  rw [h0, h4, h8, h12, hr2]
+  rw [h0, h4, h8, h12]
   intro hev hep hlk hmode hne
-  have he28 : m'.read32 (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28) =
-              m.read32 (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28) := by
-    have hltE := A.expr_valid_lt _ hev
-    have ha := exprAddr_toNat _ hltE
-    have hsum : (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28).toNat =
-        0x06800000 + (m.read32 ((0x36000000 : UInt32) + (s <<< 4))).toNat * 32 + 28 := by
-      rw [UInt32.toNat_add, ha]; have h28 : (28 : UInt32).toNat = 28 := by decide
-      rw [h28]; unfold exprMaxEntries at hltE; omega
-    exact (read32_eq_of_memAgreeOn hlo (by omega) (by unfold exprMaxEntries at hltE; omega) (by unfold exprMaxEntries at hltE; omega)).symm
-  rw [he28] at hlk
+  rw [r2CtxForKey_eq_of_memAgreeOn (A.expr_valid_lt _ hev) A.lctx_sp_bound
+    (fun a h1 h2 => hlo a h1 (by omega)) (fun a h1 h2 => hhi a (by omega) h2)] at hlk
   exact A.infer_cache_sound s hlt hev hep hlk hmode hne
 
 theorem mask_infer_cache_val (res flag : UInt32) (hlt : res.toNat < 2 ^ 31) :
@@ -227,15 +229,16 @@ theorem mask_infer_cache_val (res flag : UInt32) (hlt : res.toNat < 2 ^ 31) :
 
 theorem preserveInferCachePut_cache {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx) {slot e lk res ep : UInt32}
-    (hslot : slot.toNat < 131072)
+    (hslot : slot.toNat < 16384)
     (hres : A.exprValid res)
     (hty : HasType env lctx (A.denoteExpr e) (A.denoteExpr res))
     (hs1 : m.store32 ((0x36000000 : UInt32) + (slot <<< 4)) e = some m1)
     (hs2 : m1.store32 (((0x36000000 : UInt32) + (slot <<< 4)) + 4) lk = some m2)
     (hs3 : m2.store32 (((0x36000000 : UInt32) + (slot <<< 4)) + 8) (res ||| (g 41 <<< 31)) = some m3)
     (hs4 : m3.store32 (((0x36000000 : UInt32) + (slot <<< 4)) + 12) ep = some m4)
-    (hlo : memAgreeOn m m4 0x2C 0x36000000) :
-    ∀ s : UInt32, s.toNat < 131072 →
+    (hlo : memAgreeOn m m4 0x2C 0x36000000)
+    (hhi : memAgreeOn m m4 0x36200000 0x5C000000) :
+    ∀ s : UInt32, s.toNat < 16384 →
       let caddr := (0x36000000 : UInt32) + (s <<< 4)
       let e'  := m4.read32 caddr
       let lk' := m4.read32 (caddr + 4)
@@ -243,7 +246,7 @@ theorem preserveInferCachePut_cache {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt3
       let ep' := m4.read32 (caddr + 12)
       A.exprValid e' →
       cacheEpochValid g ep' = true →
-      (lk' = (if ((m4.read32 (exprAddr e' + 28) &&& 1) != 0) then r2CtxKey m4 g else 0)) →
+      lk' = r2CtxForKey m4 g e' →
       (toInt32 val ≥ 0 ∨ g 41 ≠ 0) →
       let ty := val &&& 0x7FFFFFFF
       ty ≠ 0 →
@@ -259,15 +262,6 @@ theorem preserveInferCachePut_cache {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt3
     rw [UInt32.toNat_add, hc0]; have : (8 : UInt32).toNat = 8 := rfl; omega
   have hc12 : (((0x36000000 : UInt32) + (slot <<< 4)) + 12).toNat = 0x36000000 + slot.toNat * 16 + 12 := by
     rw [UInt32.toNat_add, hc0]; have : (12 : UInt32).toNat = 12 := rfl; omega
-  have hr2 : r2CtxKey m4 g = r2CtxKey m g := by
-    unfold r2CtxKey
-    have h2c : m4.read32 0x2C = m.read32 0x2C :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    have h30 : m4.read32 0x30 = m.read32 0x30 :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    have h34 : m4.read32 0x34 = m.read32 0x34 :=
-      (read32_eq_of_memAgreeOn hlo (by decide) (by decide) (by decide)).symm
-    simp only [h2c, h30, h34]
   intro s hlt
   dsimp only
   by_cases hseq : s = slot
@@ -310,18 +304,10 @@ theorem preserveInferCachePut_cache {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt3
     have h4 := hread 4 (by decide)
     have h8 := hread 8 (by decide)
     have h12 := hread 12 (by decide)
-    rw [h0, h4, h8, h12, hr2]
+    rw [h0, h4, h8, h12]
     intro hev hep hlk hmode hne
-    have he28 : m4.read32 (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28) =
-                m.read32 (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28) := by
-      have hltE := A.expr_valid_lt _ hev
-      have ha := exprAddr_toNat _ hltE
-      have hsum : (exprAddr (m.read32 ((0x36000000 : UInt32) + (s <<< 4))) + 28).toNat =
-          0x06800000 + (m.read32 ((0x36000000 : UInt32) + (s <<< 4))).toNat * 32 + 28 := by
-        rw [UInt32.toNat_add, ha]; have h28 : (28 : UInt32).toNat = 28 := rfl
-        rw [h28]; unfold exprMaxEntries at hltE; omega
-      exact (read32_eq_of_memAgreeOn hlo (by omega) (by unfold exprMaxEntries at hltE; omega) (by unfold exprMaxEntries at hltE; omega)).symm
-    rw [he28] at hlk
+    rw [r2CtxForKey_eq_of_memAgreeOn (A.expr_valid_lt _ hev) A.lctx_sp_bound
+    (fun a h1 h2 => hlo a h1 (by omega)) (fun a h1 h2 => hhi a (by omega) h2)] at hlk
     exact A.infer_cache_sound s hlt hev hep hlk hmode hne
 
 /-- Writing a valid typing entry `(e, lk, res | (g 41 <<< 31), ep)` into the InferType Cache
@@ -359,7 +345,12 @@ def ArenaValid.preserveInferCachePut {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt
       (memAgreeOn_trans (memAgreeOn_store32_disjoint hs2 (by omega) (Or.inl (by omega)))
         (memAgreeOn_trans (memAgreeOn_store32_disjoint hs3 (by omega) (Or.inl (by omega)))
           (memAgreeOn_store32_disjoint hs4 (by omega) (Or.inl (by omega)))))
-  exact A.preserveDisjoint hsize hlo hhi (preserveInferCachePut_cache A hslot hres hty hs1 hs2 hs3 hs4 hlo)
+  have hlp : memAgreeOn m m4 0x62000000 0x62800000 :=
+    memAgreeOn_trans (memAgreeOn_store32_disjoint hs1 (by omega) (Or.inl (by omega)))
+      (memAgreeOn_trans (memAgreeOn_store32_disjoint hs2 (by omega) (Or.inl (by omega)))
+        (memAgreeOn_trans (memAgreeOn_store32_disjoint hs3 (by omega) (Or.inl (by omega)))
+          (memAgreeOn_store32_disjoint hs4 (by omega) (Or.inl (by omega)))))
+  exact A.preserveDisjoint hsize hlo hhi hlp (preserveInferCachePut_cache A hslot hres hty hs1 hs2 hs3 hs4 hlo hhi)
 
 -- =============================================================================
 -- 3. Fast Arbitrary-Fuel `ByteMem` Proofs for All Leaf & Cache Functions
@@ -467,22 +458,22 @@ theorem eval_chk_name_hash {fuel : Nat} {name : UInt32} {g : Nat → UInt32} {m 
   have h4 : (4 &&& 31 : UInt32) = 4 := by decide
   exact ⟨hc, by simp [chkNameHash, h4], rfl, rfl⟩
 
-/-- `$expr_get_has_lp` (func 47): returns `(((m.read8 (0x37800000 + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1)`. -/
+/-- `$expr_get_has_lp` (func 49): returns `(((m.read8 (0x62000000 + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1)`. -/
 theorem eval_expr_get_has_lp {fuel : Nat} {e : UInt32} {g : Nat → UInt32} {m : ByteMem}
     {c : Control} {st' : ByteState}
     (h : byteEvalInstrs verticalEnv fuel
-          [.localGet 0, .i32Const 3, .i32ShrU, .i32Load8U 0 0x37800000,
+          [.localGet 0, .i32Const 3, .i32ShrU, .i32Load8U 0 0x62000000,
            .localGet 0, .i32Const 7, .i32And, .i32ShrU, .i32Const 1, .i32And]
           { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok c st') :
     c = .normal ∧
-    st'.stack = [(((m.read8 ((0x37800000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1)] ∧
+    st'.stack = [(((m.read8 ((0x62000000 : UInt32) + (e >>> 3))).toUInt32 >>> (e &&& 7)) &&& 1)] ∧
     st'.globals = g ∧ st'.mem = m := by
   obtain ⟨fuel, _, h⟩ := step_localGet h
   simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at h
   obtain ⟨fuel, _, h⟩ := step_i32Const h
   obtain ⟨fuel, _, h⟩ := step_i32ShrU h
   obtain ⟨fuel, ea, _, hea, h⟩ := step_i32Load8U h
-  have hea_eq : ea = (0x37800000 : UInt32) + (e >>> 3) := by
+  have hea_eq : ea = (0x62000000 : UInt32) + (e >>> 3) := by
     unfold effectiveAddr at hea; split at hea <;> cases hea
     have h3 : (3 &&& 31 : UInt32) = 3 := by decide
     rw [h3]
@@ -511,8 +502,8 @@ theorem eval_expr_get_has_lp {fuel : Nat} {e : UInt32} {g : Nat → UInt32} {m :
 theorem eval_cache_epoch_valid {fuel : Nat} {ep : UInt32} {g : Nat → UInt32} {m : ByteMem}
     {c : Control} {st' : ByteState}
     (h : byteEvalInstrs verticalEnv fuel
-          [.localGet 0, .globalGet 10, .i32Const 1, .i32Shl, .i32Eq,
-           .localGet 0, .globalGet 11, .i32Const 1, .i32Shl, .i32Const 1, .i32Or, .i32Eq,
+          [.localGet 0, .globalGet 11, .i32Const 1, .i32Shl, .i32Eq,
+           .localGet 0, .globalGet 12, .i32Const 1, .i32Shl, .i32Const 1, .i32Or, .i32Eq,
            .i32Or]
           { locals := initLocals [ep], globals := g, mem := m, stack := [] } = .ok c st') :
     c = .normal ∧ st'.stack = [boolToU32 (cacheEpochValid g ep)] ∧ st'.globals = g ∧ st'.mem = m := by
@@ -538,20 +529,20 @@ theorem eval_cache_epoch_valid {fuel : Nat} {ep : UInt32} {g : Nat → UInt32} {
 theorem eval_cache_epoch_for {fuel : Nat} {a b : UInt32} {g : Nat → UInt32} {m : ByteMem}
     {c : Control} {st' : ByteState}
     (h : byteEvalInstrs verticalEnv fuel
-          [.globalGet 12, .localSet 2,
+          [.globalGet 13, .localSet 2,
            .localGet 0, .localGet 2, .i32LtU,
            .localGet 1, .localGet 2, .i32LtU, .i32And,
-           .ifElse .empty [.globalGet 10, .i32Const 1, .i32Shl, .ret] [],
-           .globalGet 11, .i32Const 1, .i32Shl, .i32Const 1, .i32Or]
+           .ifElse .empty [.globalGet 11, .i32Const 1, .i32Shl, .ret] [],
+           .globalGet 12, .i32Const 1, .i32Shl, .i32Const 1, .i32Or]
           { locals := initLocals [a, b], globals := g, mem := m, stack := [] } = .ok c st') :
     (c = .normal ∨ c = .ret) ∧ st'.stack = [cacheEpochFor g a b] ∧ st'.globals = g ∧ st'.mem = m := by
   obtain ⟨fuel, _, h⟩ := step_globalGet h
   obtain ⟨fuel, _, h⟩ := step_localSet h
   obtain ⟨fuel, _, h⟩ := step_localGet h
   obtain ⟨fuel, _, h⟩ := step_localGet h
-  have hl0 : setAt (initLocals [a, b]) 2 (g 12) 0 = a := rfl
-  have hl1 : setAt (initLocals [a, b]) 2 (g 12) 1 = b := rfl
-  have hl2 : setAt (initLocals [a, b]) 2 (g 12) 2 = g 12 := rfl
+  have hl0 : setAt (initLocals [a, b]) 2 (g 13) 0 = a := rfl
+  have hl1 : setAt (initLocals [a, b]) 2 (g 13) 1 = b := rfl
+  have hl2 : setAt (initLocals [a, b]) 2 (g 13) 2 = g 13 := rfl
   rw [hl0, hl2] at h
   obtain ⟨fuel, _, h⟩ := step_i32LtU h
   obtain ⟨fuel, _, h⟩ := step_localGet h
@@ -563,7 +554,7 @@ theorem eval_cache_epoch_for {fuel : Nat} {a b : UInt32} {g : Nat → UInt32} {m
   obtain ⟨fb, f', cb, st1, _, _, hb, hcont⟩ := step_ifElse h
   rw [boolToU32_ne_zero] at hb
   have h1 : (1 &&& 31 : UInt32) = 1 := by decide
-  by_cases hcond : (decide (a < g 12) && decide (b < g 12)) = true
+  by_cases hcond : (decide (a < g 13) && decide (b < g 13)) = true
   · rw [hcond] at hb; simp only [↓reduceIte] at hb
     obtain ⟨fb, _, hb⟩ := step_globalGet hb
     obtain ⟨fb, _, hb⟩ := step_i32Const hb
@@ -585,7 +576,7 @@ theorem eval_cache_epoch_for {fuel : Nat} {a b : UInt32} {g : Nat → UInt32} {m
       obtain ⟨f', _, hrest⟩ := step_i32Const hrest
       obtain ⟨f', _, hrest⟩ := step_i32Or hrest
       obtain ⟨hc, rfl⟩ := step_nil hrest
-      have hnot : ¬(a < g 12 ∧ b < g 12) := fun ⟨h1, h2⟩ => by simp [h1, h2] at hcond
+      have hnot : ¬(a < g 13 ∧ b < g 13) := fun ⟨h1, h2⟩ => by simp [h1, h2] at hcond
       refine ⟨Or.inl hc, ?_, rfl, rfl⟩
       simp only [cacheEpochFor, h1]
       split
@@ -631,7 +622,7 @@ theorem eval_ctx_get {fuel : Nat} {g : Nat → UInt32} {m : ByteMem}
       rw [boolToU32_and] at hrest
       obtain ⟨fb2, f2, cb2, st2, _, _, hb2, hcont2⟩ := step_ifElse hrest
       rw [boolToU32_ne_zero] at hb2
-      by_cases hm : ((m.read32 48 == g 6) && (m.read32 52 == g 10)) = true
+      by_cases hm : ((m.read32 48 == g 6) && (m.read32 52 == g 11)) = true
       · rw [hm] at hb2; simp only [↓reduceIte] at hb2
         obtain ⟨fb2, _, hb2⟩ := step_i32Const hb2
         obtain ⟨fb2, _, hb2⟩ := step_i32Load0 hb2
@@ -648,6 +639,144 @@ theorem eval_ctx_get {fuel : Nat} {g : Nat → UInt32} {m : ByteMem}
         · obtain ⟨f2, _, hrest2⟩ := step_globalGet hrest2
           obtain ⟨hc, rfl⟩ := step_nil hrest2
           exact ⟨Or.inl hc, by simp [r2CtxKey, hg6, hm], rfl, rfl⟩
+        · cases hcb2.symm.trans h0
+        · cases hcb2.symm.trans h0
+        · cases hcb2.symm.trans h0
+    · cases hcb.symm.trans h0
+    · cases hcb.symm.trans h0
+    · cases hcb.symm.trans h0
+
+/-- `$r2_ctx_for` (func 121): returns `r2CtxForKey m g e`, zero writes. -/
+theorem eval_r2_ctx_for {fuel : Nat} {e : UInt32} {g : Nat → UInt32} {m : ByteMem}
+    {c : Control} {st' : ByteState}
+    (h : byteEvalInstrs verticalEnv fuel r2CtxForInstrs
+          { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok c st') :
+    (c = .normal ∨ c = .ret) ∧ st'.stack = [r2CtxForKey m g e] ∧ st'.globals = g ∧ st'.mem = m := by
+  unfold r2CtxForInstrs at h
+  obtain ⟨fuel, _, h⟩ := step_globalGet h
+  obtain ⟨fuel, _, h⟩ := step_i32Eqz h
+  obtain ⟨fb, f', cb, st1, _, _, hb, hcont⟩ := step_ifElse h
+  rw [boolToU32_ne_zero] at hb
+  by_cases hg6 : (g 6 == 0) = true
+  · rw [hg6] at hb; simp only [↓reduceIte] at hb
+    obtain ⟨fb, _, hb⟩ := step_i32Const hb
+    obtain ⟨hcb, rfl⟩ := step_ret hb
+    rcases hcont with ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨_, rfl, rfl⟩
+    · cases hcb.symm.trans h0
+    · cases hcb.symm.trans h0
+    · cases hcb.symm.trans h0
+    · exact ⟨Or.inr rfl, by simp [r2CtxForKey, hg6], rfl, rfl⟩
+  · simp only [Bool.not_eq_true] at hg6
+    rw [hg6] at hb; simp only [Bool.false_eq_true, ↓reduceIte] at hb
+    obtain ⟨hcb, rfl⟩ := step_nil hb
+    rcases hcont with ⟨_, h⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
+    · obtain ⟨f', _, h⟩ := step_localGet h
+      have hi0 : initLocals [e] 0 = e := rfl
+      rw [hi0] at h
+      obtain ⟨_, f', _, _, _, _, _, _, _, hpop, _, hev, htake, h⟩ :=
+        step_call (show verticalEnv 129 = some _ from rfl) decode_r2_expr_flags h
+      simp only [popArgs] at hpop; cases hpop
+      obtain ⟨_, hsF, hgF, hmF⟩ := eval_exprField (off := 28) (by decide) hev
+      rw [hsF] at htake; simp only [takeResults] at htake; cases htake
+      rw [hgF, hmF] at h; simp only [List.cons_append, List.nil_append] at h
+      obtain ⟨f', _, h⟩ := step_i32Const h
+      obtain ⟨f', _, h⟩ := step_i32ShrU h
+      have h1 : (1 &&& 31 : UInt32) = 1 := rfl
+      rw [h1] at h
+      obtain ⟨f', _, h⟩ := step_localSet h
+      let mf : UInt32 := m.read32 (exprAddr e + 28) >>> 1
+      let loc1 := setAt (initLocals [e]) 1 mf
+      have hl1_0 : loc1 0 = e := rfl
+      have hl1_1 : loc1 1 = mf := rfl
+      obtain ⟨f', _, h⟩ := step_localGet h
+      change byteEvalInstrs verticalEnv f' _ ⟨loc1, g, m, loc1 1 :: []⟩ = _ at h
+      rw [hl1_1] at h
+      obtain ⟨fb2, f2, cb2, st2, _, _, hb2, hcont2⟩ := step_ifElse h
+      by_cases hmf : (mf != 0) = true
+      · rw [hmf] at hb2; simp only [↓reduceIte] at hb2
+        obtain ⟨fb2, _, hb2⟩ := step_localGet hb2; rw [hl1_1] at hb2
+        obtain ⟨fb2, _, hb2⟩ := step_globalGet hb2
+        obtain ⟨fb2, _, hb2⟩ := step_i32LeU hb2
+        obtain ⟨fb3, f3, cb3, st3, _, _, hb3, hcont3⟩ := step_ifElse hb2
+        rw [boolToU32_ne_zero] at hb3
+        by_cases hle : mf ≤ g 6
+        · simp only [hle, decide_true, ↓reduceIte] at hb3
+          obtain ⟨fb3, _, hb3⟩ := step_localGet hb3; rw [hl1_1] at hb3
+          obtain ⟨fb3, _, hb3⟩ := step_i32Const hb3
+          obtain ⟨fb3, _, hb3⟩ := step_i32Shl hb3
+          have h2 : (2 &&& 31 : UInt32) = 2 := rfl
+          rw [h2] at hb3
+          obtain ⟨fb3, ea, _, hea, hb3⟩ := step_i32Load hb3
+          have hea_eq : ea = (0x39C00000 : UInt32) + (mf <<< 2) := by
+            unfold effectiveAddr at hea; split at hea <;> cases hea; rfl
+          subst hea_eq
+          obtain ⟨hcb3, rfl⟩ := step_ret hb3
+          rcases hcont3 with ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨_, rfl, rfl⟩
+          · cases hcb3.symm.trans h0
+          · cases hcb3.symm.trans h0
+          · cases hcb3.symm.trans h0
+          · rcases hcont2 with ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨_, rfl, rfl⟩
+            · cases h0
+            · cases h0
+            · cases h0
+            · exact ⟨Or.inr rfl, by simp [r2CtxForKey, hg6, mf, hmf, hle], rfl, rfl⟩
+        · simp only [hle, decide_false, Bool.false_eq_true, ↓reduceIte] at hb3
+          obtain ⟨hcb3, rfl⟩ := step_nil hb3
+          rcases hcont3 with ⟨_, h3⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
+          · obtain ⟨f3, _, h3⟩ := step_globalGet h3
+            obtain ⟨hcb2, rfl⟩ := step_ret h3
+            rcases hcont2 with ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨_, rfl, rfl⟩
+            · cases hcb2.symm.trans h0
+            · cases hcb2.symm.trans h0
+            · cases hcb2.symm.trans h0
+            · exact ⟨Or.inr rfl, by simp [r2CtxForKey, hg6, mf, hmf, hle], rfl, rfl⟩
+          · cases hcb3.symm.trans h0
+          · cases hcb3.symm.trans h0
+          · cases hcb3.symm.trans h0
+      · simp only [Bool.not_eq_true] at hmf
+        rw [hmf] at hb2; simp only [Bool.false_eq_true, ↓reduceIte] at hb2
+        obtain ⟨hcb2, rfl⟩ := step_nil hb2
+        rcases hcont2 with ⟨_, h2⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
+        · obtain ⟨f2, _, h2⟩ := step_i32Const h2
+          obtain ⟨f2, _, h2⟩ := step_localGet h2; rw [hl1_0] at h2
+          obtain ⟨f2, _, h2⟩ := step_i32Const h2
+          obtain ⟨f2, _, h2⟩ := step_i32Shl h2
+          obtain ⟨f2, _, h2⟩ := step_i32Add h2
+          have h5 : (5 &&& 31 : UInt32) = 5 := rfl
+          rw [h5] at h2
+          have ha20 : (0x06800014 : UInt32) + (e <<< 5) = exprAddr e + 20 := by
+            unfold exprAddr
+            rw [show (0x06800014 : UInt32) = (0x06800000 : UInt32) + 20 from by decide]
+            rw [UInt32.add_assoc, UInt32.add_comm 20 (e <<< 5), ← UInt32.add_assoc]
+          rw [ha20] at h2
+          obtain ⟨f2, _, h2⟩ := step_i32Load0 h2
+          obtain ⟨f2, _, h2⟩ := step_i32Eqz h2
+          obtain ⟨fb3, f3, cb3, st3, _, _, hb3, hcont3⟩ := step_ifElse h2
+          rw [boolToU32_ne_zero] at hb3
+          by_cases h20 : (m.read32 (exprAddr e + 20) == 0) = true
+          · rw [h20] at hb3; simp only [↓reduceIte] at hb3
+            obtain ⟨_, fb3, _, _, _, _, _, _, _, hpop2, _, hev2, htake2, hb3⟩ :=
+              step_call (show verticalEnv 117 = some _ from rfl) decode_r2_ctx_get hb3
+            simp only [popArgs] at hpop2; cases hpop2
+            obtain ⟨_, hs2, hg2, hm2⟩ := eval_ctx_get hev2
+            rw [hs2] at htake2; simp only [takeResults] at htake2; cases htake2
+            rw [hg2, hm2] at hb3; simp only [List.cons_append, List.nil_append] at hb3
+            obtain ⟨hcb3, rfl⟩ := step_ret hb3
+            rcases hcont3 with ⟨h0, _⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨_, rfl, rfl⟩
+            · cases hcb3.symm.trans h0
+            · cases hcb3.symm.trans h0
+            · cases hcb3.symm.trans h0
+            · exact ⟨Or.inr rfl, by simp [r2CtxForKey, hg6, mf, hmf, h20], rfl, rfl⟩
+          · simp only [Bool.not_eq_true] at h20
+            rw [h20] at hb3; simp only [Bool.false_eq_true, ↓reduceIte] at hb3
+            obtain ⟨hcb3, rfl⟩ := step_nil hb3
+            rcases hcont3 with ⟨_, h3⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
+            · obtain ⟨f3, _, h3⟩ := step_i32Const h3
+              obtain ⟨hc, rfl⟩ := step_nil h3
+              exact ⟨Or.inl hc, by simp [r2CtxForKey, hg6, mf, hmf, h20], rfl, rfl⟩
+            · cases hcb3.symm.trans h0
+            · cases hcb3.symm.trans h0
+            · cases hcb3.symm.trans h0
         · cases hcb2.symm.trans h0
         · cases hcb2.symm.trans h0
         · cases hcb2.symm.trans h0
@@ -678,7 +807,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
   · obtain ⟨fuel, _, h⟩ := step_localGet h
     simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at h
     obtain ⟨fc1, fuel, args1, cs1, res1, rv1, cc1, _, _, hpop1, _, hev1, htake1, h⟩ :=
-      step_call (show verticalEnv 207 = some _ from rfl) decode_chk_expr_loose_bvar h
+      step_call (show verticalEnv 220 = some _ from rfl) decode_chk_expr_loose_bvar h
     simp only [popArgs] at hpop1; cases hpop1
     obtain ⟨_, hs1, hg1, hm1⟩ := eval_exprField (off := 24) (by decide) hev1
     rw [hs1] at htake1; simp only [takeResults] at htake1; cases htake1
@@ -692,7 +821,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       obtain ⟨fb1, _, hb1⟩ := step_localGet hb1
       simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at hb1
       obtain ⟨_, fb1, _, _, _, _, _, _, _, hpop2, _, hev2, htake2, hb1⟩ :=
-        step_call (show verticalEnv 207 = some _ from rfl) decode_chk_expr_loose_bvar hb1
+        step_call (show verticalEnv 220 = some _ from rfl) decode_chk_expr_loose_bvar hb1
       simp only [popArgs] at hpop2; cases hpop2
       obtain ⟨_, hs2, _, _⟩ := eval_exprField (off := 24) (by decide) hev2
       rw [hs2] at htake2; simp only [takeResults] at htake2; cases htake2
@@ -718,7 +847,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       · obtain ⟨fuel, _, h⟩ := step_localGet h
         simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at h
         obtain ⟨fc2, fuel, args2, cs2, res2, rv2, cc2, _, _, hpop2, _, hev2, htake2, h⟩ :=
-          step_call (show verticalEnv 208 = some _ from rfl) decode_chk_expr_flags h
+          step_call (show verticalEnv 221 = some _ from rfl) decode_chk_expr_flags h
         simp only [popArgs] at hpop2; cases hpop2
         obtain ⟨_, hs2, hg2, hm2⟩ := eval_exprField (off := 28) (by decide) hev2
         rw [hs2] at htake2; simp only [takeResults] at htake2; cases htake2
@@ -778,7 +907,7 @@ theorem chk_is_closed_sound {fuel : Nat} {m m' : ByteMem} {g g' : Nat → UInt32
 theorem eval_chk_infer_cache_get_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
     {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx)
     {e lk : UInt32} (he : A.exprValid e)
-    (hlk : lk = (if ((m.read32 (exprAddr e + 28) &&& 1) != 0) then r2CtxKey m g else 0))
+    (hlk : lk = r2CtxForKey m g e)
     {c : Control} {st' : ByteState}
     (h : byteEvalInstrs verticalEnv fuel chkInferCacheGetInstrs
           { locals := initLocals [e, lk], globals := g, mem := m, stack := [] } = .ok c st') :
@@ -819,7 +948,7 @@ theorem eval_chk_infer_cache_get_sound {fuel : Nat} {m : ByteMem} {g : Nat → U
   rw [h16, h4] at h
   let caddr : UInt32 := inferCacheAddr e lk
   have hcaddr_eq : (0x36000000 : UInt32) +
-      (((hval ^^^ (hval >>> 16)) &&& 0x1FFFF) <<< 4) = caddr := rfl
+      (((hval ^^^ (hval >>> 16)) &&& 0x3FFF) <<< 4) = caddr := rfl
   rw [hcaddr_eq] at h
   obtain ⟨fuel, _, h⟩ := step_localSet h
   let loc3 := setAt loc2 3 caddr
@@ -912,7 +1041,7 @@ theorem eval_chk_infer_cache_get_sound {fuel : Nat} {m : ByteMem} {g : Nat → U
               have hcs := A.infer_cache_sound (inferCacheSlot e lk) (inferCacheSlot_lt e lk)
               have hres_ty := hcs (by change A.exprValid (m.read32 caddr); rw [he_eq]; exact he)
                 hep_valid
-                (by change m.read32 (caddr + 4) = if ((m.read32 (exprAddr (m.read32 caddr) + 28) &&& 1) != 0) then r2CtxKey m g else 0
+                (by change m.read32 (caddr + 4) = r2CtxForKey m g (m.read32 caddr)
                     rw [hlk_eq, he_eq]; exact hlk)
                 hmode htyNe
               change A.exprValid (m.read32 (caddr + 8) &&& 0x7FFFFFFF) ∧
@@ -1013,7 +1142,7 @@ theorem eval_chk_infer_cache_put_sound {fuel : Nat} {m : ByteMem} {g : Nat → U
   rw [h16, h4] at h
   let caddr : UInt32 := inferCacheAddr e lk
   have hcaddr_eq : (0x36000000 : UInt32) +
-      (((hval ^^^ (hval >>> 16)) &&& 0x1FFFF) <<< 4) = caddr := rfl
+      (((hval ^^^ (hval >>> 16)) &&& 0x3FFF) <<< 4) = caddr := rfl
   rw [hcaddr_eq] at h
   obtain ⟨fuel, _, h⟩ := step_localSet h
   let loc4 := setAt loc3 4 caddr
@@ -1062,10 +1191,10 @@ theorem eval_chk_infer_cache_put_sound {fuel : Nat} {m : ByteMem} {g : Nat → U
   subst hea12_eq
   obtain ⟨hc, rfl⟩ := step_nil h
   let A' := ArenaValid.preserveInferCachePut A hres hty hs1 hs2 hs3 hs4
-  have hslotLt : (inferCacheSlot e lk).toNat < 131072 := by
+  have hslotLt : (inferCacheSlot e lk).toNat < 16384 := by
     unfold inferCacheSlot
     rw [UInt32.toNat_and]
-    have hm : (0x1FFFF : UInt32).toNat = 131071 := by decide
+    have hm : (0x3FFF : UInt32).toNat = 16383 := by decide
     rw [hm]; exact Nat.lt_succ_of_le Nat.and_le_right
   have hc0 : caddr.toNat = 0x36000000 + (inferCacheSlot e lk).toNat * 16 := by
     unfold caddr inferCacheAddr

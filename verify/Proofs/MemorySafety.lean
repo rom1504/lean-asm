@@ -249,6 +249,9 @@ theorem lctx_push_get_type_val_roundtrip
       byteExecRaw kernelEnv 20 rawBody_lctx_get_val [id] globals' mem' =
         some ([val], globals', mem') := by
   intro id
+  have hsp' : (globals GlobalId.g_lctx_sp).toNat < Kernel.lctxMaxEntries := by omega
+  obtain ⟨ret, globals', mem', hpush, hsz, _, _, hbranch⟩ :=
+    lctx_push_mem_safe name ty val binfo globals mem hmem hsp'
   have hidNat : id.toNat = (globals GlobalId.g_lctx_sp).toNat + 1 := by
     show (globals GlobalId.g_lctx_sp + 1).toNat = (globals GlobalId.g_lctx_sp).toNat + 1
     rw [UInt32.toNat_add]
@@ -256,12 +259,17 @@ theorem lctx_push_get_type_val_roundtrip
     unfold Kernel.lctxMaxEntries at hsp
     rw [h1, Nat.mod_eq_of_lt (by omega)]
   have hidLt : id.toNat < Kernel.lctxMaxEntries := by omega
-  have hnotfull : ¬((1048570 : UInt32) ≤ id) := by
+  have hnotfull : ¬((786430 : UInt32) ≤ id) := by
     intro hle
     have hleNat := UInt32.le_iff_toNat_le.mp hle
-    have h1048570 : (1048570 : UInt32).toNat = 1048570 := by decide
+    have h786430 : (786430 : UInt32).toNat = 786430 := by decide
     unfold Kernel.lctxMaxEntries at hidLt; omega
-  let addr : UInt32 := (0x39000000 : UInt32) + (id <<< (4 &&& 31))
+  dsimp only [id] at hnotfull
+  simp only [hnotfull, ↓reduceIte] at hbranch
+  obtain ⟨hret, _, _, htyEq, hvalEq, _⟩ := hbranch
+  subst hret
+  have hmem' : Kernel.memSizeBytes ≤ mem'.sizeBytes := by rw [hsz]; exact hmem
+  let addr : UInt32 := (0x39000000 : UInt32) + (id <<< 4)
   have haddrNat : addr.toNat = 0x39000000 + id.toNat * 16 := lctx_entry_addr_nat id hidLt
   have hvalAddrEq : addr + (4 : UInt32) = (0x39000004 : UInt32) + (id <<< (4 &&& 31)) := by
     apply u32_eq_of_toNat_eq
@@ -270,79 +278,16 @@ theorem lctx_push_get_type_val_roundtrip
     have h4 : (4 : UInt32).toNat = 4 := rfl
     unfold Kernel.lctxMaxEntries at hidLt
     rw [h4, Nat.mod_eq_of_lt (by omega)]; omega
-  have ha4Nat : (addr + 4).toNat = addr.toNat + 4 := by
-    rw [UInt32.toNat_add]; have h4 : (4 : UInt32).toNat = 4 := rfl
-    unfold Kernel.lctxMaxEntries at hidLt
-    rw [h4, Nat.mod_eq_of_lt (by omega)]
-  have ha8Nat : (addr + 8).toNat = addr.toNat + 8 := by
-    rw [UInt32.toNat_add]; have h8 : (8 : UInt32).toNat = 8 := rfl
-    unfold Kernel.lctxMaxEntries at hidLt
-    rw [h8, Nat.mod_eq_of_lt (by omega)]
-  have ha12Nat : (addr + 12).toNat = addr.toNat + 12 := by
-    rw [UInt32.toNat_add]; have h12 : (12 : UInt32).toNat = 12 := rfl
-    unfold Kernel.lctxMaxEntries at hidLt
-    rw [h12, Nat.mod_eq_of_lt (by omega)]
-  have hmemBound : addr.toNat + 16 ≤ mem.sizeBytes := by
-    unfold Kernel.memSizeBytes at hmem; unfold Kernel.lctxMaxEntries at hidLt; omega
-  let m1 : ByteMem := Kernel.write32 mem addr ty
-  let m2 : ByteMem := Kernel.write32 m1 (addr + 4) val
-  let m3 : ByteMem := Kernel.write32 m2 (addr + 8) name
-  let m4 : ByteMem := Kernel.write32 m3 (addr + 12) binfo
-  have hst0 : mem.store32 addr ty = some m1 := mem_store32_of_le mem addr ty (by omega)
-  have hst1 : m1.store32 (addr + 4) val = some m2 :=
-    mem_store32_of_le m1 (addr + 4) val (by show (addr + 4).toNat + 4 ≤ mem.sizeBytes; omega)
-  have hst2 : m2.store32 (addr + 8) name = some m3 :=
-    mem_store32_of_le m2 (addr + 8) name (by show (addr + 8).toNat + 4 ≤ mem.sizeBytes; omega)
-  have hst3 : m3.store32 (addr + 12) binfo = some m4 :=
-    mem_store32_of_le m3 (addr + 12) binfo (by show (addr + 12).toNat + 4 ≤ mem.sizeBytes; omega)
-  have hpush : ∃ globals',
-      byteExecRaw kernelEnv 120 rawBody_lctx_push [name, ty, val, binfo] globals mem =
-        some ([id], globals', m4) := by
-    unfold byteExecRaw
-    rw [decode_lctx_push]
-    simp only [byteEvalInstrs, byteEvalInstr, setAt, beq_self_eq_true, ↓reduceIte,
-      boolToU32_ne_zero, decide_eq_true_eq]
-    have hnotfull' : ¬((1048570 : UInt32) ≤ globals GlobalId.g_lctx_sp + 1) := hnotfull
-    simp only [hnotfull', ↓reduceIte, byteEvalInstrs, byteEvalInstr, initLocals, setAt,
-      List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some,
-      beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, eff_add_zero]
-    have hst0' : mem.store32 ((0x39000000 : UInt32) + ((globals GlobalId.g_lctx_sp + 1) <<< (4 &&& 31))) ty =
-        some m1 := hst0
-    rw [hst0']
-    simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-    have hst1' : m1.store32 ((0x39000000 : UInt32) + ((globals GlobalId.g_lctx_sp + 1) <<< (4 &&& 31)) + 4) val =
-        some m2 := hst1
-    rw [hst1']
-    simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-    have hst2' : m2.store32 ((0x39000000 : UInt32) + ((globals GlobalId.g_lctx_sp + 1) <<< (4 &&& 31)) + 8) name =
-        some m3 := hst2
-    rw [hst2']
-    simp only [setAt, initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ,
-      Option.getD_some, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
-    have hst3' : m3.store32 ((0x39000000 : UInt32) + ((globals GlobalId.g_lctx_sp + 1) <<< (4 &&& 31)) + 12) binfo =
-        some m4 := hst3
-    rw [hst3']
-    exact ⟨_, rfl⟩
-  obtain ⟨globals', hpushEq⟩ := hpush
-  refine ⟨globals', m4, hpushEq, ?_, ?_⟩
-  · have hty := (lctx_get_type_spec id globals' m4 hmem hidLt).1
-    have hr : m4.read32 addr = ty := by
-      unfold Kernel.lctxMaxEntries at hidLt
-      rw [Kernel.read32_write32_disjoint m3 (addr + 12) binfo addr (by omega) (by omega) (by omega)]
-      rw [Kernel.read32_write32_disjoint m2 (addr + 8) name addr (by omega) (by omega) (by omega)]
-      rw [Kernel.read32_write32_disjoint m1 (addr + 4) val addr (by omega) (by omega) (by omega)]
-      exact Kernel.read32_write32_same mem addr ty (by omega)
-    rw [hr] at hty; exact hty
-  · have hvl := (lctx_get_val_spec id globals' m4 hmem hidLt).1
+  refine ⟨globals', mem', hpush, ?_, ?_⟩
+  · have hty := (lctx_get_type_spec id globals' mem' hmem' hidLt).1
+    have h4eq : ((4 : UInt32) &&& 31) = 4 := rfl
+    rw [h4eq] at hty
+    rw [htyEq] at hty
+    exact hty
+  · have hvl := (lctx_get_val_spec id globals' mem' hmem' hidLt).1
     rw [← hvalAddrEq] at hvl
-    have hr : m4.read32 (addr + 4) = val := by
-      unfold Kernel.lctxMaxEntries at hidLt
-      rw [Kernel.read32_write32_disjoint m3 (addr + 12) binfo (addr + 4) (by omega) (by omega) (by omega)]
-      rw [Kernel.read32_write32_disjoint m2 (addr + 8) name (addr + 4) (by omega) (by omega) (by omega)]
-      exact Kernel.read32_write32_same m1 (addr + 4) val (by omega)
-    rw [hr] at hvl; exact hvl
+    rw [hvalEq] at hvl
+    exact hvl
 
 -- =============================================================================
 -- 4. `$aux_mark` & `$aux_reclaim`
