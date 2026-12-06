@@ -19,6 +19,7 @@
   (global $g_decl_cnt     (mut i32) (i32.const 1))          ;; 0 = NULL; valid >= 1
   (global $g_lctx_sp      (mut i32) (i32.const 0))          ;; fvar_id = 1..g_lctx_sp
   (global $g_lctx_gen     (mut i32) (i32.const 1))          ;; monotonic gen bumped on lctx_push
+  (global $g_lctx_reclaim_gen (mut i32) (i32.const 1))      ;; g_lctx_gen at last reclaim/init
   (global $g_sp_a         (mut i32) (i32.const 0x3A000000)) ;; Work Stack A
   (global $g_sp_b         (mut i32) (i32.const 0x3B000000)) ;; Work Stack B
   (global $g_cache_epoch  (mut i32) (i32.const 1))
@@ -134,6 +135,8 @@
     (global.set $g_decl_cnt    (i32.const 1))
     (global.set $g_lctx_sp     (i32.const 0))
     (global.set $g_lctx_gen    (i32.const 1))
+    (global.set $g_lctx_reclaim_gen (i32.const 1))
+    (i32.store (i32.const 0x39C00000) (i32.const 0))
     (global.set $g_sp_a        (i32.const 0x3A000000))
     (global.set $g_sp_b        (i32.const 0x3B000000))
     (global.set $g_cache_epoch (i32.const 1))
@@ -254,20 +257,40 @@
 
   ;; ---------------------------------------------------------------------------
   ;; Local Context (lctx) stack at 0x39000000 (16 bytes/entry, fvar_id >= 1)
+  ;; Per-depth generation table at 0x39C00000 (4 bytes/entry, up to 786,430)
   ;; ---------------------------------------------------------------------------
   (func $lctx_push (param $name i32) (param $ty i32) (param $val i32) (param $binfo i32) (result i32)
     (local $id i32)
     (local $addr i32)
+    (local $gen i32)
+    (local $old_gen i32)
+    (local $par_gen i32)
     (local.set $id (i32.add (global.get $g_lctx_sp) (i32.const 1)))
-    (if (i32.ge_u (local.get $id) (i32.const 1048570))
+    (if (i32.ge_u (local.get $id) (i32.const 786430))
       (then
         (call $set_error (i32.const 13) (local.get $id) (i32.const 0))
         (return (i32.const 0))
       )
     )
     (global.set $g_lctx_sp (local.get $id))
-    (global.set $g_lctx_gen (i32.add (global.get $g_lctx_gen) (i32.const 1)))
     (local.set $addr (i32.add (i32.const 0x39000000) (i32.shl (local.get $id) (i32.const 4))))
+    ;; Reuse lctx_gen[id] if (ty, val) is identical and lctx[1..id-1] & reclaim epoch are unchanged!
+    (local.set $old_gen (i32.load offset=0x39C00000 (i32.shl (local.get $id) (i32.const 2))))
+    (local.set $par_gen (i32.load offset=0x39C00000 (i32.shl (i32.sub (local.get $id) (i32.const 1)) (i32.const 2))))
+    (if (i32.and
+          (i32.and (i32.gt_u (local.get $old_gen) (global.get $g_lctx_reclaim_gen))
+                   (i32.gt_u (local.get $old_gen) (local.get $par_gen)))
+          (i32.and (i32.eq (i32.load (local.get $addr)) (local.get $ty))
+                   (i32.eq (i32.load offset=4 (local.get $addr)) (local.get $val))))
+      (then
+        (i32.store offset=8 (local.get $addr) (local.get $name))
+        (i32.store offset=12 (local.get $addr) (local.get $binfo))
+        (return (local.get $id))
+      )
+    )
+    (local.set $gen (i32.add (global.get $g_lctx_gen) (i32.const 1)))
+    (global.set $g_lctx_gen (local.get $gen))
+    (i32.store offset=0x39C00000 (i32.shl (local.get $id) (i32.const 2)) (local.get $gen))
     (i32.store (local.get $addr) (local.get $ty))
     (i32.store (i32.add (local.get $addr) (i32.const 4)) (local.get $val))
     (i32.store (i32.add (local.get $addr) (i32.const 8)) (local.get $name))

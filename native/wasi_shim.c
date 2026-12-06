@@ -2511,7 +2511,7 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
 }
 
 typedef struct {
-  const uint8_t* mem;
+  uint8_t* mem;
   u32 expr_cnt;
   u32 name_cnt;
   u32 decl_cnt;
@@ -2716,7 +2716,7 @@ static inline size_t claim_guided_chunk(
 }
 
 static void c_precheck_decls_lt_raw(
-    const uint8_t* mem,
+    uint8_t* mem,
     u32 expr_cnt,
     u32 name_cnt,
     u32 decl_cnt,
@@ -2725,11 +2725,47 @@ static void c_precheck_decls_lt_raw(
   if (n_decls < 256u || expr_cnt <= 1u || name_cnt <= 1u || decl_cnt <= 1u) return;
 
   u32* name_to_decl = (u32*)calloc((size_t)name_cnt, sizeof(u32));
-  u32* max_dep = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
-  if (!name_to_decl || !max_dep) {
+  /* Single packed u32 array: bits 0..19 = max_dep (0xFFFFF sentinel), bits 20..31 = 11-bit lp_mask + bit31 ovf */
+  u32* dep_lp = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
+  if (!name_to_decl || !dep_lp) {
     free(name_to_decl);
-    free(max_dep);
+    free(dep_lp);
     return;
+  }
+
+  /* Build 11-bit Level.Param bitmask table (shifted to bits 20..31) across all levels in 0x05000000 */
+  const u32* lvl_arena = (const u32*)(mem + 0x05000000u);
+  u32 level_cnt = 1u;
+  while (level_cnt < 1048574u && lvl_arena[(size_t)level_cnt * 4u + 3u] != 0u) {
+    level_cnt++;
+  }
+  u32 lp_names[11];
+  u32 n_lp = 0u;
+  u32* lvl_lm = (u32*)calloc((size_t)level_cnt, sizeof(u32));
+  if (lvl_lm) {
+    for (u32 l = 1u; l < level_cnt; ++l) {
+      const u32* ln = lvl_arena + (size_t)l * 4u;
+      u32 tag = ln[0];
+      if (tag == 1u) {
+        u32 a = ln[1];
+        lvl_lm[l] = (a < l) ? lvl_lm[a] : 0x80000000u;
+      } else if (tag == 2u || tag == 3u) {
+        u32 a = ln[1], b = ln[2];
+        lvl_lm[l] = (a < l && b < l) ? (lvl_lm[a] | lvl_lm[b]) : 0x80000000u;
+      } else if (tag == 4u) {
+        u32 nm = ln[1];
+        u32 bit = 0x80000000u;
+        for (u32 k = 0u; k < n_lp; ++k) {
+          if (lp_names[k] == nm) { bit = 1u << (20u + k); break; }
+        }
+        if (bit == 0x80000000u && n_lp < 11u) {
+          lp_names[n_lp] = nm;
+          bit = 1u << (20u + n_lp);
+          n_lp++;
+        }
+        lvl_lm[l] = bit;
+      }
+    }
   }
 
   const uint8_t* decl_arena = mem + 0x32800000u;
@@ -2753,8 +2789,9 @@ static void c_precheck_decls_lt_raw(
     }
   }
 
-  max_dep[0] = 0u;
+  dep_lp[0] = 0u;
   const uint8_t* expr_arena = mem + 0x06800000u;
+  const uint8_t* lp_bits = mem + LP_BITS_BASE;
   for (u32 id = 1u; id < expr_cnt; ++id) {
     if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
       id = EXPR_SEG1_BASE;
@@ -2763,74 +2800,135 @@ static void c_precheck_decls_lt_raw(
     const u32* e = (const u32*)(expr_arena + (size_t)id * 32u);
     u32 tag = e[0];
     u32 m;
+    u32 lm = 0u;
     if (__builtin_expect(tag == 4u, 1)) {
       u32 a = e[1], b = e[2];
       if (__builtin_expect(a < id && b < id, 1)) {
-        u32 ma = max_dep[a], mb = max_dep[b];
+        u32 va = dep_lp[a], vb = dep_lp[b];
+        u32 ma = va & 0xFFFFFu, mb = vb & 0xFFFFFu;
         m = (ma >= mb) ? ma : mb;
+        lm = (va | vb) & 0xFFF00000u;
       } else {
-        m = 0xFFFFFFFFu;
+        m = 0xFFFFFu;
+        lm = 0x80000000u;
       }
     } else if (tag == 5u || tag == 6u) {
       u32 b = e[2], c = e[3];
       if (__builtin_expect(b < id && c < id, 1)) {
-        u32 mb = max_dep[b], mc = max_dep[c];
+        u32 vb = dep_lp[b], vc = dep_lp[c];
+        u32 mb = vb & 0xFFFFFu, mc = vc & 0xFFFFFu;
         m = (mb >= mc) ? mb : mc;
+        lm = (vb | vc) & 0xFFF00000u;
       } else {
-        m = 0xFFFFFFFFu;
+        m = 0xFFFFFu;
+        lm = 0x80000000u;
       }
     } else if (tag == 3u) {
       u32 nm = e[1];
       u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
-      m = d ? d : 0xFFFFFFFFu;
+      m = (d && d < 0xFFFFFu) ? d : 0xFFFFFu;
+      if (((lp_bits[id >> 3] >> (id & 7u)) & 1) != 0) {
+        if (lvl_lm) {
+          u32 loff = e[2], llen = e[3];
+          const u32* ls = (const u32*)(mem + loff);
+          for (u32 k = 0u; k < llen; ++k) {
+            u32 lv = ls[k];
+            lm |= (lv < level_cnt) ? lvl_lm[lv] : 0x80000000u;
+          }
+        } else {
+          lm = 0x80000000u;
+        }
+      }
     } else if (tag <= 2u) {
       m = 0u;
+      if (tag == 2u && (((lp_bits[id >> 3] >> (id & 7u)) & 1) != 0)) {
+        u32 lv = e[1];
+        lm = (lvl_lm && lv < level_cnt) ? lvl_lm[lv] : 0x80000000u;
+      }
     } else if (tag == 7u) {
       u32 b = e[2], c = e[3], d = e[4];
       if (b < id && c < id && d < id) {
-        u32 mb = max_dep[b], mc = max_dep[c], md = max_dep[d];
+        u32 vb = dep_lp[b], vc = dep_lp[c], vd = dep_lp[d];
+        u32 mb = vb & 0xFFFFFu, mc = vc & 0xFFFFFu, md = vd & 0xFFFFFu;
         m = (mb >= mc) ? mb : mc;
         if (md > m) m = md;
+        lm = (vb | vc | vd) & 0xFFF00000u;
       } else {
-        m = 0xFFFFFFFFu;
+        m = 0xFFFFFu;
+        lm = 0x80000000u;
       }
     } else if (tag == 8u) {
-      m = nat_d ? nat_d : 0xFFFFFFFFu;
+      m = (nat_d && nat_d < 0xFFFFFu) ? nat_d : 0xFFFFFu;
     } else if (tag == 9u) {
-      m = str_d ? str_d : 0xFFFFFFFFu;
+      m = (str_d && str_d < 0xFFFFFu) ? str_d : 0xFFFFFu;
     } else if (tag == 10u) {
       u32 nm = e[1], c = e[3];
       u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
-      if (d && c < id) {
-        u32 mc = max_dep[c];
+      if (d && d < 0xFFFFFu && c < id) {
+        u32 vc = dep_lp[c];
+        u32 mc = vc & 0xFFFFFu;
         m = (d >= mc) ? d : mc;
+        lm = vc & 0xFFF00000u;
       } else {
-        m = 0xFFFFFFFFu;
+        m = 0xFFFFFu;
+        lm = 0x80000000u;
       }
     } else if (tag == 11u) {
       u32 a = e[1];
-      m = (a < id) ? max_dep[a] : 0xFFFFFFFFu;
+      if (a < id) {
+        u32 va = dep_lp[a];
+        m = va & 0xFFFFFu;
+        lm = va & 0xFFF00000u;
+      } else {
+        m = 0xFFFFFu;
+        lm = 0x80000000u;
+      }
     } else {
-      m = 0xFFFFFFFFu;
+      m = 0xFFFFFu;
+      lm = 0x80000000u;
     }
-    max_dep[id] = m;
+    dep_lp[id] = m | lm;
   }
 
   for (size_t i = 0; i < n_decls; ++i) {
     u32 did = deferred_items[i];
     const u32* dn = (const u32*)(decl_arena + (size_t)did * 64u);
     u32 kind = dn[0];
-    if (kind != 2u) {
-      u32 ty = dn[4], val = dn[5];
-      if (ty < expr_cnt && val < expr_cnt &&
-          max_dep[ty] < did && max_dep[val] < did) {
-        deferred_items[i] = did | 0x80000000u;
+    u32 ty = dn[4], val = dn[5];
+    u32 flags = 0u;
+    if (ty < expr_cnt && val < expr_cnt) {
+      u32 vty = dep_lp[ty], vval = dep_lp[val];
+      if (kind != 2u && (vty & 0xFFFFFu) < did && (vval & 0xFFFFFu) < did) {
+        flags |= 0x80000000u; /* skip_decls_lt */
+      }
+      if (lvl_lm) {
+        u32 need = (vty | vval) & 0xFFF00000u;
+        if ((need & 0x80000000u) == 0u) {
+          if (need == 0u) {
+            flags |= 0x40000000u; /* skip_lparams_ok */
+          } else {
+            u32 lp_off = dn[2], lp_len = dn[3];
+            u32 allow = 0u;
+            const u32* lps = (const u32*)(mem + lp_off);
+            for (u32 j = 0u; j < lp_len; ++j) {
+              u32 pnm = lps[j];
+              for (u32 k = 0u; k < n_lp; ++k) {
+                if (lp_names[k] == pnm) { allow |= (1u << (20u + k)); break; }
+              }
+            }
+            if ((need & ~allow) == 0u) {
+              flags |= 0x40000000u; /* skip_lparams_ok */
+            }
+          }
+        }
       }
     }
+    deferred_items[i] = did | flags;
   }
 
+  free(lvl_lm);
   free(name_to_decl);
-  free(max_dep);
+  free(dep_lp);
 }
 
 static void* c_precheck_thread(void* arg) {
@@ -2841,7 +2939,7 @@ static void* c_precheck_thread(void* arg) {
 
 static void c_precheck_decls_lt(
     w2c_lean__kernel__wasi* inst,
-    const uint8_t* mem,
+    uint8_t* mem,
     u32 expr_cnt,
     u32* deferred_items,
     size_t n_decls) {
@@ -2888,8 +2986,8 @@ static u32 run_worker(
       for (size_t i = rbase; i < rend; ++i) {
         uint64_t dt0 = prof ? monotonic_ns() : 0u;
         u32 raw_id = decls[i];
-        u32 did = raw_id & 0x7FFFFFFFu;
-        u32 ok = w2c_lean__kernel__wasi_par_verify_decl_ex(inst, did, raw_id >> 31);
+        u32 did = raw_id & 0x3FFFFFFFu;
+        u32 ok = w2c_lean__kernel__wasi_par_verify_decl_ex(inst, did, raw_id >> 30);
         if (prof) {
           uint64_t dt = monotonic_ns() - dt0;
           if (dt > max_decl_ns) {
@@ -2920,7 +3018,7 @@ static u32 run_worker(
       }
       for (size_t i = base; i < end; ++i) {
         u32 raw_id = decls[i];
-        if (!w2c_lean__kernel__wasi_par_verify_decl_ex(inst, raw_id & 0x7FFFFFFFu, raw_id >> 31)) {
+        if (!w2c_lean__kernel__wasi_par_verify_decl_ex(inst, raw_id & 0x3FFFFFFFu, raw_id >> 30)) {
           u32 err = w2c_lean__kernel__wasi_check_canaries(inst)
                         ? w2c_lean__kernel__wasi_get_error(inst)
                         : 99u;
@@ -3032,6 +3130,10 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
     c_precheck_decls_lt(inst, mem->data, p1_exprs, st.deferred.items, st.deferred.len);
   }
   w2c_lean__kernel__wasi_par_set_phase2_base(inst);
+#if defined(MADV_NOHUGEPAGE)
+  /* Avoid 2 MiB COW page-fault storms when fork() workers write to private caches (0x35000000..0x3BFFFFFF) */
+  (void)madvise(mem->data + 0x35000000u, 0x07000000u, MADV_NOHUGEPAGE);
+#endif
 
   /* Pass 2: verify all deferred Def/Thm/Opaque declarations in parallel across fork() COW workers */
   u32 err_code = 0u;
@@ -3093,6 +3195,9 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
           err_code = (u32)code;
         }
       } else if (err_code == 0u) {
+        if (prof && WIFSIGNALED(status)) {
+          fprintf(stderr, "  worker_pid=%d killed by signal %d\n", (int)pids[i], WTERMSIG(status));
+        }
         err_code = 99u;
       }
     }

@@ -498,7 +498,7 @@
     (call $par_verify_decl_ex (local.get $decl_id) (i32.const 0))
   )
 
-  (func $par_verify_decl_ex (export "par_verify_decl_ex") (param $decl_id i32) (param $skip_decls_lt i32) (result i32)
+  (func $par_verify_decl_ex (export "par_verify_decl_ex") (param $decl_id i32) (param $skip_flags i32) (result i32)
     (local $addr i32)
     (local $kind i32)
     (local $type i32)
@@ -521,23 +521,27 @@
     (local.set $type (i32.load (i32.add (local.get $addr) (i32.const 16))))
     (local.set $val  (i32.load (i32.add (local.get $addr) (i32.const 20))))
 
-    ;; Universe-parameter scope check (deferred from Phase 1 for parallel execution)
-    (if (i32.eqz (call $chk_expr_lparams_ok
-                   (local.get $type)
-                   (i32.load offset=8 (local.get $addr))
-                   (i32.load offset=12 (local.get $addr))))
-      (then (return (i32.const 0)))
-    )
-    (if (i32.eqz (call $chk_expr_lparams_ok
-                   (local.get $val)
-                   (i32.load offset=8 (local.get $addr))
-                   (i32.load offset=12 (local.get $addr))))
-      (then (return (i32.const 0)))
+    ;; Universe-parameter scope check (skip if pre-verified in Phase 1: bit 0 of $skip_flags)
+    (if (i32.eqz (i32.and (local.get $skip_flags) (i32.const 1)))
+      (then
+        (if (i32.eqz (call $chk_expr_lparams_ok
+                       (local.get $type)
+                       (i32.load offset=8 (local.get $addr))
+                       (i32.load offset=12 (local.get $addr))))
+          (then (return (i32.const 0)))
+        )
+        (if (i32.eqz (call $chk_expr_lparams_ok
+                       (local.get $val)
+                       (i32.load offset=8 (local.get $addr))
+                       (i32.load offset=12 (local.get $addr))))
+          (then (return (i32.const 0)))
+        )
+      )
     )
 
     ;; For Thm (3) and Opaque (4), verify strict declaration-order acyclicity here
-    ;; (Def (2) was already verified in Phase 1 before env_insert).
-    (if (i32.and (i32.ne (local.get $kind) (i32.const 2)) (i32.eqz (local.get $skip_decls_lt)))
+    ;; (Def (2) was already verified in Phase 1 before env_insert; skip if bit 1 of $skip_flags).
+    (if (i32.and (i32.ne (local.get $kind) (i32.const 2)) (i32.eqz (i32.and (local.get $skip_flags) (i32.const 2))))
       (then
         (if (i32.eqz (call $par_expr_decls_lt (local.get $type) (local.get $decl_id)))
           (then (return (i32.const 0)))
