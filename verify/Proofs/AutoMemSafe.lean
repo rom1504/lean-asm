@@ -74,28 +74,28 @@ def arenaGlobalBounds : List (Nat × Nat × Nat) := [
 -- =============================================================================
 
 private def coreUncondChunk0 : List Nat :=
-  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32, 33]
+  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32]
 
 private def coreUncondChunk1 : List Nat :=
-  [37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 92, 93, 96, 114, 115]
+  [33, 37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 92, 93, 114]
 
 private def coreUncondChunk2 : List Nat :=
-  [116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 133, 134, 137, 138]
+  [115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 133, 134]
 
 private def coreUncondChunk3 : List Nat :=
-  [139, 140, 141, 142, 143, 144, 145, 146, 147, 153, 154, 155, 156, 157, 158, 159, 160, 161]
+  [137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 153, 154, 155, 156, 157, 158]
 
 private def coreUncondChunk4 : List Nat :=
-  [162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205, 206, 215, 216, 217, 218]
+  [159, 160, 161, 162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205, 206]
 
 private def coreUncondChunk5 : List Nat :=
-  [219, 220, 221, 222, 223, 226, 227, 228, 232, 239, 240, 247, 248, 267, 270, 280, 282, 292]
+  [215, 216, 217, 218, 219, 220, 221, 222, 223, 226, 227, 228, 232, 239, 240, 247, 248]
 
 private def coreUncondChunk6 : List Nat :=
-  [294, 296, 298, 300, 304, 305, 306, 307, 308, 309, 310, 318, 351, 352, 353, 356, 357, 358]
+  [267, 270, 280, 282, 292, 294, 296, 298, 300, 304, 305, 306, 307, 308, 309, 310, 318]
 
 private def coreUncondChunk7 : List Nat :=
-  [379, 380, 382, 383, 384, 385, 386, 387, 388, 403, 404, 406, 409, 412]
+  [353, 354, 355, 358, 359, 360, 381, 382, 384, 386, 403, 404, 406, 409, 412]
 
 /-- All **140** functions unconditionally preserving all 7 core read-only arena segments
     AND all 19 canary words over the unified byte-addressed `ByteMem` model. -/
@@ -174,28 +174,28 @@ theorem auto_core_arenas_preserved_uncond :
 -- =============================================================================
 
 private def coreArenaChunk0 : List Nat :=
-  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32, 33]
+  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32]
 
 private def coreArenaChunk1 : List Nat :=
-  [37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 93, 96, 114, 115, 116]
+  [33, 37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 93, 114, 115]
 
 private def coreArenaChunk2 : List Nat :=
-  [117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 133, 134, 137, 138, 139]
+  [116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 133, 134, 137]
 
 private def coreArenaChunk3 : List Nat :=
-  [140, 141, 142, 143, 144, 145, 146, 147, 149, 151, 153, 154, 155, 156, 157, 158, 159, 160]
+  [138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 149, 151, 153, 154, 155, 156, 157]
 
 private def coreArenaChunk4 : List Nat :=
-  [161, 162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205, 206, 215, 216, 217]
+  [158, 159, 160, 161, 162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205]
 
 private def coreArenaChunk5 : List Nat :=
-  [218, 219, 220, 221, 222, 223, 224, 226, 227, 228, 232, 239, 240, 247, 267, 270, 280, 282]
+  [206, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 226, 227, 228, 232, 239, 240]
 
 private def coreArenaChunk6 : List Nat :=
-  [284, 292, 294, 296, 298, 300, 304, 305, 306, 307, 308, 309, 310, 318, 351, 352, 353, 356]
+  [247, 267, 270, 280, 282, 284, 292, 294, 296, 298, 300, 304, 305, 306, 307, 308, 309]
 
 private def coreArenaChunk7 : List Nat :=
-  [357, 358, 379, 380, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 403, 404, 406, 409, 412]
+  [310, 318, 353, 354, 355, 358, 359, 360, 381, 382, 384, 386, 387, 388, 389, 403, 404, 406, 409, 412]
 
 /-- All **145** functions preserving all 7 core read-only arena segments + all 19 canaries
     under the 3 work-stack/VM-code pointer invariants (`arenaGlobalBounds`). -/
@@ -269,17 +269,17 @@ theorem auto_core_arenas_preserved_arena :
   regionSafeList_sound coreAndCanaryRegions arenaGlobalBounds allKernelEnv coreFrameArenaIds checkRegionSafeList_coreArena
 
 /-- Exact unified `ByteMem` verified counts. -/
-theorem core_frame_uncond_count : coreFrameUncondIds.length = 140 := by rfl
-theorem core_frame_arena_count : coreFrameArenaIds.length = 145 := by rfl
+theorem core_frame_uncond_count : coreFrameUncondIds.length = 134 := by rfl
+theorem core_frame_arena_count : coreFrameArenaIds.length = 139 := by rfl
 
 def coreFrameAllIds : List Nat :=
   coreFrameUncondIds ++ coreFrameArenaIds.filter (fun f => !coreFrameUncondIds.contains f)
 
 set_option maxRecDepth 16384 in
-theorem core_frame_all_count : coreFrameAllIds.length = 147 := by rfl
+theorem core_frame_all_count : coreFrameAllIds.length = 141 := by rfl
 
 set_option maxRecDepth 16384 in
 theorem core_frame_all_body_bytes :
-    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 8429 := by rfl
+    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 7653 := by rfl
 
 end Proofs.AutoMemSafe

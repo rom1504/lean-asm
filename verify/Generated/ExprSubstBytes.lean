@@ -3,12 +3,12 @@
   Extracted raw Wasm32 bytecode for `Expr` arena accessors & substitution proofs
   (`Proofs.ExprCore`, `Proofs.SubstSound`).
   Source binary: `build/lean_kernel_wasi.wasm`
-  SHA-256: `4a6ab366d0e2296ccb814c0cbe47f59e6bd67742482a9954381f78219e513ae3`
+  SHA-256: `eec4f0dfa41df818e47ee7ffd1ac9439d7f500231e71432108b6d0b8f9086676`
 -/
 
 namespace Generated.ExprSubst
 
-def WASM_SHA256 : String := "4a6ab366d0e2296ccb814c0cbe47f59e6bd67742482a9954381f78219e513ae3"
+def WASM_SHA256 : String := "eec4f0dfa41df818e47ee7ffd1ac9439d7f500231e71432108b6d0b8f9086676"
 def wasmSha256 : String := WASM_SHA256
 
 namespace FuncId
