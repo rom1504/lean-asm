@@ -2,6 +2,8 @@ import Wasm.Syntax
 import Wasm.Decode
 import Wasm.Eval
 import Wasm.SymExec
+import Wasm.Hoare
+import Wasm.VCG
 import Generated.KernelBytes
 import Kernel
 import Proofs.SetError
@@ -26,6 +28,10 @@ import Proofs.VerticalLeaf
 import Proofs.VerticalMid
 import Proofs.ArenaAlloc
 import VerticalSoundness
+import Proofs.VerticalF2
+import Proofs.VerticalF2Entry
+import VerticalSoundnessF2
+import Proofs.VCGDemo
 
 /-!
   `Verify` — Top-level entry point for the `lean-asm` Formal Verification Suite.

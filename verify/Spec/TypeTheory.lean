@@ -304,7 +304,7 @@ def VExpr.instantiate1At (val : VExpr) (depth : Nat) : VExpr → VExpr
   | .proj s i inner  => .proj s i (VExpr.instantiate1At val depth inner)
   | .mdata inner     => .mdata (VExpr.instantiate1At val depth inner)
 
-/-- Top-level single-variable substitution (`depth = 0`): `e.instantiate1 val` = `e[0 := val]`. -/
+/-- Top-level single-variable substitution (`depth = 0`): `e.instantiate1 val = e[0 := val]`. -/
 def VExpr.instantiate1 (e : VExpr) (val : VExpr) : VExpr :=
   VExpr.instantiate1At val 0 e
 
