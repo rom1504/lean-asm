@@ -32,8 +32,7 @@
 .equ EXPR_PROJ,         10
 .equ EXPR_MDATA,        11
 
-# Level tags
-.equ LVL_ZERO,          0
+# Level tags (0 = zero)
 .equ LVL_SUCC,          1
 .equ LVL_MAX,           2
 .equ LVL_IMAX,          3
@@ -683,22 +682,6 @@ level_to_offset:
 .Llto_done:
     ret
 
-# level_add_offset(edi=l, esi=k) -> eax
-level_add_offset:
-    push    rbx
-    mov     ebx, esi
-    mov     eax, edi
-.Llao_loop:
-    test    ebx, ebx
-    jz      .Llao_done
-    mov     edi, eax
-    call    level_mk_succ
-    dec     ebx
-    jmp     .Llao_loop
-.Llao_done:
-    pop     rbx
-    ret
-
 # level_subst_param(edi=l, esi=param_name, edx=val_lvl) -> eax
 level_subst_param:
     test    edi, edi
@@ -1050,17 +1033,6 @@ level_find_param:
     pop     r13
     pop     r12
     pop     rbx
-    ret
-
-# level_is_geq(edi=l1, esi=l2) -> eax (0/1)
-.globl level_is_geq
-level_is_geq:
-    cmp     edi, esi
-    je      .Llig_yes
-    xor     edx, edx
-    jmp     level_is_geq_core
-.Llig_yes:
-    mov     eax, 1
     ret
 
 # level_is_equiv(edi=l1, esi=l2) -> eax (0/1)

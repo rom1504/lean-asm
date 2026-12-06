@@ -1657,39 +1657,6 @@ whnf_core:
     jmp     whnf_impl
 
 # -----------------------------------------------------------------------------
-# is_prop(edi=e) -> eax (0/1)
-# Returns 1 iff infer_type(e) has type Sort(0). Preserves global error state.
-# -----------------------------------------------------------------------------
-.globl is_prop
-is_prop:
-    push    rbx
-    push    qword ptr [r15]
-    push    qword ptr [r15 + 8]
-    call    infer_type_only
-    test    eax, eax
-    jz      .Lip_no
-    mov     edi, eax
-    call    infer_type_only
-    test    eax, eax
-    jz      .Lip_no
-    mov     edi, eax
-    call    whnf
-    mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
-    jne     .Lip_no
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    call    level_is_zero
-    jmp     .Lip_ret
-.Lip_no:
-    xor     eax, eax
-.Lip_ret:
-    pop     qword ptr [r15 + 8]
-    pop     qword ptr [r15]
-    pop     rbx
-    ret
-
-# -----------------------------------------------------------------------------
 # Helper: get_delta_info(edi=e) -> eax=decl_id (0 if not delta-reducible), edx=hints
 # -----------------------------------------------------------------------------
 get_delta_info:
