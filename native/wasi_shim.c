@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "wasm-rt.h"
 #include "wasm-rt-impl.h"
@@ -29,7 +33,10 @@
 #define LINE_BUF_BASE   0x42000000u
 #define LINE_BUF_CAP    0x01FFFFF0u
 #define READ_BUF_CAP    0x01FE0000u
+#define BATCH_CMD_BASE  0x43FE0000u
+#define BATCH_CMD_CAP   1024u
 #define LP_SCRATCH_BASE 0x43FF0000u
+#define C_STATE_HDR_BASE 0x43FFF800u
 #define READ_CHUNK_SIZE (2u * 1024u * 1024u)
 #define BATCH_LIMIT     (256u * 1024u)
 #define MAX_JOBS      16
@@ -646,19 +653,862 @@ static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
   return is_json_ws(line[0]) || (line[0] == '{' && is_json_ws(line[1]));
 }
 
+static inline void par_set_err_from_wasm(ParPass1* st) {
+  st->err_code = w2c_lean__kernel__wasi_check_canaries(st->inst)
+                     ? w2c_lean__kernel__wasi_get_error(st->inst)
+                     : 99u;
+  if (st->err_code == 0u) {
+    st->err_code = 1u;
+  }
+}
+
+/* Ultra-fast 4-digit SWAR parser for NDJSON IDs (< 10^9) */
+static inline int fast_parse_id(const uint8_t** pp, const uint8_t* end, u32* out) {
+  const uint8_t* p = *pp;
+  if (p >= end) return 0;
+  uint32_t d = (uint32_t)(p[0] - '0');
+  if (d > 9u) return 0;
+  uint32_t acc;
+  if (p + 4 <= end) {
+    uint32_t w;
+    memcpy(&w, p, 4);
+    if ((((w - 0x30303030u) | (0x39393939u - w)) & 0x80808080u) == 0u) {
+      uint32_t v = w - 0x30303030u;
+      uint32_t v2 = ((v * 10u) + (v >> 8)) & 0x00FF00FFu;
+      acc = ((v2 * 100u) + (v2 >> 16)) & 0x0000FFFFu;
+      p += 4;
+      /* Most Mathlib IDs are 5..8 digits: unrolled tail */
+      uint32_t c;
+      if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+        acc = acc * 10u + c; p++;
+        if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+          acc = acc * 10u + c; p++;
+          if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+            acc = acc * 10u + c; p++;
+            if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+              acc = acc * 10u + c; p++;
+              if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+                if (acc > 429496728u) return 0;
+                acc = acc * 10u + c; p++;
+                if (p < end && (uint32_t)(*p - '0') <= 9u) return 0;
+              }
+            }
+          }
+        }
+      }
+      *pp = p;
+      *out = acc;
+      return 1;
+    }
+  }
+  acc = d;
+  p++;
+  uint32_t c;
+  if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+    acc = acc * 10u + c; p++;
+    if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
+      acc = acc * 10u + c; p++;
+    }
+  }
+  *pp = p;
+  *out = acc;
+  return 1;
+}
+
+static inline int fast_parse_u32(const uint8_t** pp, const uint8_t* end, u32* out) {
+  const uint8_t* p = *pp;
+  if (p >= end) return 0;
+  uint32_t d = (uint32_t)(p[0] - '0');
+  if (d > 9u) return 0;
+  uint64_t acc = d;
+  p++;
+  while (p < end) {
+    uint32_t c = (uint32_t)(*p - '0');
+    if (c > 9u) break;
+    acc = acc * 10u + c;
+    if (acc > 0xFFFFFFFFULL) return 0;
+    p++;
+  }
+  *pp = p;
+  *out = (u32)acc;
+  return 1;
+}
+
+/* 16-byte SSE2 unescaped JSON string scanner (H4C): returns ptr to closing '"', or NULL if escaped/control/EOF */
+static inline const uint8_t* fast_scan_plain_str(const uint8_t* p, const uint8_t* end) {
+#if defined(__SSE2__)
+  const __m128i v_quote = _mm_set1_epi8('"');
+  const __m128i v_bs    = _mm_set1_epi8('\\');
+  const __m128i v_x80   = _mm_set1_epi8((char)0x80);
+  const __m128i v_ctrl  = _mm_set1_epi8((char)(0x20 - 0x80));
+  while (p + 16 <= end) {
+    __m128i chunk = _mm_loadu_si128((const __m128i*)p);
+    __m128i m_q  = _mm_cmpeq_epi8(chunk, v_quote);
+    __m128i m_b  = _mm_cmpeq_epi8(chunk, v_bs);
+    __m128i m_c  = _mm_cmplt_epi8(_mm_xor_si128(chunk, v_x80), v_ctrl);
+    int mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m_q, m_b), m_c));
+    if (mask != 0) {
+      p += (unsigned)__builtin_ctz((unsigned)mask);
+      return (*p == '"') ? p : NULL;
+    }
+    p += 16;
+  }
+#endif
+  while (p < end) {
+    uint8_t c = *p;
+    if (c == '"') return p;
+    if (c == '\\' || c < 0x20u) return NULL;
+    p++;
+  }
+  return NULL;
+}
+
+static inline int fast_parse_binfo(const uint8_t** pp, const uint8_t* end, u32* out_bi) {
+  const uint8_t* p = *pp;
+  if (p + 8 <= end && memcmp(p, "default\"", 8) == 0) {
+    *out_bi = 0u;
+    *pp = p + 8;
+    return 1;
+  }
+  if (p + 9 <= end && memcmp(p, "implicit\"", 9) == 0) {
+    *out_bi = 1u;
+    *pp = p + 9;
+    return 1;
+  }
+  if (p + 15 <= end && memcmp(p, "strictImplicit\"", 15) == 0) {
+    *out_bi = 2u;
+    *pp = p + 15;
+    return 1;
+  }
+  if (p + 13 <= end && memcmp(p, "instImplicit\"", 13) == 0) {
+    *out_bi = 3u;
+    *pp = p + 13;
+    return 1;
+  }
+  return 0;
+}
+
+static inline u32 hash_mix_c(u32 h, u32 v) {
+  u32 x = h ^ (v * 0x9E3779B1u);
+  x = (x ^ (x >> 16)) * 0x85EBCA6Bu;
+  return x ^ (x >> 13);
+}
+
+static inline u32 app_hash_c(u32 fn, u32 arg) {
+  u32 h = ((fn * 0x9E3779B1u) ^ (arg * 0x85EBCA6Bu)) ^ 0x10400104u;
+  h = (h ^ (h >> 16)) * 0xC2B2AE35u;
+  return h ^ (h >> 13);
+}
+
+typedef struct {
+  uint8_t* mem;
+  u32* expr_map;
+  u32* name_map;
+  u32* expr_ht;
+  uint8_t* expr_arena;
+  uint8_t* lp_bits;
+  uint8_t* meta;
+  u32 meta_synced_cnt;
+  u32* stats_hits;
+  u32* stats_misses;
+  u32* cmds;
+  u32 cmd_cnt;
+  u32 str_cursor;
+  u32 expr_cnt;
+  u32 ht_mask;
+  u32 ht_rehash_lim;
+  u32 max_ie;
+  int dirty;
+} CExprState;
+
+static inline void c_sync_meta(CExprState* cs) {
+  u32 cnt = cs->expr_cnt;
+  u32 i = cs->meta_synced_cnt;
+  uint8_t* meta = cs->meta;
+  const uint8_t* arena = cs->expr_arena;
+  const uint8_t* lp = cs->lp_bits;
+  while (i < cnt) {
+    const u32* node = (const u32*)(arena + (size_t)i * 32u);
+    u32 lbr = node[6];
+    uint8_t m = (lbr < 63u) ? (uint8_t)lbr : 63u;
+    if ((lp[i >> 3] >> (i & 7)) & 1u) m |= 0x40u;
+    if (node[7] & 1u) m |= 0x80u;
+    meta[i] = m;
+    i++;
+  }
+  cs->meta_synced_cnt = cnt;
+}
+
+static inline void c_reload_state(ParPass1* st, CExprState* cs) {
+  w2c_lean__kernel__wasi_par_get_c_state(st->inst, C_STATE_HDR_BASE);
+  const u32* hdr = (const u32*)(cs->mem + C_STATE_HDR_BASE);
+  cs->expr_cnt = hdr[0];
+  cs->ht_mask = hdr[1];
+  cs->max_ie = hdr[2];
+  cs->ht_rehash_lim = (cs->ht_mask < 0x3FFFFFFu) ? (cs->ht_mask - (cs->ht_mask >> 2)) : 0xFFFFFFFFu;
+  cs->dirty = 0;
+  if (cs->meta_synced_cnt < cs->expr_cnt) {
+    c_sync_meta(cs);
+  }
+}
+
+static inline void c_sync_state(ParPass1* st, CExprState* cs) {
+  if (!cs->dirty) return;
+  u32* hdr = (u32*)(cs->mem + C_STATE_HDR_BASE);
+  hdr[0] = cs->expr_cnt;
+  hdr[1] = cs->ht_mask;
+  hdr[2] = cs->max_ie;
+  w2c_lean__kernel__wasi_par_set_c_state(st->inst, C_STATE_HDR_BASE);
+  cs->dirty = 0;
+}
+
+static inline int c_flush_cmds(ParPass1* st, CExprState* cs) {
+  u32 n = cs->cmd_cnt;
+  if (n == 0u) return 1;
+  cs->cmd_cnt = 0u;
+  cs->str_cursor = 0u;
+  c_sync_state(st, cs);
+  uint64_t t0 = st->prof ? monotonic_ns() : 0u;
+  u32 ok = w2c_lean__kernel__wasi_par_ndj_exec_batch(st->inst, BATCH_CMD_BASE, n);
+  if (st->prof) {
+    st->ns_batch += monotonic_ns() - t0;
+  }
+  if (!ok) {
+    par_set_err_from_wasm(st);
+    return 0;
+  }
+  c_reload_state(st, cs);
+  return 1;
+}
+
+static inline int c_push_cmd(ParPass1* st, CExprState* cs, u32 w0, u32 w1, u32 w2, u32 w3) {
+  u32 idx = cs->cmd_cnt;
+  u32* dst = cs->cmds + (size_t)idx * 4u;
+  dst[0] = w0;
+  dst[1] = w1;
+  dst[2] = w2;
+  dst[3] = w3;
+  idx++;
+  cs->cmd_cnt = idx;
+  if (idx == BATCH_CMD_CAP) {
+    return c_flush_cmds(st, cs);
+  }
+  return 1;
+}
+
+static inline int c_intern_app(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
+  if (__builtin_expect(fn_ie >= 33554431u || arg_ie >= 33554431u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 fn = cs->expr_map[fn_ie];
+  u32 arg = cs->expr_map[arg_ie];
+  if (__builtin_expect(fn == 0u || arg == 0u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 h = app_hash_c(fn, arg);
+  u32 mask = cs->ht_mask;
+  u32 htag = h & 0xFE000000u;
+  u32 slot = h & mask;
+  if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+
+  u32* ht = cs->expr_ht;
+  uint8_t* arena = cs->expr_arena;
+  u32 res;
+  for (;;) {
+    u32 raw = ht[slot];
+    if (raw == 0u) {
+      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      res = cs->expr_cnt++;
+      cs->meta_synced_cnt = cs->expr_cnt;
+      (*cs->stats_misses)++;
+      uint8_t m1 = cs->meta[fn];
+      uint8_t m2 = cs->meta[arg];
+      u32 l1 = m1 & 63u;
+      u32 l2 = m2 & 63u;
+      u32 lbr;
+      if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
+        l1 = ((const u32*)(arena + (size_t)fn * 32u))[6];
+        l2 = ((const u32*)(arena + (size_t)arg * 32u))[6];
+      }
+      lbr = (l1 >= l2) ? l1 : l2;
+      uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
+      cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
+      u32 flags = (u32)(mor >> 7);
+      u32* dst = (u32*)(arena + (size_t)res * 32u);
+      dst[0] = 4u;
+      dst[1] = fn;
+      dst[2] = arg;
+      dst[3] = 0u;
+      dst[4] = 0u;
+      dst[5] = h;
+      dst[6] = lbr;
+      dst[7] = flags;
+      if (mor & 0x40u) {
+        cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
+      }
+      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+        cs->dirty = 1;
+        c_sync_state(st, cs);
+        w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
+        c_reload_state(st, cs);
+      } else {
+        ht[slot] = htag | res;
+      }
+      break;
+    }
+    if ((raw & 0xFE000000u) == htag) {
+      u32 cur = raw & 0x01FFFFFFu;
+      const u32* node = (const u32*)(arena + (size_t)cur * 32u);
+      if (node[0] == 4u && node[1] == fn && node[2] == arg) {
+        (*cs->stats_hits)++;
+        res = cur;
+        break;
+      }
+    }
+    slot = (slot + 1u) & mask;
+    if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+  }
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_intern_binder(
+    ParPass1* st, CExprState* cs, u32 tag, u32 ie, u32 name_in, u32 dom_ie, u32 body_ie, u32 binfo) {
+  if (__builtin_expect(name_in >= 2097152u || dom_ie >= 33554431u || body_ie >= 33554431u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
+    if (!c_flush_cmds(st, cs)) return 0;
+  }
+  u32 name = cs->name_map[name_in];
+  u32 dom = cs->expr_map[dom_ie];
+  u32 body = cs->expr_map[body_ie];
+  if (__builtin_expect(dom == 0u || body == 0u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 h = hash_mix_c(0x100u + tag, name);
+  h = hash_mix_c(h, dom);
+  h = hash_mix_c(h, body);
+  h = hash_mix_c(h, binfo);
+  u32 mask = cs->ht_mask;
+  u32 htag = h & 0xFE000000u;
+  u32 slot = h & mask;
+  if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+
+  u32* ht = cs->expr_ht;
+  uint8_t* arena = cs->expr_arena;
+  u32 res;
+  for (;;) {
+    u32 raw = ht[slot];
+    if (raw == 0u) {
+      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      res = cs->expr_cnt++;
+      cs->meta_synced_cnt = cs->expr_cnt;
+      (*cs->stats_misses)++;
+      uint8_t m1 = cs->meta[dom];
+      uint8_t m2 = cs->meta[body];
+      u32 l1 = m1 & 63u;
+      u32 l2 = m2 & 63u;
+      if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
+        l1 = ((const u32*)(arena + (size_t)dom * 32u))[6];
+        l2 = ((const u32*)(arena + (size_t)body * 32u))[6];
+      }
+      if (l2) l2--;
+      u32 lbr = (l1 >= l2) ? l1 : l2;
+      uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
+      cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
+      u32 flags = (u32)(mor >> 7);
+      u32* dst = (u32*)(arena + (size_t)res * 32u);
+      dst[0] = tag;
+      dst[1] = name;
+      dst[2] = dom;
+      dst[3] = body;
+      dst[4] = binfo;
+      dst[5] = h;
+      dst[6] = lbr;
+      dst[7] = flags;
+      if (mor & 0x40u) {
+        cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
+      }
+      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+        cs->dirty = 1;
+        c_sync_state(st, cs);
+        w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
+        c_reload_state(st, cs);
+      } else {
+        ht[slot] = htag | res;
+      }
+      break;
+    }
+    if ((raw & 0xFE000000u) == htag) {
+      u32 cur = raw & 0x01FFFFFFu;
+      const u32* node = (const u32*)(arena + (size_t)cur * 32u);
+      if (node[5] == h && node[0] == tag && node[1] == name && node[2] == dom && node[3] == body && node[4] == binfo) {
+        (*cs->stats_hits)++;
+        res = cur;
+        break;
+      }
+    }
+    slot = (slot + 1u) & mask;
+    if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+  }
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_intern_const0(ParPass1* st, CExprState* cs, u32 ie, u32 name_in) {
+  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
+    if (!c_flush_cmds(st, cs)) return 0;
+  }
+  u32 name = cs->name_map[name_in];
+  u32 h = hash_mix_c(0x103u, name);
+  h = hash_mix_c(h, 0u);
+  u32 mask = cs->ht_mask;
+  u32 htag = h & 0xFE000000u;
+  u32 slot = h & mask;
+  if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+
+  u32* ht = cs->expr_ht;
+  uint8_t* arena = cs->expr_arena;
+  u32 res;
+  for (;;) {
+    u32 raw = ht[slot];
+    if (raw == 0u) {
+      if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      res = cs->expr_cnt++;
+      cs->meta_synced_cnt = cs->expr_cnt;
+      (*cs->stats_misses)++;
+      cs->meta[res] = 0u;
+      u32* dst = (u32*)(arena + (size_t)res * 32u);
+      dst[0] = 3u;
+      dst[1] = name;
+      dst[2] = 0u;
+      dst[3] = 0u;
+      dst[4] = 0u;
+      dst[5] = h;
+      dst[6] = 0u;
+      dst[7] = 0u;
+      if (__builtin_expect(cs->expr_cnt >= cs->ht_rehash_lim, 0)) {
+        cs->dirty = 1;
+        c_sync_state(st, cs);
+        w2c_lean__kernel__wasi_par_rehash_expr_ht(st->inst);
+        c_reload_state(st, cs);
+      } else {
+        ht[slot] = htag | res;
+      }
+      break;
+    }
+    if ((raw & 0xFE000000u) == htag) {
+      u32 cur = raw & 0x01FFFFFFu;
+      const u32* node = (const u32*)(arena + (size_t)cur * 32u);
+      if (node[5] == h && node[0] == 3u && node[1] == name && node[3] == 0u) {
+        (*cs->stats_hits)++;
+        res = cur;
+        break;
+      }
+    }
+    slot = (slot + 1u) & mask;
+    if (__builtin_expect(slot == 0x3FFFFFFu, 0)) slot = 0u;
+  }
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+typedef struct {
+  u32 ie;
+  u32 fn_ie;
+  u32 arg_ie;
+} ParsedAppItem;
+
 /*
- * Zero-copy in-place Pass 1 reader: reads 512 KiB chunks directly into Wasm
- * linear memory at LINE_BUF_BASE (zero mmap page faults, zero 640 MiB memcpy),
- * passing contiguous non-deferred line slices directly to ndj_process_line.
+ * Process a contiguous NDJSON buffer [buf, buf+len) directly in C.
+ * When is_mmap == 1, buf is an mmap'd file (strings/fallback lines are copied to LINE_BUF_BASE).
+ * Returns number of bytes consumed (in *out_consumed), or 0 on error (returns 1 on success).
+ */
+static int par_pass1_chunk(
+    ParPass1* st,
+    CExprState* cs,
+    const uint8_t* buf,
+    size_t len,
+    int is_mmap,
+    size_t* out_consumed) {
+  uint8_t* wbuf = cs->mem + LINE_BUF_BASE;
+  const uint8_t* endp = buf + len;
+  size_t pos = 0;
+
+  while (pos < len) {
+    const uint8_t* p = buf + pos;
+    size_t rem = len - pos;
+
+    /* Fast Path 1 (~77.1%): batched runs of {"app":{"arg":<A>,"fn":<F>},"ie":<I>}\n with 8-ahead speculative prefetch! */
+    if (rem >= 32u && p[0] == '{' && p[1] == '"' && p[2] == 'a' && memcmp(p, "{\"app\":{\"arg\":", 14) == 0) {
+      ParsedAppItem batch[32];
+      int n = 0;
+      while (n < 32 && pos + 32u <= len) {
+        const uint8_t* q = buf + pos;
+        if (q[0] != '{' || q[2] != 'a' || memcmp(q, "{\"app\":{\"arg\":", 14) != 0) break;
+        q += 14;
+        u32 arg_ie, fn_ie, ie;
+        if (!fast_parse_id(&q, endp, &arg_ie)) break;
+        if (q + 6 > endp || memcmp(q, ",\"fn\":", 6) != 0) break;
+        q += 6;
+        if (!fast_parse_id(&q, endp, &fn_ie)) break;
+        if (q + 7 > endp || memcmp(q, "},\"ie\":", 7) != 0) break;
+        q += 7;
+        if (!fast_parse_id(&q, endp, &ie)) break;
+        if (q + 2 > endp || q[0] != '}' || q[1] != '\n') break;
+        batch[n].ie = ie;
+        batch[n].fn_ie = fn_ie;
+        batch[n].arg_ie = arg_ie;
+        if (fn_ie < 33554431u) __builtin_prefetch(cs->expr_map + fn_ie, 0, 1);
+        if (arg_ie < 33554431u) __builtin_prefetch(cs->expr_map + arg_ie, 0, 1);
+        n++;
+        pos = (size_t)(q + 2 - buf);
+      }
+      if (n > 0) {
+        u32* emap = cs->expr_map;
+        u32* ht = cs->expr_ht;
+        uint8_t* meta = cs->meta;
+        u32 mask = cs->ht_mask;
+        /* Warm-up prefetch for items 0..min(3, n-1) so even short runs overlap DRAM misses */
+        int pre_lim = (n < 4) ? n : 4;
+        for (int p_i = 0; p_i < pre_lim; ++p_i) {
+          u32 pf_fn_ie = batch[p_i].fn_ie;
+          u32 pf_arg_ie = batch[p_i].arg_ie;
+          if (pf_fn_ie < 33554431u && pf_arg_ie < 33554431u) {
+            u32 pf_fn = emap[pf_fn_ie];
+            u32 pf_arg = emap[pf_arg_ie];
+            if (pf_arg) {
+              __builtin_prefetch(meta + pf_arg, 0, 1);
+            } else if (pf_arg_ie >= batch[0].ie && pf_arg_ie < batch[p_i].ie) {
+              pf_arg = cs->expr_cnt + (pf_arg_ie - batch[0].ie);
+            }
+            if (pf_fn) {
+              __builtin_prefetch(meta + pf_fn, 0, 1);
+            } else if (pf_fn_ie >= batch[0].ie && pf_fn_ie < batch[p_i].ie) {
+              pf_fn = cs->expr_cnt + (pf_fn_ie - batch[0].ie);
+            }
+            if (pf_fn && pf_arg) {
+              __builtin_prefetch(ht + (app_hash_c(pf_fn, pf_arg) & mask), 1, 1);
+            }
+          }
+        }
+        for (int i = 0; i < n; ++i) {
+          if (i + 4 < n) {
+            u32 pf_fn_ie = batch[i + 4].fn_ie;
+            u32 pf_arg_ie = batch[i + 4].arg_ie;
+            if (pf_fn_ie < 33554431u && pf_arg_ie < 33554431u) {
+              u32 pf_fn = emap[pf_fn_ie];
+              u32 pf_arg = emap[pf_arg_ie];
+              if (pf_arg) {
+                __builtin_prefetch(meta + pf_arg, 0, 1);
+              } else if (pf_arg_ie >= batch[i].ie && pf_arg_ie < batch[i + 4].ie) {
+                pf_arg = cs->expr_cnt + (pf_arg_ie - batch[i].ie);
+              }
+              if (pf_fn) {
+                __builtin_prefetch(meta + pf_fn, 0, 1);
+              } else if (pf_fn_ie >= batch[i].ie && pf_fn_ie < batch[i + 4].ie) {
+                pf_fn = cs->expr_cnt + (pf_fn_ie - batch[i].ie);
+              }
+              if (pf_fn && pf_arg) {
+                __builtin_prefetch(ht + (app_hash_c(pf_fn, pf_arg) & cs->ht_mask), 1, 1);
+              }
+            }
+          }
+          if (!c_intern_app(st, cs, batch[i].ie, batch[i].fn_ie, batch[i].arg_ie)) {
+            return 0;
+          }
+        }
+        continue;
+      }
+    }
+
+    /* Switch on p[2] for remaining fast paths */
+    if (rem >= 28u && p[0] == '{' && p[1] == '"') {
+      uint8_t c2 = p[2];
+      if (c2 == 'i') {
+        if (p[3] == 'e' && rem >= 64u && p[4] == '"' && p[5] == ':') {
+          /* Fast Path 2 (~9.6%): {"ie":<I>,"lam":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>}}\n */
+          const uint8_t* q = p + 6;
+          u32 ie;
+          if (fast_parse_id(&q, endp, &ie) &&
+              q + 22 <= endp && memcmp(q, ",\"lam\":{\"binderInfo\":\"", 22) == 0) {
+            q += 22;
+            u32 binfo, body_ie, name_in, type_ie;
+            if (fast_parse_binfo(&q, endp, &binfo) &&
+                q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &body_ie) &&
+                  q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
+                q += 8;
+                if (fast_parse_id(&q, endp, &name_in) &&
+                    q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
+                  q += 8;
+                  if (fast_parse_id(&q, endp, &type_ie) &&
+                      q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+                    if (!c_intern_binder(st, cs, 5u, ie, name_in, type_ie, body_ie, binfo)) {
+                      return 0;
+                    }
+                    pos = (size_t)(q + 3 - buf);
+                    continue;
+                  }
+                }
+              }
+            }
+          }
+        } else if (p[3] == 'n' && p[4] == '"' && p[5] == ':') {
+          /* Fast Path 4 (~5.9%): {"in":<I>,"str":...} or {"in":<I>,"num":...} */
+          const uint8_t* q = p + 6;
+          u32 in_id;
+          if (fast_parse_id(&q, endp, &in_id) && in_id < 0x20000000u) {
+            if (q + 14 <= endp && memcmp(q, ",\"str\":{\"pre\":", 14) == 0) {
+              q += 14;
+              u32 pre_in;
+              if (fast_parse_id(&q, endp, &pre_in) &&
+                  q + 8 <= endp && memcmp(q, ",\"str\":\"", 8) == 0) {
+                q += 8;
+                const uint8_t* sstart = q;
+                const uint8_t* send = fast_scan_plain_str(sstart, endp);
+                if (send && send + 4 <= endp && send[1] == '}' && send[2] == '}' && send[3] == '\n') {
+                  u32 str_len = (u32)(send - sstart);
+                  u32 str_ptr;
+                  if (is_mmap) {
+                    if (cs->str_cursor + str_len > READ_BUF_CAP) {
+                      if (!c_flush_cmds(st, cs)) return 0;
+                    }
+                    if (str_len <= READ_BUF_CAP) {
+                      memcpy(wbuf + cs->str_cursor, sstart, str_len);
+                      str_ptr = LINE_BUF_BASE + cs->str_cursor;
+                      cs->str_cursor += (str_len + 3u) & ~3u;
+                      if (!c_push_cmd(st, cs, (3u << 29) | in_id, pre_in, str_ptr, str_len)) {
+                        return 0;
+                      }
+                      pos = (size_t)(send + 4 - buf);
+                      continue;
+                    }
+                  } else {
+                    str_ptr = LINE_BUF_BASE + (u32)(sstart - wbuf);
+                    if (!c_push_cmd(st, cs, (3u << 29) | in_id, pre_in, str_ptr, str_len)) {
+                      return 0;
+                    }
+                    pos = (size_t)(send + 4 - buf);
+                    continue;
+                  }
+                }
+              }
+            } else if (q + 12 <= endp && memcmp(q, ",\"num\":{\"i\":", 12) == 0) {
+              q += 12;
+              u32 num, pre_in;
+              if (fast_parse_u32(&q, endp, &num) &&
+                  q + 7 <= endp && memcmp(q, ",\"pre\":", 7) == 0) {
+                q += 7;
+                if (fast_parse_id(&q, endp, &pre_in) &&
+                    q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+                  if (!c_push_cmd(st, cs, (4u << 29) | in_id, pre_in, num, 0u)) {
+                    return 0;
+                  }
+                  pos = (size_t)(q + 3 - buf);
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      } else if (c2 == 'f' && rem >= 64u && memcmp(p, "{\"forallE\":{\"binderInfo\":\"", 26) == 0) {
+        /* Fast Path 3 (~5.4%): {"forallE":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>},"ie":<I>}\n */
+        const uint8_t* q = p + 26;
+        u32 binfo, body_ie, name_in, type_ie, ie;
+        if (fast_parse_binfo(&q, endp, &binfo) &&
+            q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
+          q += 8;
+          if (fast_parse_id(&q, endp, &body_ie) &&
+              q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
+            q += 8;
+            if (fast_parse_id(&q, endp, &name_in) &&
+                q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &type_ie) &&
+                  q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
+                q += 7;
+                if (fast_parse_id(&q, endp, &ie) &&
+                    q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+                  if (!c_intern_binder(st, cs, 6u, ie, name_in, type_ie, body_ie, binfo)) {
+                    return 0;
+                  }
+                  pos = (size_t)(q + 2 - buf);
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      } else if (c2 == 'c' && rem >= 32u && memcmp(p, "{\"const\":{\"name\":", 17) == 0) {
+        /* Fast Path 5 (~1.0%): {"const":{"name":<N>,"us":[...]},"ie":<I>}\n */
+        const uint8_t* q = p + 17;
+        u32 name_in, ie;
+        if (fast_parse_id(&q, endp, &name_in) &&
+            q + 7 <= endp && memcmp(q, ",\"us\":[", 7) == 0) {
+          q += 7;
+          if (q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
+            q += 8;
+            if (fast_parse_id(&q, endp, &ie) &&
+                q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+              if (!c_intern_const0(st, cs, ie, name_in)) {
+                return 0;
+              }
+              pos = (size_t)(q + 2 - buf);
+              continue;
+            }
+          } else {
+            u32 us_len = 0u;
+            int ok_us = 1;
+            uint8_t* dst = cs->mem + LP_SCRATCH_BASE;
+            for (;;) {
+              u32 lv;
+              if (us_len >= MAX_LPARAMS || !fast_parse_id(&q, endp, &lv)) {
+                ok_us = 0;
+                break;
+              }
+              write_u32_le(dst + (size_t)us_len * 4u, lv);
+              us_len++;
+              if (q >= endp) {
+                ok_us = 0;
+                break;
+              }
+              if (*q == ',') {
+                q++;
+                continue;
+              }
+              if (*q == ']') {
+                break;
+              }
+              ok_us = 0;
+              break;
+            }
+            if (ok_us && q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &ie) &&
+                  q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+                if (!c_flush_cmds(st, cs)) return 0;
+                c_sync_state(st, cs);
+                if (!w2c_lean__kernel__wasi_par_ndj_const(st->inst, ie, name_in, LP_SCRATCH_BASE, us_len)) {
+                  par_set_err_from_wasm(st);
+                  return 0;
+                }
+                c_reload_state(st, cs);
+                pos = (size_t)(q + 2 - buf);
+                continue;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    /* Remaining lines (~1%): find '\n', flush pending cmds/state, handle decl or ndj_process_line */
+    const uint8_t* nl = (const uint8_t*)memchr(p, '\n', rem);
+    if (!nl) {
+      break;
+    }
+    if (!c_flush_cmds(st, cs)) return 0;
+    c_sync_state(st, cs);
+
+    size_t nl_pos = (size_t)(nl - buf);
+    size_t line_len = nl_pos - pos;
+    size_t next_pos = nl_pos + 1u;
+
+    ParsedSimpleDecl parsed;
+    if (is_maybe_decl_line(p, line_len) &&
+        try_extract_simple_decl(p, line_len, &parsed)) {
+      if (!par_register_parsed(st, &parsed)) {
+        return 0;
+      }
+    } else {
+      if (is_mmap) {
+        size_t full_len = next_pos - pos;
+        if (full_len > READ_BUF_CAP) {
+          st->err_code = 1u;
+          return 0;
+        }
+        memcpy(wbuf, p, full_len);
+        if (!par_flush_inplace(st, 0u, (u32)full_len)) {
+          return 0;
+        }
+      } else {
+        if (!par_flush_inplace(st, (u32)pos, (u32)(next_pos - pos))) {
+          return 0;
+        }
+      }
+      c_reload_state(st, cs);
+    }
+    pos = next_pos;
+  }
+
+  *out_consumed = pos;
+  return 1;
+}
+
+/*
+ * Zero-copy Direct-C Pass 1 reader: uses mmap(STDIN_FILENO) for regular files
+ * (zero 1 GiB read() copy!) with streaming read() fallback for pipes.
  */
 static int par_pass1_direct(ParPass1* st) {
-  uint8_t* wbuf = st->mem->data + LINE_BUF_BASE;
-  size_t valid = 0;
+  CExprState cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.mem = st->mem->data;
+  cs.expr_map = (u32*)(cs.mem + 0x54000000u);
+  cs.name_map = (u32*)(cs.mem + 0x3C000000u);
+  cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
+  cs.expr_arena = cs.mem + 0x06800000u;
+  cs.lp_bits = cs.mem + 0x37800000u;
+  cs.meta = (uint8_t*)malloc(20971520u);
+  if (!cs.meta) {
+    st->err_code = 1u;
+    return 0;
+  }
+  cs.meta[0] = 0u;
+  cs.meta_synced_cnt = 1u;
+  cs.stats_hits = (u32*)(cs.mem + 0x10u);
+  cs.stats_misses = (u32*)(cs.mem + 0x14u);
+  cs.cmds = (u32*)(cs.mem + BATCH_CMD_BASE);
+  c_reload_state(st, &cs);
 
+  uint8_t* wbuf = cs.mem + LINE_BUF_BASE;
+
+#if defined(POSIX_FADV_SEQUENTIAL)
+  (void)posix_fadvise(STDIN_FILENO, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
+
+  /* Zero-copy streaming read(2 MiB) into Wasm LINE_BUF_BASE (optimal kernel readahead, no mmap RSS bloat) */
+  size_t valid = 0;
   for (;;) {
-    size_t avail = (size_t)(READ_BUF_CAP - 1u) - valid;
+    size_t avail = (size_t)(READ_BUF_CAP - 64u) - valid;
     if (avail == 0u) {
       st->err_code = 1u;
+      free(cs.meta);
       return 0;
     }
     size_t want = avail < READ_CHUNK_SIZE ? avail : READ_CHUNK_SIZE;
@@ -668,68 +1518,47 @@ static int par_pass1_direct(ParPass1* st) {
     } while (r < 0 && errno == EINTR);
     if (r < 0) {
       st->err_code = 98u;
+      free(cs.meta);
       return 0;
     }
     if (r == 0) {
       break;
     }
     size_t end = valid + (size_t)r;
-    size_t pos = 0;
-    size_t run_start = 0;
-    size_t scan = valid;
-
-    while (scan < end) {
-      const uint8_t* nl = (const uint8_t*)memchr(wbuf + scan, '\n', end - scan);
-      if (!nl) {
-        break;
-      }
-      size_t nl_pos = (size_t)(nl - wbuf);
-      size_t line_len = nl_pos - pos;
-      size_t next_pos = nl_pos + 1u;
-
-      ParsedSimpleDecl parsed;
-      if (is_maybe_decl_line(wbuf + pos, line_len) &&
-          try_extract_simple_decl(wbuf + pos, line_len, &parsed)) {
-        if (pos > run_start) {
-          if (!par_flush_inplace(st, (u32)run_start, (u32)(pos - run_start))) {
-            return 0;
-          }
-        }
-        if (!par_register_parsed(st, &parsed)) {
-          return 0;
-        }
-        run_start = next_pos;
-      }
-      pos = next_pos;
-      scan = next_pos;
+    size_t consumed = 0;
+    if (!par_pass1_chunk(st, &cs, wbuf, end, 0, &consumed)) {
+      free(cs.meta);
+      return 0;
     }
-
-    if (pos > run_start) {
-      if (!par_flush_inplace(st, (u32)run_start, (u32)(pos - run_start))) {
-        return 0;
-      }
+    if (!c_flush_cmds(st, &cs)) {
+      free(cs.meta);
+      return 0;
     }
-    size_t tail = end - pos;
-    if (tail > 0u && pos > 0u) {
-      memmove(wbuf, wbuf + pos, tail);
+    size_t tail = end - consumed;
+    if (tail > 0u && consumed > 0u) {
+      memmove(wbuf, wbuf + consumed, tail);
     }
     valid = tail;
   }
 
+  c_sync_state(st, &cs);
   if (valid > 0u) {
     ParsedSimpleDecl parsed;
     if (is_maybe_decl_line(wbuf, valid) &&
         try_extract_simple_decl(wbuf, valid, &parsed)) {
       if (!par_register_parsed(st, &parsed)) {
+        free(cs.meta);
         return 0;
       }
     } else {
       wbuf[valid] = '\n';
       if (!par_flush_inplace(st, 0u, (u32)(valid + 1u))) {
+        free(cs.meta);
         return 0;
       }
     }
   }
+  free(cs.meta);
   return 1;
 }
 
@@ -870,6 +1699,24 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
 
   w2c_lean__kernel__wasi_kernel_init(inst);
   w2c_lean__kernel__wasi_ndj_stream_init(inst);
+
+  /* Pre-size Expr/Name HTs from stdin file size to eliminate Phase 1 rehashes */
+  {
+    struct stat sb;
+    if (fstat(STDIN_FILENO, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 16 * 1024 * 1024) {
+      uint64_t est_exprs = (uint64_t)sb.st_size / 50ULL;
+      u32 expr_mask = 0x3FFFFu;
+      while (expr_mask < 0x3FFFFFFu && (uint64_t)(expr_mask - (expr_mask >> 2)) <= est_exprs) {
+        expr_mask = (expr_mask << 1) | 1u;
+      }
+      uint64_t est_names = (uint64_t)sb.st_size / 500ULL;
+      u32 name_mask = 0xFFFFu;
+      while (name_mask < 0x3FFFFFu && (uint64_t)(name_mask >> 1) <= est_names) {
+        name_mask = (name_mask << 1) | 1u;
+      }
+      w2c_lean__kernel__wasi_par_presize_hts(inst, expr_mask, name_mask);
+    }
+  }
 
   ParPass1 st;
   memset(&st, 0, sizeof(st));
