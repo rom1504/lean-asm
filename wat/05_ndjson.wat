@@ -2264,30 +2264,13 @@
         )
       )
     )
-    (global.set $g_decl_mark (i32.const 0x7FFFFFFF))
-    (if (local.get $ok)
-      (then
-        (if (i32.gt_u (global.get $g_expr_cnt) (local.get $mark))
-          (then
-            (if (i32.or
-                  (i32.gt_u (i32.sub (global.get $g_expr_cnt) (local.get $mark)) (i32.const 4096))
-                  (i32.or
-                    (i32.ge_u (global.get $g_leaked_exprs) (i32.const 1000000))
-                    (i32.ge_u (global.get $g_expr_cnt) (i32.const 14000000))))
-              (then
-                (call $expr_reclaim_fast (local.get $mark))
-                (call $aux_reclaim (local.get $amark))
-              )
-              (else
-                (global.set $g_leaked_exprs
-                  (i32.add (global.get $g_leaked_exprs)
-                    (i32.sub (global.get $g_expr_cnt) (local.get $mark))))
-              )
-            )
-          )
-        )
-      )
+    ;; Reclaim transient Exprs & Aux in O(1) while $g_decl_mark == $mark
+    ;; (transient Exprs never entered global Expr HT 0x44000000!)
+    (if (i32.gt_u (global.get $g_expr_cnt) (local.get $mark))
+      (then (call $expr_reclaim_fast (local.get $mark)))
     )
+    (call $aux_reclaim (local.get $amark))
+    (global.set $g_decl_mark (i32.const 0x7FFFFFFF))
     (if (i32.eqz (local.get $ok)) (then (return (i32.const 0))))
     (global.set $g_ndj_decls (i32.add (global.get $g_ndj_decls) (i32.const 1)))
     (i32.const 1)

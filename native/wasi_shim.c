@@ -30,7 +30,7 @@
 #define LINE_BUF_CAP    0x01FFFFF0u
 #define READ_BUF_CAP    0x01FE0000u
 #define LP_SCRATCH_BASE 0x43FF0000u
-#define READ_CHUNK_SIZE (512u * 1024u)
+#define READ_CHUNK_SIZE (2u * 1024u * 1024u)
 #define BATCH_LIMIT     (256u * 1024u)
 #define MAX_JOBS      16
 #define MAX_LPARAMS   256u
@@ -792,7 +792,11 @@ static u32 run_worker(
       if (base >= n_decls) {
         break;
       }
-      for (size_t i = base; i < end; ++i) {
+      /* Schedule chunks from the end (heaviest Mathlib/target decls first)
+       * while iterating forward within each chunk for cache locality. */
+      size_t rbase = n_decls - end;
+      size_t rend = n_decls - base;
+      for (size_t i = rbase; i < rend; ++i) {
         uint64_t dt0 = prof ? monotonic_ns() : 0u;
         u32 ok = w2c_lean__kernel__wasi_par_verify_decl(inst, decls[i]);
         if (prof) {
