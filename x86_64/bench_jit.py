@@ -582,7 +582,151 @@ class NativeX86JIT:
     assert r_post != 0 and self.read_nat(r_post) == 20100
     assert self.lib.jit_cache_hits() == ch2, "jit_reset() must invalidate cache!"
 
-    total_tests = len(cases) + len(bw_cases) + 4
+    # --- Wave 14 tests: Barrett mod/div, branchless Bool.rec/Nat.ble/Decidable, 256-bit carry-chain, List.rec motive guard ---
+    import math
+    w14_cases = []
+    # 7. Barrett constant-mod & constant-div (power-of-2, d=1, 32-bit & 64-bit divisors, u64 max edge cases)
+    u64_max = (1 << 64) - 1
+    for x, d in [
+        (u64_max, 1),
+        (u64_max, 128),
+        (u64_max, 1 << 33),
+        (u64_max, 3),
+        (u64_max, 10),
+        (u64_max, 1000000007),
+        (u64_max, 998244353),
+        (u64_max, (1 << 32) + 15),
+        (1 << 63, 3),
+        (1 << 63, 1000000007),
+        (1000000006, 1000000007),
+        (1000000007, 1000000007),
+        (2000000013, 1000000007),
+    ]:
+      w14_cases.append((f"barrett_mod_{d}", self.mk_apps(P["Nat.mod"], self.mk_nat(x), self.mk_nat(d)), x % d))
+      w14_cases.append((f"barrett_div_{d}", self.mk_apps(P["Nat.div"], self.mk_nat(x), self.mk_nat(d)), x // d))
+
+    # 8. Branchless Bool.rec + Nat.ble/Nat.beq imm32 + Decidable.rec + Char.isAlphanum(4000)
+    Bool = P["Bool"]
+    bool_motive_bool = self.mk_lam(self.mk_name("_"), Bool, Bool)
+    bool_motive_nat = self.mk_lam(self.mk_name("_"), Bool, Nat)
+    def mk_band(a, b):
+      return self.mk_apps(P["Bool.rec1"], bool_motive_bool, P["Bool.false"], b, a)
+    def mk_bor(a, b):
+      return self.mk_apps(P["Bool.rec1"], bool_motive_bool, b, P["Bool.true"], a)
+    def mk_in_range(ch, lo, hi):
+      return mk_band(self.mk_apps(P["Nat.ble"], self.mk_nat(lo), ch),
+                     self.mk_apps(P["Nat.ble"], ch, self.mk_nat(hi)))
+    ch_expr = self.mk_apps(
+        P["Nat.mod"],
+        self.mk_apps(P["Nat.add"], self.mk_apps(P["Nat.mul"], b1, self.mk_nat(37)), self.mk_nat(48)),
+        self.mk_nat(128),
+    )
+    is_alphanum_expr = mk_bor(
+        mk_in_range(ch_expr, 48, 57),
+        mk_bor(mk_in_range(ch_expr, 65, 90), mk_in_range(ch_expr, 97, 122)),
+    )
+    alphanum_step = self.mk_lam(
+        self.mk_name("k"), Nat,
+        self.mk_lam(
+            self.mk_name("ih"), Nat,
+            self.mk_apps(P["Bool.rec1"], bool_motive_nat, b0,
+                         self.mk_apps(P["Nat.add"], b0, self.mk_nat(1)), is_alphanum_expr),
+        ),
+    )
+    py_alphanum_4000 = sum(
+        1 for k in range(4000)
+        for c in [((k * 37 + 48) % 128)]
+        if (48 <= c <= 57) or (65 <= c <= 90) or (97 <= c <= 122)
+    )
+    w14_cases.append((
+        "branchless_decidable_char_alphanum_4000",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(0), alphanum_step, self.mk_nat(4000)),
+        py_alphanum_4000,
+    ))
+
+    # Decidable.isTrue / Decidable.isFalse / Decidable.rec
+    Dec_isTrue = self.mk_const(self.mk_name("Decidable.isTrue"))
+    Dec_isFalse = self.mk_const(self.mk_name("Decidable.isFalse"))
+    Dec_rec1 = self.mk_const(self.mk_name("Decidable.rec"), [P["l1"]])
+    prop_dummy = self.mk_const(self.mk_name("True"))
+    dec_motive = self.mk_lam(self.mk_name("_"), prop_dummy, Nat)
+    dec_f = self.mk_lam(self.mk_name("_"), prop_dummy, self.mk_nat(111))
+    dec_t = self.mk_lam(self.mk_name("_"), prop_dummy, self.mk_nat(222))
+    w14_cases.append((
+        "decidable_rec_true",
+        self.mk_apps(Dec_rec1, prop_dummy, dec_motive, dec_f, dec_t,
+                     self.mk_apps(Dec_isTrue, prop_dummy, prop_dummy)),
+        222,
+    ))
+    w14_cases.append((
+        "decidable_rec_false",
+        self.mk_apps(Dec_rec1, prop_dummy, dec_motive, dec_f, dec_t,
+                     self.mk_apps(Dec_isFalse, prop_dummy, prop_dummy)),
+        111,
+    ))
+
+    # 9. 256-bit (4-limb) register carry-chain: 3^160 (254b), 3^161 (256b), bignat_mac_120b, fact(50)
+    pow3_step = self.mk_lam(
+        self.mk_name("_"), Nat,
+        self.mk_lam(self.mk_name("ih"), Nat, self.mk_apps(P["Nat.mul"], b0, self.mk_nat(3))),
+    )
+    w14_cases.append((
+        "bignat_pow_3_160_254b",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), pow3_step, self.mk_nat(160)),
+        3**160,
+    ))
+    w14_cases.append((
+        "bignat_pow_3_161_256b",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), pow3_step, self.mk_nat(161)),
+        3**161,
+    ))
+    mac_step = self.mk_lam(
+        self.mk_name("k"), Nat,
+        self.mk_lam(self.mk_name("ih"), Nat,
+                    self.mk_apps(P["Nat.add"], self.mk_apps(P["Nat.mul"], self.mk_nat(3), b0), b1)),
+    )
+    py_mac_75 = 1
+    for k in range(75):
+      py_mac_75 = 3 * py_mac_75 + k
+    w14_cases.append((
+        "bignat_mac_120b_3_75",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), mac_step, self.mk_nat(75)),
+        py_mac_75,
+    ))
+    fact50_step = self.mk_lam(
+        self.mk_name("k"), Nat,
+        self.mk_lam(self.mk_name("ih"), Nat, self.mk_apps(P["Nat.mul"], b0, self.mk_app(P["Nat.succ"], b1))),
+    )
+    w14_cases.append((
+        "bignat_fact_50_215b",
+        self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), fact50_step, self.mk_nat(50)),
+        math.factorial(50),
+    ))
+
+    for name, expr, expected in w14_cases:
+      self.lib.jit_reset()
+      res_expr = self.lib.jit_compile_and_run(expr)
+      assert res_expr != 0, f"[JIT unit {name}] jit_compile_and_run returned 0!"
+      val = self.read_nat(res_expr)
+      assert val == expected, f"[JIT unit {name}] expected {expected}, got {val}"
+
+    # Verify >256-bit overflow (3^162 = 257 bits) cleanly triggers safe fallback (returns 0)
+    self.lib.jit_reset()
+    e_pow3_162 = self.mk_apps(P["Nat.rec1"], nat_motive, self.mk_nat(1), pow3_step, self.mk_nat(162))
+    assert self.lib.jit_compile_and_run(e_pow3_162) == 0, "Expected 3^162 (>256b) to trigger overflow fallback!"
+
+    # Verify jit_try_listrec rejects non-Nat motive (e.g. Bool motive -> 0 false hits!)
+    self.lib.jit_reset()
+    list_motive_bool = self.mk_lam(self.mk_name("_"), list_nat, Bool)
+    is_empty_cons = self.mk_lam(
+        self.mk_name("hd"), Nat,
+        self.mk_lam(self.mk_name("tl"), list_nat,
+                    self.mk_lam(self.mk_name("ih"), Bool, P["Bool.false"])),
+    )
+    e_list_bool = self.mk_apps(P["List.rec10"], Nat, list_motive_bool, P["Bool.true"], is_empty_cons, xs10)
+    assert self.lib.jit_try_listrec(e_list_bool) == 0, "jit_try_listrec must reject non-Nat (Bool) motive!"
+
+    total_tests = len(cases) + len(bw_cases) + len(w14_cases) + 6
     assert self.lib.c_check_canaries() == 1, "Canaries corrupted after JIT unit tests!"
     print(f"=== JIT Unit Tests: {total_tests}/{total_tests} PASSED (canaries intact) ===")
 

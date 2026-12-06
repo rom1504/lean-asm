@@ -75,12 +75,17 @@ g_jit_bytes:        .long 0
 g_jit_cache_hits:   .long 0
 g_jit_cache_epoch:  .long 0
 g_jit_param_mode:   .long 0
+g_jit_inline_depth: .long 0
+g_jit_in_loop:      .long 0
 g_name_Nat_rec:     .long 0
 g_name_Nat_pred:    .long 0
 g_name_Bool_rec:    .long 0
 g_name_Prod:        .long 0
 g_name_Prod_mk:     .long 0
 g_name_List_rec:    .long 0
+g_name_Decidable_rec:     .long 0
+g_name_Decidable_isFalse: .long 0
+g_name_Decidable_isTrue:  .long 0
 
 .align 16
 g_jit_env:          .space (JIT_ENV_CAP * 16)
@@ -98,6 +103,9 @@ s_jit_Prod:         .ascii "Prod"
 s_jit_mk:           .ascii "mk"
 s_jit_rec:          .ascii "rec"
 s_jit_pred:         .ascii "pred"
+s_jit_Decidable:    .ascii "Decidable"
+s_jit_isFalse:      .ascii "isFalse"
+s_jit_isTrue:       .ascii "isTrue"
 
 .section .text
 
@@ -438,6 +446,38 @@ jit_ensure_names:
     mov     esi, eax
     call    name_mk_str
     mov     [rip + g_name_Prod_mk], eax
+    # Decidable
+    lea     rdi, [rip + s_jit_Decidable]
+    mov     esi, 9
+    call    str_intern
+    xor     edi, edi
+    mov     esi, eax
+    call    name_mk_str
+    mov     ebx, eax
+    # Decidable.rec
+    lea     rdi, [rip + s_jit_rec]
+    mov     esi, 3
+    call    str_intern
+    mov     edi, ebx
+    mov     esi, eax
+    call    name_mk_str
+    mov     [rip + g_name_Decidable_rec], eax
+    # Decidable.isFalse
+    lea     rdi, [rip + s_jit_isFalse]
+    mov     esi, 7
+    call    str_intern
+    mov     edi, ebx
+    mov     esi, eax
+    call    name_mk_str
+    mov     [rip + g_name_Decidable_isFalse], eax
+    # Decidable.isTrue
+    lea     rdi, [rip + s_jit_isTrue]
+    mov     esi, 6
+    call    str_intern
+    mov     edi, ebx
+    mov     esi, eax
+    call    name_mk_str
+    mov     [rip + g_name_Decidable_isTrue], eax
 .Ljen_done:
     pop     rbx
     ret
@@ -537,6 +577,433 @@ jit_is_small_nat:
     xor     eax, eax
     ret
 
+# Helper: check if ExprId (edi) is inline u64 LitNat (any 0..2^64-1).
+# Returns eax = 1 (and rdx = u64 value) if yes, else eax = 0.
+jit_is_u64_nat:
+    mov     rax, rdi
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_LIT_NAT_J
+    jne     .Liun_no
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0    # num_limbs == 0
+    jne     .Liun_no
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]             # lo32
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 8]             # hi32
+    shl     rcx, 32
+    or      rdx, rcx
+    mov     eax, 1
+    ret
+.Liun_no:
+    xor     eax, eax
+    ret
+
+# Helper: emit Barrett / power-of-2 constant-modulus reduction on rax for d = rdi (d >= 1).
+# Exact for ALL unsigned 64-bit x in rax (0 <= x < 2^64)!
+jit_emit_barrett_mod:
+    push    rbx
+    push    r12
+    mov     rbx, rdi                    # rbx = d
+    cmp     rbx, 1
+    jne     .Ljbm_chk_pow2
+    mov     edi, 0xC031                 # xor eax, eax
+    call    jit_emit16
+    pop     r12
+    pop     rbx
+    ret
+.Ljbm_chk_pow2:
+    lea     rax, [rbx - 1]
+    test    rbx, rax
+    jnz     .Ljbm_barrett
+    mov     r12, rax                    # mask = d - 1
+    mov     rcx, 0x7FFFFFFF
+    cmp     r12, rcx
+    ja      .Ljbm_pow2_64
+    mov     edi, 0x25                   # and eax, imm32
+    call    jit_emit8
+    mov     edi, r12d
+    call    jit_emit32
+    pop     r12
+    pop     rbx
+    ret
+.Ljbm_pow2_64:
+    mov     edi, 0xB948                 # movabs rcx, mask
+    call    jit_emit16
+    mov     rdi, r12
+    call    jit_emit64
+    mov     edi, 0x48
+    mov     esi, 0x21
+    mov     edx, 0xC8                   # and rax, rcx
+    call    jit_emit24
+    pop     r12
+    pop     rbx
+    ret
+.Ljbm_barrett:
+    xor     edx, edx
+    mov     rax, -1
+    div     rbx
+    mov     r12, rax                    # M = floor((2^64 - 1) / d)
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xC1                   # mov rcx, rax
+    call    jit_emit24
+    mov     edi, 0xB849                 # movabs r8, M
+    call    jit_emit16
+    mov     rdi, r12
+    call    jit_emit64
+    mov     edi, 0x49
+    mov     esi, 0xF7
+    mov     edx, 0xE0                   # mul r8 -> rdx = q_hat
+    call    jit_emit24
+    mov     rax, 0xFFFFFFFF
+    cmp     rbx, rax
+    ja      .Ljbm_d64
+    mov     edi, 0xB941                 # mov r9d, imm32
+    call    jit_emit16
+    mov     edi, ebx
+    call    jit_emit32
+    jmp     .Ljbm_finish
+.Ljbm_d64:
+    mov     edi, 0xB949                 # movabs r9, imm64
+    call    jit_emit16
+    mov     rdi, rbx
+    call    jit_emit64
+.Ljbm_finish:
+    mov     edi, 0xD1AF0F49             # imul rdx, r9
+    call    jit_emit32
+    mov     edi, 0x48
+    mov     esi, 0x29
+    mov     edx, 0xD1                   # sub rcx, rdx
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xC8                   # mov rax, rcx
+    call    jit_emit24
+    mov     edi, 0x4C
+    mov     esi, 0x29
+    mov     edx, 0xC8                   # sub rax, r9
+    call    jit_emit24
+    mov     edi, 0xC1420F48             # cmovb rax, rcx
+    call    jit_emit32
+    pop     r12
+    pop     rbx
+    ret
+
+# Helper: emit Barrett / power-of-2 constant-divisor division on rax for d = rdi (d >= 1).
+# Exact for ALL unsigned 64-bit x in rax (0 <= x < 2^64)!
+jit_emit_barrett_div:
+    push    rbx
+    push    r12
+    mov     rbx, rdi
+    cmp     rbx, 1
+    jne     .Ljbd_chk_pow2
+    pop     r12
+    pop     rbx
+    ret
+.Ljbd_chk_pow2:
+    lea     rax, [rbx - 1]
+    test    rbx, rax
+    jnz     .Ljbd_barrett
+    bsf     r12, rbx
+    mov     edi, 0x48
+    mov     esi, 0xC1
+    mov     edx, 0xE8                   # shr rax, imm8
+    call    jit_emit24
+    mov     edi, r12d
+    call    jit_emit8
+    pop     r12
+    pop     rbx
+    ret
+.Ljbd_barrett:
+    xor     edx, edx
+    mov     rax, -1
+    div     rbx
+    mov     r12, rax
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xC1                   # mov rcx, rax
+    call    jit_emit24
+    mov     edi, 0xB849                 # movabs r8, M
+    call    jit_emit16
+    mov     rdi, r12
+    call    jit_emit64
+    mov     edi, 0x49
+    mov     esi, 0xF7
+    mov     edx, 0xE0                   # mul r8
+    call    jit_emit24
+    mov     rax, 0xFFFFFFFF
+    cmp     rbx, rax
+    ja      .Ljbd_d64
+    mov     edi, 0xB941
+    call    jit_emit16
+    mov     edi, ebx
+    call    jit_emit32
+    jmp     .Ljbd_finish
+.Ljbd_d64:
+    mov     edi, 0xB949
+    call    jit_emit16
+    mov     rdi, rbx
+    call    jit_emit64
+.Ljbd_finish:
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xD0                   # mov rax, rdx
+    call    jit_emit24
+    mov     edi, 0xD1AF0F49             # imul rdx, r9
+    call    jit_emit32
+    mov     edi, 0x48
+    mov     esi, 0x29
+    mov     edx, 0xD1                   # sub rcx, rdx
+    call    jit_emit24
+    mov     edi, 0x4C
+    mov     esi, 0x39
+    mov     edx, 0xC9                   # cmp rcx, r9
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0x93
+    mov     edx, 0xC1                   # setae cl
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0xB6
+    mov     edx, 0xC9                   # movzx ecx, cl
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x01
+    mov     edx, 0xC8                   # add rax, rcx
+    call    jit_emit24
+    pop     r12
+    pop     rbx
+    ret
+
+# Helper: jit_is_zero_or_false(edi = expr) -> eax (1 if LitNat(0) / Nat.zero / Bool.false, else 0)
+jit_is_zero_or_false:
+    mov     rax, rdi
+    shl     rax, 5
+    mov     ecx, [r15 + rax + EXPR_ARENA_J]
+    cmp     ecx, EXPR_LIT_NAT_J
+    je      .Lizf_lit
+    cmp     ecx, EXPR_CONST_J
+    jne     .Lizf_no
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat_zero]
+    je      .Lizf_yes
+    cmp     edx, [rip + g_name_Bool_false]
+    je      .Lizf_yes
+.Lizf_no:
+    xor     eax, eax
+    ret
+.Lizf_lit:
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0
+    jne     .Lizf_no
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    or      edx, [r15 + rax + EXPR_ARENA_J + 8]
+    jnz     .Lizf_no
+.Lizf_yes:
+    mov     eax, 1
+    ret
+
+# Helper: jit_is_one_or_true(edi = expr) -> eax (1 if LitNat(1) / Bool.true, else 0)
+jit_is_one_or_true:
+    mov     rax, rdi
+    shl     rax, 5
+    mov     ecx, [r15 + rax + EXPR_ARENA_J]
+    cmp     ecx, EXPR_LIT_NAT_J
+    je      .Liot_lit
+    cmp     ecx, EXPR_CONST_J
+    jne     .Liot_no
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Bool_true]
+    je      .Liot_yes
+.Liot_no:
+    xor     eax, eax
+    ret
+.Liot_lit:
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0
+    jne     .Liot_no
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 8], 0
+    jne     .Liot_no
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 4], 1
+    jne     .Liot_no
+.Liot_yes:
+    mov     eax, 1
+    ret
+
+# Helper: jit_is_branchless_expr(edi = expr, esi = depth) -> eax (1 if pure small scalar expr)
+jit_is_branchless_expr:
+    cmp     esi, 8
+    ja      .Libe_no0
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 40                     # [rsp..rsp+31] = 8-arg spine buf
+    mov     ebx, edi
+    mov     r12d, esi
+.Libe_tail:
+    mov     rax, rbx
+    shl     rax, 5
+    mov     ecx, [r15 + rax + EXPR_ARENA_J]
+    cmp     ecx, EXPR_MDATA_J
+    jne     .Libe_chk_lit
+    mov     ebx, [r15 + rax + EXPR_ARENA_J + 8]
+    jmp     .Libe_tail
+.Libe_chk_lit:
+    cmp     ecx, EXPR_LIT_NAT_J
+    jne     .Libe_chk_bvar
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0
+    je      .Libe_yes
+    jmp     .Libe_no
+.Libe_chk_bvar:
+    cmp     ecx, EXPR_BVAR_J
+    je      .Libe_yes
+    cmp     ecx, EXPR_CONST_J
+    jne     .Libe_chk_app
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat_zero]
+    je      .Libe_yes
+    cmp     edx, [rip + g_name_Bool_false]
+    je      .Libe_yes
+    cmp     edx, [rip + g_name_Bool_true]
+    je      .Libe_yes
+    jmp     .Libe_no
+.Libe_chk_app:
+    cmp     ecx, EXPR_APP_J
+    jne     .Libe_no
+    mov     edi, ebx
+    mov     rsi, rsp
+    mov     edx, 8
+    call    jit_get_spine               # eax = head, ecx = argc
+    mov     r13d, ecx                   # argc
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Libe_no
+    mov     r14d, [r15 + r8 + EXPR_ARENA_J + 4]             # head_name
+    cmp     r13d, 1
+    jne     .Libe_chk_bin
+    cmp     r14d, [rip + g_name_Nat_succ]
+    je      .Libe_chk_1arg
+    cmp     r14d, [rip + g_name_Nat_pred]
+    je      .Libe_chk_1arg
+    jmp     .Libe_chk_def
+.Libe_chk_1arg:
+    mov     edi, [rsp]
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    jmp     .Libe_ret
+.Libe_chk_bin:
+    cmp     r13d, 2
+    jne     .Libe_chk_boolrec
+    cmp     r14d, [rip + g_name_Decidable_isFalse]
+    je      .Libe_yes
+    cmp     r14d, [rip + g_name_Decidable_isTrue]
+    je      .Libe_yes
+    cmp     r14d, [rip + g_name_Nat_add]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_sub]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_mul]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_land]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_lor]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_xor]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_beq]
+    je      .Libe_chk_2args
+    cmp     r14d, [rip + g_name_Nat_ble]
+    je      .Libe_chk_2args
+    jmp     .Libe_chk_def
+.Libe_chk_2args:
+    mov     edi, [rsp]
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Libe_no
+    mov     edi, [rsp + 4]
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    jmp     .Libe_ret
+.Libe_chk_boolrec:
+    cmp     r13d, 4
+    jne     .Libe_chk_def
+    cmp     r14d, [rip + g_name_Bool_rec]
+    jne     .Libe_chk_def
+    mov     edi, [rsp + 4]              # f_case
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Libe_no
+    mov     edi, [rsp + 8]              # t_case
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Libe_no
+    mov     edi, [rsp + 12]             # cond
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    jmp     .Libe_ret
+.Libe_chk_def:
+    cmp     r12d, 4
+    ja      .Libe_no
+    cmp     r13d, 4
+    ja      .Libe_no
+    mov     edi, r14d
+    call    env_find
+    test    eax, eax
+    jz      .Libe_no
+    mov     rcx, rax
+    shl     rcx, 6
+    cmp     dword ptr [r15 + rcx + DECL_ARENA_J], 2         # DECL_DEF
+    jne     .Libe_no
+    cmp     dword ptr [r15 + rcx + DECL_ARENA_J + 12], 0    # lparams_len == 0
+    jne     .Libe_no
+    mov     eax, [r15 + rcx + DECL_ARENA_J + 20]            # value
+    test    eax, eax
+    jz      .Libe_no
+    mov     ecx, r13d
+.Libe_peel:
+    test    ecx, ecx
+    jz      .Libe_peel_ok
+    mov     rdx, rax
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Libe_no
+    mov     eax, [r15 + rdx + EXPR_ARENA_J + 12]
+    dec     ecx
+    jmp     .Libe_peel
+.Libe_peel_ok:
+    mov     edi, eax
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Libe_no
+    xor     ebx, ebx
+.Libe_arg_lp:
+    cmp     ebx, r13d
+    jae     .Libe_yes
+    mov     edi, [rsp + rbx * 4]
+    lea     esi, [r12d + 1]
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Libe_no
+    inc     ebx
+    jmp     .Libe_arg_lp
+.Libe_yes:
+    mov     eax, 1
+    jmp     .Libe_ret
+.Libe_no:
+    xor     eax, eax
+.Libe_ret:
+    add     rsp, 40
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Libe_no0:
+    xor     eax, eax
+    ret
+
 # Helper: unwrap App spine into stack buffer [rsi] (args in application order 0..argc-1).
 # jit_get_spine(edi = expr, rsi = args_buf, edx = cap) -> eax = head_expr, ecx = argc
 jit_get_spine:
@@ -603,10 +1070,161 @@ jit_match_prod_mk:
     xor     eax, eax
     ret
 
-# Helper: check if expr (edi) is Nat.mul (BVar 0) factor OR Nat.mul factor (BVar 0).
-# Returns eax = 1 (and edx = factor_expr) if yes, else eax = 0.
-jit_match_mul_ih:
+# Helper: jit_uses_bvar(edi = expr, esi = target_idx) -> eax (1 if BVar(target_idx) appears free)
+jit_uses_bvar:
+    mov     rax, rdi
+    shl     rax, 5
+    cmp     esi, [r15 + rax + EXPR_ARENA_J + 24]            # target_idx >= loose_bvar_range?
+    jae     .Liub_no0
+    mov     ecx, [r15 + rax + EXPR_ARENA_J]
+    cmp     ecx, EXPR_BVAR_J
+    jne     .Liub_chk_mdata
+    cmp     esi, [r15 + rax + EXPR_ARENA_J + 4]
+    je      .Liub_yes0
+.Liub_no0:
+    xor     eax, eax
+    ret
+.Liub_yes0:
+    mov     eax, 1
+    ret
+.Liub_chk_mdata:
+    cmp     ecx, EXPR_MDATA_J
+    jne     .Liub_chk_proj
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 8]
+    jmp     jit_uses_bvar
+.Liub_chk_proj:
+    cmp     ecx, EXPR_PROJ_J
+    jne     .Liub_chk_app
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 12]
+    jmp     jit_uses_bvar
+.Liub_chk_app:
+    cmp     ecx, EXPR_APP_J
+    jne     .Liub_chk_lam
+    push    rbx
+    push    r12
+    mov     ebx, [r15 + rax + EXPR_ARENA_J + 8]             # arg
+    mov     r12d, esi
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 4]             # fn
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Liub_ret1
+    mov     edi, ebx
+    mov     esi, r12d
+    call    jit_uses_bvar
+    pop     r12
+    pop     rbx
+    ret
+.Liub_ret1:
+    mov     eax, 1
+    pop     r12
+    pop     rbx
+    ret
+.Liub_chk_lam:
+    cmp     ecx, EXPR_LAM_J
+    je      .Liub_binder
+    cmp     ecx, EXPR_FORALL_J
+    je      .Liub_binder
+    cmp     ecx, EXPR_LET_J
+    jne     .Liub_no0
+    push    rbx
+    push    r12
+    mov     ebx, [r15 + rax + EXPR_ARENA_J + 16]            # body
+    mov     r12d, esi
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 12]            # val
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Liub_ret1
+    mov     edi, ebx
+    lea     esi, [r12d + 1]
+    call    jit_uses_bvar
+    pop     r12
+    pop     rbx
+    ret
+.Liub_binder:
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 12]            # body
+    inc     esi
+    jmp     jit_uses_bvar
+
+# Helper: check if expr (edi) is Nat.mul (BVar 0) factor OR Nat.mul factor (BVar 0)
+# with !jit_uses_bvar(factor, 0). Returns eax = 1 (edx = factor_expr) if yes, else 0.
+jit_match_mul_ih_pure:
+    push    rbx
     sub     rsp, 40
+    mov     rsi, rsp
+    mov     edx, 8
+    call    jit_get_spine
+    cmp     ecx, 2
+    jne     .Lmmip_no
+    mov     r10, rax
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Lmmip_no
+    mov     r11d, [r15 + r10 + EXPR_ARENA_J + 4]
+    cmp     r11d, [rip + g_name_Nat_mul]
+    jne     .Lmmip_no
+    # Check arg[0] == BVar 0
+    mov     r8d, [rsp]
+    mov     r9, r8
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
+    jne     .Lmmip_chk1
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
+    jne     .Lmmip_chk1
+    mov     ebx, [rsp + 4]              # factor = arg[1]
+    mov     edi, ebx
+    xor     esi, esi
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Lmmip_no
+    mov     edx, ebx
+    add     rsp, 40
+    pop     rbx
+    mov     eax, 1
+    ret
+.Lmmip_chk1:
+    mov     r8d, [rsp + 4]
+    mov     r9, r8
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
+    jne     .Lmmip_no
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
+    jne     .Lmmip_no
+    mov     ebx, [rsp]                  # factor = arg[0]
+    mov     edi, ebx
+    xor     esi, esi
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Lmmip_no
+    mov     edx, ebx
+    add     rsp, 40
+    pop     rbx
+    mov     eax, 1
+    ret
+.Lmmip_no:
+    add     rsp, 40
+    pop     rbx
+    xor     eax, eax
+    ret
+
+# Helper: check if expr (edi) is:
+#   1) Nat.mul ih factor (or symmetric) -> eax=1, edx=factor, ecx=0
+#   2) Nat.add (Nat.mul ih factor) addend (or symmetric) -> eax=2, edx=factor, ecx=addend
+# Both factor and addend are verified NOT to reference BVar 0 (ih)!
+jit_match_mul_ih:
+    push    rbx
+    push    r12
+    sub     rsp, 40
+    mov     ebx, edi
+    call    jit_match_mul_ih_pure
+    test    eax, eax
+    jz      .Lmmi_chk_mac
+    xor     ecx, ecx
+    add     rsp, 40
+    pop     r12
+    pop     rbx
+    ret
+.Lmmi_chk_mac:
+    mov     edi, ebx
     mov     rsi, rsp
     mov     edx, 8
     call    jit_get_spine
@@ -617,34 +1235,51 @@ jit_match_mul_ih:
     cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
     jne     .Lmmi_no
     mov     r11d, [r15 + r10 + EXPR_ARENA_J + 4]
-    cmp     r11d, [rip + g_name_Nat_mul]
+    cmp     r11d, [rip + g_name_Nat_add]
     jne     .Lmmi_no
-    # Check arg[0] == BVar 0
-    mov     r8d, [rsp]
-    mov     r9, r8
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Lmmi_chk1
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
-    jne     .Lmmi_chk1
-    mov     edx, [rsp + 4]              # factor = arg[1]
+    # Try arg[0] = mul_ih, arg[1] = addend
+    mov     edi, [rsp]
+    call    jit_match_mul_ih_pure
+    test    eax, eax
+    jz      .Lmmi_mac_chk1
+    mov     r12d, edx                   # factor
+    mov     ebx, [rsp + 4]              # addend
+    mov     edi, ebx
+    xor     esi, esi
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Lmmi_no
+    mov     edx, r12d
+    mov     ecx, ebx
+    mov     eax, 2
     add     rsp, 40
-    mov     eax, 1
+    pop     r12
+    pop     rbx
     ret
-.Lmmi_chk1:
-    mov     r8d, [rsp + 4]
-    mov     r9, r8
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Lmmi_no
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
-    jne     .Lmmi_no
-    mov     edx, [rsp]                  # factor = arg[0]
+.Lmmi_mac_chk1:
+    # Try arg[1] = mul_ih, arg[0] = addend
+    mov     edi, [rsp + 4]
+    call    jit_match_mul_ih_pure
+    test    eax, eax
+    jz      .Lmmi_no
+    mov     r12d, edx                   # factor
+    mov     ebx, [rsp]                  # addend
+    mov     edi, ebx
+    xor     esi, esi
+    call    jit_uses_bvar
+    test    eax, eax
+    jnz     .Lmmi_no
+    mov     edx, r12d
+    mov     ecx, ebx
+    mov     eax, 2
     add     rsp, 40
-    mov     eax, 1
+    pop     r12
+    pop     rbx
     ret
 .Lmmi_no:
     add     rsp, 40
+    pop     r12
+    pop     rbx
     xor     eax, eax
     ret
 
@@ -1130,11 +1765,27 @@ jit_compile_expr:
     mov     edi, [rbp - 268]
     call    jit_is_small_nat
     test    eax, eax
-    jz      .Ljce_mul_gen
+    jz      .Ljce_mul_chk0
     mov     [rbp - 280], edx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
     # imul rax, rax, imm32 (48 69 C0 <imm32>) + adc r11d, 0
+    mov     edi, 0x48
+    mov     esi, 0x69
+    mov     edx, 0xC0
+    call    jit_emit24
+    mov     edi, [rbp - 280]
+    call    jit_emit32
+    call    jit_emit_ovf_check
+    jmp     .Ljce_done
+.Ljce_mul_chk0:
+    mov     edi, [rbp - 272]
+    call    jit_is_small_nat
+    test    eax, eax
+    jz      .Ljce_mul_gen
+    mov     [rbp - 280], edx
+    mov     edi, [rbp - 268]
+    call    jit_compile_expr
     mov     edi, 0x48
     mov     esi, 0x69
     mov     edx, 0xC0
@@ -1166,27 +1817,18 @@ jit_compile_expr:
     jne     .Ljce_app_mod
     cmp     r14d, 2
     jne     .Ljce_fail
-    # Fast path: nonzero small constant divisor
+    # Fast path: nonzero u64 constant divisor -> Barrett / shift strength reduction!
     mov     edi, [rbp - 268]
-    call    jit_is_small_nat
+    call    jit_is_u64_nat
     test    eax, eax
     jz      .Ljce_div_gen
-    test    edx, edx
+    test    rdx, rdx
     jz      .Ljce_div_gen
-    mov     [rbp - 280], edx
+    mov     [rbp - 288], rdx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
-    # mov ecx, imm32 (B9 <imm32>); xor edx, edx (31 D2); div rcx (48 F7 F1)
-    mov     edi, 0xB9
-    call    jit_emit8
-    mov     edi, [rbp - 280]
-    call    jit_emit32
-    mov     edi, 0xD231
-    call    jit_emit16
-    mov     edi, 0x48
-    mov     esi, 0xF7
-    mov     edx, 0xF1
-    call    jit_emit24
+    mov     rdi, [rbp - 288]
+    call    jit_emit_barrett_div
     jmp     .Ljce_done
 .Ljce_div_gen:
     mov     edi, [rbp - 272]
@@ -1226,31 +1868,18 @@ jit_compile_expr:
     jne     .Ljce_app_land
     cmp     r14d, 2
     jne     .Ljce_fail
-    # Fast path: nonzero small constant divisor
+    # Fast path: nonzero u64 constant divisor -> Barrett / mask strength reduction!
     mov     edi, [rbp - 268]
-    call    jit_is_small_nat
+    call    jit_is_u64_nat
     test    eax, eax
     jz      .Ljce_mod_gen
-    test    edx, edx
+    test    rdx, rdx
     jz      .Ljce_mod_gen
-    mov     [rbp - 280], edx
+    mov     [rbp - 288], rdx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
-    # mov ecx, imm32; xor edx, edx; div rcx; mov rax, rdx
-    mov     edi, 0xB9
-    call    jit_emit8
-    mov     edi, [rbp - 280]
-    call    jit_emit32
-    mov     edi, 0xD231
-    call    jit_emit16
-    mov     edi, 0x48
-    mov     esi, 0xF7
-    mov     edx, 0xF1
-    call    jit_emit24
-    mov     edi, 0x48
-    mov     esi, 0x89
-    mov     edx, 0xD0
-    call    jit_emit24
+    mov     rdi, [rbp - 288]
+    call    jit_emit_barrett_mod
     jmp     .Ljce_done
 .Ljce_mod_gen:
     mov     edi, [rbp - 272]
@@ -1441,12 +2070,44 @@ jit_compile_expr:
     call    jit_emit24
     jmp     .Ljce_done
 
-    # --- Nat.beq (2 args) ---
+    # --- Nat.beq (2 args, imm32 fast paths) ---
 .Ljce_app_beq:
     cmp     r12d, [rip + g_name_Nat_beq]
     jne     .Ljce_app_ble
     cmp     r14d, 2
     jne     .Ljce_fail
+    mov     edi, [rbp - 268]
+    call    jit_is_small_nat
+    test    eax, eax
+    jz      .Ljce_beq_chk0
+    mov     [rbp - 280], edx
+    mov     edi, [rbp - 272]
+    call    jit_compile_expr
+    jmp     .Ljce_beq_imm
+.Ljce_beq_chk0:
+    mov     edi, [rbp - 272]
+    call    jit_is_small_nat
+    test    eax, eax
+    jz      .Ljce_beq_gen
+    mov     [rbp - 280], edx
+    mov     edi, [rbp - 268]
+    call    jit_compile_expr
+.Ljce_beq_imm:
+    # cmp rax, imm32 (48 3D <imm32>); sete al; movzx eax, al
+    mov     edi, 0x3D48
+    call    jit_emit16
+    mov     edi, [rbp - 280]
+    call    jit_emit32
+    mov     edi, 0x0F
+    mov     esi, 0x94
+    mov     edx, 0xC0                   # sete al
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0xB6
+    mov     edx, 0xC0                   # movzx eax, al
+    call    jit_emit24
+    jmp     .Ljce_done
+.Ljce_beq_gen:
     mov     edi, [rbp - 272]
     call    jit_compile_expr
     mov     edi, 0x50
@@ -1469,12 +2130,56 @@ jit_compile_expr:
     call    jit_emit24
     jmp     .Ljce_done
 
-    # --- Nat.ble (2 args) ---
+    # --- Nat.ble (2 args, imm32 fast paths) ---
 .Ljce_app_ble:
     cmp     r12d, [rip + g_name_Nat_ble]
     jne     .Ljce_app_boolrec
     cmp     r14d, 2
     jne     .Ljce_fail
+    # Fast path 1: arg[1] is small imm32 -> cmp rax, imm32; setbe al
+    mov     edi, [rbp - 268]
+    call    jit_is_small_nat
+    test    eax, eax
+    jz      .Ljce_ble_chk0
+    mov     [rbp - 280], edx
+    mov     edi, [rbp - 272]
+    call    jit_compile_expr
+    mov     edi, 0x3D48                 # cmp rax, imm32
+    call    jit_emit16
+    mov     edi, [rbp - 280]
+    call    jit_emit32
+    mov     edi, 0x0F
+    mov     esi, 0x96
+    mov     edx, 0xC0                   # setbe al
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0xB6
+    mov     edx, 0xC0                   # movzx eax, al
+    call    jit_emit24
+    jmp     .Ljce_done
+.Ljce_ble_chk0:
+    # Fast path 2: arg[0] is small imm32 -> imm <= arg1 iff arg1 >= imm (setae!)
+    mov     edi, [rbp - 272]
+    call    jit_is_small_nat
+    test    eax, eax
+    jz      .Ljce_ble_gen
+    mov     [rbp - 280], edx
+    mov     edi, [rbp - 268]
+    call    jit_compile_expr
+    mov     edi, 0x3D48                 # cmp rax, imm32
+    call    jit_emit16
+    mov     edi, [rbp - 280]
+    call    jit_emit32
+    mov     edi, 0x0F
+    mov     esi, 0x93
+    mov     edx, 0xC0                   # setae al
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0xB6
+    mov     edx, 0xC0                   # movzx eax, al
+    call    jit_emit24
+    jmp     .Ljce_done
+.Ljce_ble_gen:
     mov     edi, [rbp - 272]
     call    jit_compile_expr
     mov     edi, 0x50
@@ -1497,12 +2202,94 @@ jit_compile_expr:
     call    jit_emit24
     jmp     .Ljce_done
 
-    # --- Bool.rec motive f_case t_case cond (4 args) ---
+    # --- Bool.rec motive f_case t_case cond (4 args, branchless cmov when pure!) ---
 .Ljce_app_boolrec:
     cmp     r12d, [rip + g_name_Bool_rec]
-    jne     .Ljce_app_natrec
+    jne     .Ljce_app_dec_false
     cmp     r14d, 4
     jne     .Ljce_fail
+    # Check if both f_case and t_case are pure branchless scalar expressions
+    mov     edi, [rbp - 268]            # f_case
+    xor     esi, esi
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Ljce_br_branching
+    mov     edi, [rbp - 264]            # t_case
+    xor     esi, esi
+    call    jit_is_branchless_expr
+    test    eax, eax
+    jz      .Ljce_br_branching
+    # Branchless fast-path A: f_case is 0 / Bool.false (e.g., Bool.and!)
+    mov     edi, [rbp - 268]
+    call    jit_is_zero_or_false
+    test    eax, eax
+    jz      .Ljce_br_chk_t1
+    mov     edi, [rbp - 260]            # cond
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax
+    call    jit_emit8
+    mov     edi, [rbp - 264]            # t_case
+    call    jit_compile_expr
+    mov     edi, 0x5A                   # pop rdx (cond)
+    call    jit_emit8
+    mov     edi, 0xC931                 # xor ecx, ecx
+    call    jit_emit16
+    mov     edi, 0x48
+    mov     esi, 0x85
+    mov     edx, 0xD2                   # test rdx, rdx
+    call    jit_emit24
+    mov     edi, 0xC1440F48             # cmovz rax, rcx
+    call    jit_emit32
+    jmp     .Ljce_done
+.Ljce_br_chk_t1:
+    # Branchless fast-path B: t_case is 1 / Bool.true (e.g., Bool.or!)
+    mov     edi, [rbp - 264]
+    call    jit_is_one_or_true
+    test    eax, eax
+    jz      .Ljce_br_cmov_gen
+    mov     edi, [rbp - 260]            # cond
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax
+    call    jit_emit8
+    mov     edi, [rbp - 268]            # f_case
+    call    jit_compile_expr
+    mov     edi, 0x5A                   # pop rdx (cond)
+    call    jit_emit8
+    mov     edi, 0xB9                   # mov ecx, 1
+    call    jit_emit8
+    mov     edi, 1
+    call    jit_emit32
+    mov     edi, 0x48
+    mov     esi, 0x85
+    mov     edx, 0xD2                   # test rdx, rdx
+    call    jit_emit24
+    mov     edi, 0xC1450F48             # cmovnz rax, rcx
+    call    jit_emit32
+    jmp     .Ljce_done
+.Ljce_br_cmov_gen:
+    # General branchless Bool.rec: eval cond, f_case, t_case; cmovz rax, rcx
+    mov     edi, [rbp - 260]            # cond
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax
+    call    jit_emit8
+    mov     edi, [rbp - 268]            # f_case
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax
+    call    jit_emit8
+    mov     edi, [rbp - 264]            # t_case
+    call    jit_compile_expr
+    mov     edi, 0x59                   # pop rcx (f_case)
+    call    jit_emit8
+    mov     edi, 0x5A                   # pop rdx (cond)
+    call    jit_emit8
+    mov     edi, 0x48
+    mov     esi, 0x85
+    mov     edx, 0xD2                   # test rdx, rdx
+    call    jit_emit24
+    mov     edi, 0xC1440F48             # cmovz rax, rcx
+    call    jit_emit32
+    jmp     .Ljce_done
+.Ljce_br_branching:
     # Compile cond (arg[3])
     mov     edi, [rbp - 260]
     call    jit_compile_expr
@@ -1541,6 +2328,74 @@ jit_compile_expr:
     mov     [r13], eax
     jmp     .Ljce_done
 
+    # --- Decidable.isFalse (2 args -> 0) ---
+.Ljce_app_dec_false:
+    cmp     r12d, [rip + g_name_Decidable_isFalse]
+    jne     .Ljce_app_dec_true
+    cmp     r14d, 2
+    jne     .Ljce_fail
+    xor     edi, edi
+    call    jit_emit_mov_rax_imm64
+    jmp     .Ljce_done
+
+    # --- Decidable.isTrue (2 args -> 1) ---
+.Ljce_app_dec_true:
+    cmp     r12d, [rip + g_name_Decidable_isTrue]
+    jne     .Ljce_app_decrec
+    cmp     r14d, 2
+    jne     .Ljce_fail
+    mov     edi, 1
+    call    jit_emit_mov_rax_imm64
+    jmp     .Ljce_done
+
+    # --- Decidable.rec p motive (fun h => f_body) (fun h => t_body) inst (5 args) ---
+.Ljce_app_decrec:
+    cmp     r12d, [rip + g_name_Decidable_rec]
+    jne     .Ljce_app_natrec
+    cmp     r14d, 5
+    jne     .Ljce_fail
+    # Unwrap f_lam = arg[2] and t_lam = arg[3]
+    mov     eax, [rbp - 264]
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljce_fail
+    mov     r12d, [r15 + rax + EXPR_ARENA_J + 12]           # f_body
+    mov     eax, [rbp - 260]
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljce_fail
+    mov     r13d, [r15 + rax + EXPR_ARENA_J + 12]           # t_body
+    mov     [rbp - 280], r12d
+    mov     [rbp - 284], r13d
+    # Compile inst = arg[4] -> rax, push rax
+    mov     edi, [rbp - 256]
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax (cond)
+    call    jit_emit8
+    # Compile f_body and t_body with ENV_FORBIDDEN for proof BVar 0
+    mov     edi, ENV_FORBIDDEN
+    xor     esi, esi
+    xor     edx, edx
+    call    jit_env_push
+    mov     edi, [rbp - 280]            # f_body
+    call    jit_compile_expr
+    mov     edi, 0x50                   # push rax (f_val)
+    call    jit_emit8
+    mov     edi, [rbp - 284]            # t_body
+    call    jit_compile_expr
+    call    jit_env_pop
+    mov     edi, 0x59                   # pop rcx (f_val)
+    call    jit_emit8
+    mov     edi, 0x5A                   # pop rdx (cond)
+    call    jit_emit8
+    mov     edi, 0x48
+    mov     esi, 0x85
+    mov     edx, 0xD2                   # test rdx, rdx
+    call    jit_emit24
+    mov     edi, 0xC1440F48             # cmovz rax, rcx
+    call    jit_emit32
+    jmp     .Ljce_done
+
     # --- Nat.rec motive zero_case succ_case n [init_acc] (4 or 5 args) ---
 .Ljce_app_natrec:
     cmp     r12d, [rip + g_name_Nat_rec]
@@ -1565,7 +2420,7 @@ jit_compile_expr:
     # --- List.rec alpha motive nil_case cons_case xs [init_acc] (5 or 6 args) ---
 .Ljce_app_listrec:
     cmp     r12d, [rip + g_name_List_rec]
-    jne     .Ljce_fail
+    jne     .Ljce_app_def_inline
     cmp     r14d, 5
     je      .Ljce_listrec_5
     cmp     r14d, 6
@@ -1582,6 +2437,128 @@ jit_compile_expr:
     mov     edx, [rbp - 256]            # list_expr (arg[4])
     call    jit_compile_listrec_scalar
     jmp     .Ljce_done
+
+    # --- Small-Def Inlining: App(Const(DECL_DEF), arg0..arg_{k-1}) ---
+    # Unfolds non-recursive transparent DECL_DEF (lparams_len==0, 1<=argc<=8, depth<8)
+    # e.g., Bool.and, Bool.or, isAlphanum, bvStep, Decidable.decide!
+.Ljce_app_def_inline:
+    cmp     dword ptr [rip + g_jit_inline_depth], 8
+    jae     .Ljce_fail
+    cmp     r14d, 1
+    jb      .Ljce_fail
+    cmp     r14d, 8
+    ja      .Ljce_fail
+    mov     edi, r12d
+    call    env_find
+    test    eax, eax
+    jz      .Ljce_fail
+    mov     rcx, rax
+    shl     rcx, 6
+    cmp     dword ptr [r15 + rcx + DECL_ARENA_J], 2         # DECL_DEF
+    jne     .Ljce_fail
+    cmp     dword ptr [r15 + rcx + DECL_ARENA_J + 12], 0    # lparams_len == 0
+    jne     .Ljce_fail
+    mov     eax, [r15 + rcx + DECL_ARENA_J + 20]            # decl.value
+    test    eax, eax
+    jz      .Ljce_fail
+    # Verify decl.value is closed (loose_bvar_range == 0)
+    mov     rdx, rax
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA_J + 24], 0
+    jne     .Ljce_fail
+    # Peel r14d leading Lam wrappers -> inner_body
+    mov     ecx, r14d
+.Ljce_di_peel:
+    test    ecx, ecx
+    jz      .Ljce_di_peel_ok
+    mov     rdx, rax
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljce_fail
+    mov     eax, [r15 + rdx + EXPR_ARENA_J + 12]
+    dec     ecx
+    jmp     .Ljce_di_peel
+.Ljce_di_peel_ok:
+    mov     [rbp - 284], eax            # inner_body
+    mov     eax, [rip + g_jit_next_slot]
+    mov     [rbp - 280], eax            # saved_next_slot
+    # Compile each arg[0..r14d-1] in caller's env, storing (kind, val) at [rbp - 240 + i*8]
+    xor     ebx, ebx                    # i = 0
+.Ljce_di_arg_lp:
+    cmp     ebx, r14d
+    jae     .Ljce_di_push_lp_init
+    mov     r12d, [rbp - 272 + rbx * 4] # arg[i]
+    mov     rax, r12
+    shl     rax, 5
+    mov     ecx, [r15 + rax + EXPR_ARENA_J]
+    cmp     ecx, EXPR_LAM_J
+    je      .Ljce_di_arg_lam
+    cmp     ecx, EXPR_SORT_J
+    je      .Ljce_di_arg_forb
+    cmp     ecx, EXPR_FORALL_J
+    je      .Ljce_di_arg_forb
+    # Try compiling arg[i] as scalar; if unsupported (e.g. Prop arg to Decidable.decide),
+    # rewind g_jit_ptr and bind ENV_FORBIDDEN so unused type/Prop args succeed!
+    mov     rax, [rip + g_jit_ptr]
+    mov     [rbp - 296], rax
+    mov     edi, r12d
+    call    jit_compile_expr
+    cmp     dword ptr [rip + g_jit_err], 0
+    jne     .Ljce_di_arg_rewind
+    mov     r13d, [rip + g_jit_next_slot]
+    add     dword ptr [rip + g_jit_next_slot], 8
+    cmp     r13d, 280
+    ja      .Ljce_di_slot_oom
+    mov     edi, r13d
+    call    jit_emit_store_slot
+    mov     dword ptr [rbp - 240 + rbx * 8], ENV_STACK
+    mov     [rbp - 240 + rbx * 8 + 4], r13d
+    jmp     .Ljce_di_arg_next
+.Ljce_di_arg_rewind:
+    mov     rax, [rbp - 296]
+    mov     [rip + g_jit_ptr], rax
+    mov     dword ptr [rip + g_jit_err], 0
+.Ljce_di_arg_forb:
+    mov     dword ptr [rbp - 240 + rbx * 8], ENV_FORBIDDEN
+    mov     dword ptr [rbp - 240 + rbx * 8 + 4], 0
+    jmp     .Ljce_di_arg_next
+.Ljce_di_arg_lam:
+    mov     dword ptr [rbp - 240 + rbx * 8], ENV_LAM
+    mov     [rbp - 240 + rbx * 8 + 4], r12d
+.Ljce_di_arg_next:
+    inc     ebx
+    jmp     .Ljce_di_arg_lp
+.Ljce_di_push_lp_init:
+    xor     ebx, ebx
+.Ljce_di_push_lp:
+    cmp     ebx, r14d
+    jae     .Ljce_di_compile_body
+    mov     edi, [rbp - 240 + rbx * 8]
+    mov     esi, [rbp - 240 + rbx * 8 + 4]
+    xor     edx, edx
+    call    jit_env_push
+    inc     ebx
+    jmp     .Ljce_di_push_lp
+.Ljce_di_compile_body:
+    inc     dword ptr [rip + g_jit_inline_depth]
+    mov     edi, [rbp - 284]            # inner_body
+    call    jit_compile_expr
+    dec     dword ptr [rip + g_jit_inline_depth]
+    xor     ebx, ebx
+.Ljce_di_pop_lp:
+    cmp     ebx, r14d
+    jae     .Ljce_di_restore_slot
+    call    jit_env_pop
+    inc     ebx
+    jmp     .Ljce_di_pop_lp
+.Ljce_di_restore_slot:
+    mov     eax, [rbp - 280]
+    mov     [rip + g_jit_next_slot], eax
+    jmp     .Ljce_done
+.Ljce_di_slot_oom:
+    mov     eax, [rbp - 280]
+    mov     [rip + g_jit_next_slot], eax
+    jmp     .Ljce_fail
 
     # --- App(BVar -> ENV_LAM or ENV_IH_FN, arg) ---
 .Ljce_app_bvar_lam:
@@ -1799,13 +2776,16 @@ jit_compile_expr:
 # Automatically upgrades to exact 128-bit (r14:r13) when step is `Nat.mul ih f`!
 # =============================================================================
 jit_compile_natrec_scalar:
+    cmp     dword ptr [rip + g_jit_in_loop], 0
+    jne     .Lnrs_nested_fail
     push    rbp
     mov     rbp, rsp
     push    rbx
     push    r12
     push    r13
     push    r14
-    sub     rsp, 32
+    sub     rsp, 48
+    mov     dword ptr [rip + g_jit_in_loop], 1
 
     mov     [rbp - 40], edi             # zero_case
     mov     [rbp - 44], esi             # succ_case
@@ -1926,87 +2906,235 @@ jit_compile_natrec_scalar:
     jmp     .Lnrs_done
 
 .Lnrs_mul128:
-    # edx = factor_expr
-    mov     r14d, edx
+    # 256-bit (4-limb) register carry-chain loop!
+    # edx = factor_expr, ecx = addend_expr (0 if pure mul)
+    # 4 limbs live in (r13=limb0, r14=limb1, r8=limb2, r9=limb3), r11d=ovf (>256b)
+    mov     [rbp - 52], edx             # factor_expr
+    mov     [rbp - 56], ecx             # addend_expr (0 if none)
     mov     dword ptr [rip + g_jit_ret_u128], 1
-    # xor r14d, r14d (45 31 F6) — acc_hi = 0
+    # Zero high 3 limbs: xor r14d, r14d; xor r8d, r8d; xor r9d, r9d
     mov     edi, 0x45
     mov     esi, 0x31
     mov     edx, 0xF6
     call    jit_emit24
-    # xor ebx, ebx (31 DB)
+    mov     edi, 0x45
+    mov     esi, 0x31
+    mov     edx, 0xC0
+    call    jit_emit24
+    mov     edi, 0x45
+    mov     esi, 0x31
+    mov     edx, 0xC9
+    call    jit_emit24
+
+    # Check if pure constant u64 factor (addend_expr == 0 && jit_is_u64_nat(factor)) -> hoist r10!
+    mov     dword ptr [rbp - 60], 0     # is_const_factor = 0
+    cmp     dword ptr [rbp - 56], 0
+    jne     .Lnrs_m256_loop_hdr
+    mov     edi, [rbp - 52]
+    call    jit_is_u64_nat
+    test    eax, eax
+    jz      .Lnrs_m256_loop_hdr
+    mov     dword ptr [rbp - 60], 1     # is_const_factor = 1
+    mov     rax, 0xFFFFFFFF
+    cmp     rdx, rax
+    ja      .Lnrs_m256_r10_64
+    # mov r10d, imm32 (41 BA <imm32>)
+    push    rdx
+    mov     edi, 0xBA41
+    call    jit_emit16
+    pop     rdx
+    mov     edi, edx
+    call    jit_emit32
+    jmp     .Lnrs_m256_loop_hdr
+.Lnrs_m256_r10_64:
+    # movabs r10, imm64 (49 BA <imm64>)
+    push    rdx
+    mov     edi, 0xBA49
+    call    jit_emit16
+    pop     rdi
+    call    jit_emit64
+
+.Lnrs_m256_loop_hdr:
+    # xor ebx, ebx (31 DB); cmp rbx, r12 (4C 39 E3); jae rel32 (0F 83 <patch_done>)
     mov     edi, 0xDB31
     call    jit_emit16
-    # cmp rbx, r12 (4C 39 E3)
     mov     edi, 0x4C
     mov     esi, 0x39
     mov     edx, 0xE3
     call    jit_emit24
-    # jae rel32 (0F 83 <patch_done>)
     mov     edi, 0x830F
     call    jit_emit16
-    mov     rbx, [rip + g_jit_ptr]
+    mov     rbx, [rip + g_jit_ptr]      # patch_done
     xor     edi, edi
     call    jit_emit32
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
-    # Bind bvar 1 -> rbx, bvar 0 -> r13
+    cmp     dword ptr [rbp - 60], 0
+    jne     .Lnrs_m256_body_const
+
+    # Dynamic factor / MAC: save r8, r9 across jit_compile_expr
+    mov     edi, 0x5041                 # push r8
+    call    jit_emit16
+    mov     edi, 0x5141                 # push r9
+    call    jit_emit16
+    # Bind bvar 1 -> rbx, bvar 0 -> ENV_FORBIDDEN (soundness: ih is 256-bit!)
     mov     edi, ENV_REG
     xor     esi, esi
     xor     edx, edx
     call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 2
+    mov     edi, ENV_FORBIDDEN
+    xor     esi, esi
     xor     edx, edx
     call    jit_env_push
 
-    mov     edi, r14d                   # compile factor_expr -> rax
+    mov     edi, [rbp - 52]             # compile factor_expr -> rax
     call    jit_compile_expr
-
-    call    jit_env_pop
-    call    jit_env_pop
-
-    # mov rcx, rax (48 89 C1)
+    mov     edi, 0x50                   # push rax (factor)
+    call    jit_emit8
+    cmp     dword ptr [rbp - 56], 0
+    je      .Lnrs_m256_no_addend
+    mov     edi, [rbp - 56]             # compile addend_expr -> rax
+    call    jit_compile_expr
     mov     edi, 0x48
     mov     esi, 0x89
-    mov     edx, 0xC1
+    mov     edx, 0xC6                   # mov rsi, rax (addend)
     call    jit_emit24
-    # mov rax, r13 (4C 89 E8)
+.Lnrs_m256_no_addend:
+    call    jit_env_pop
+    call    jit_env_pop
+    # pop r10 (41 5A); pop r9 (41 59); pop r8 (41 58)
+    mov     edi, 0x5A41
+    call    jit_emit16
+    mov     edi, 0x5941
+    call    jit_emit16
+    mov     edi, 0x5841
+    call    jit_emit16
+
+.Lnrs_m256_body_const:
+    # Limb 0: mov rax, r13 (4C 89 E8); mul r10 (49 F7 E2)
     mov     edi, 0x4C
     mov     esi, 0x89
     mov     edx, 0xE8
     call    jit_emit24
-    # imul r14, rcx (4C 0F AF F1) + adc r11d, 0
-    mov     edi, 0xF1AF0F4C
-    call    jit_emit32
-    call    jit_emit_ovf_check
-    # mul rcx (48 F7 E1) -> rdx:rax = acc_lo * factor
-    mov     edi, 0x48
+    mov     edi, 0x49
     mov     esi, 0xF7
-    mov     edx, 0xE1
+    mov     edx, 0xE2
     call    jit_emit24
-    # mov r13, rax (49 89 C5)
+    cmp     dword ptr [rbp - 56], 0
+    je      .Lnrs_m256_l0_store
+    # add rax, rsi (48 01 F0); adc rdx, 0 (48 83 D2 00)
+    mov     edi, 0x48
+    mov     esi, 0x01
+    mov     edx, 0xF0
+    call    jit_emit24
+    mov     edi, 0x00D28348
+    call    jit_emit32
+.Lnrs_m256_l0_store:
+    # mov r13, rax (49 89 C5); mov rcx, rdx (48 89 D1)
     mov     edi, 0x49
     mov     esi, 0x89
     mov     edx, 0xC5
     call    jit_emit24
-    # add r14, rdx (49 01 D6) + adc r11d, 0
-    mov     edi, 0x49
-    mov     esi, 0x01
-    mov     edx, 0xD6
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xD1
     call    jit_emit24
-    call    jit_emit_ovf_check
-    # inc rbx (48 FF C3)
+
+    # Limb 1: mov rax, r14 (4C 89 F0); mul r10; add rax, rcx; adc rdx, 0; mov r14, rax; mov rcx, rdx
+    mov     edi, 0x4C
+    mov     esi, 0x89
+    mov     edx, 0xF0
+    call    jit_emit24
+    mov     edi, 0x49
+    mov     esi, 0xF7
+    mov     edx, 0xE2
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x01
+    mov     edx, 0xC8
+    call    jit_emit24
+    mov     edi, 0x00D28348
+    call    jit_emit32
+    mov     edi, 0x49
+    mov     esi, 0x89
+    mov     edx, 0xC6
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xD1
+    call    jit_emit24
+
+    # Limb 2: mov rax, r8 (4C 89 C0); mul r10; add rax, rcx; adc rdx, 0; mov r8, rax; mov rcx, rdx
+    mov     edi, 0x4C
+    mov     esi, 0x89
+    mov     edx, 0xC0
+    call    jit_emit24
+    mov     edi, 0x49
+    mov     esi, 0xF7
+    mov     edx, 0xE2
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x01
+    mov     edx, 0xC8
+    call    jit_emit24
+    mov     edi, 0x00D28348
+    call    jit_emit32
+    mov     edi, 0x49
+    mov     esi, 0x89
+    mov     edx, 0xC0
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x89
+    mov     edx, 0xD1
+    call    jit_emit24
+
+    # Limb 3: mov rax, r9 (4C 89 C8); mul r10; add rax, rcx; adc rdx, 0; mov r9, rax
+    mov     edi, 0x4C
+    mov     esi, 0x89
+    mov     edx, 0xC8
+    call    jit_emit24
+    mov     edi, 0x49
+    mov     esi, 0xF7
+    mov     edx, 0xE2
+    call    jit_emit24
+    mov     edi, 0x48
+    mov     esi, 0x01
+    mov     edx, 0xC8
+    call    jit_emit24
+    mov     edi, 0x00D28348
+    call    jit_emit32
+    mov     edi, 0x49
+    mov     esi, 0x89
+    mov     edx, 0xC1
+    call    jit_emit24
+
+    # Exact >256-bit overflow latch: test rdx, rdx; setnz cl; movzx ecx, cl; or r11d, ecx
+    mov     edi, 0x48
+    mov     esi, 0x85
+    mov     edx, 0xD2
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0x95
+    mov     edx, 0xC1
+    call    jit_emit24
+    mov     edi, 0x0F
+    mov     esi, 0xB6
+    mov     edx, 0xC9
+    call    jit_emit24
+    mov     edi, 0x41
+    mov     esi, 0x09
+    mov     edx, 0xCB
+    call    jit_emit24
+
+    # inc rbx (48 FF C3); cmp rbx, r12 (4C 39 E3); jb loop_top (0F 82 <rel32>)
     mov     edi, 0x48
     mov     esi, 0xFF
     mov     edx, 0xC3
     call    jit_emit24
-    # cmp rbx, r12 (4C 39 E3)
     mov     edi, 0x4C
     mov     esi, 0x39
     mov     edx, 0xE3
     call    jit_emit24
-    # jb loop_top (0F 82 <rel32>)
     mov     edi, 0x820F
     call    jit_emit16
     mov     rax, r13
@@ -2020,7 +3148,7 @@ jit_compile_natrec_scalar:
     sub     rax, rbx
     sub     rax, 4
     mov     [rbx], eax
-    # mov rax, r13 (4C 89 E8); mov rdx, r14 (4C 89 F2)
+    # mov rax, r13 (4C 89 E8); mov rdx, r14 (4C 89 F2) (r8, r9 already live!)
     mov     edi, 0x4C
     mov     esi, 0x89
     mov     edx, 0xE8
@@ -2034,12 +3162,16 @@ jit_compile_natrec_scalar:
 .Lnrs_fail:
     mov     dword ptr [rip + g_jit_err], 1
 .Lnrs_done:
-    add     rsp, 32
+    mov     dword ptr [rip + g_jit_in_loop], 0
+    add     rsp, 48
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     pop     rbp
+    ret
+.Lnrs_nested_fail:
+    mov     dword ptr [rip + g_jit_err], 1
     ret
 
 # =============================================================================
@@ -2564,6 +3696,8 @@ jit_extract_list:
 # jit_compile_listrec_scalar(edi=nil_case, esi=cons_case, edx=list_expr)
 # Compiles List.rec alpha motive nil_case (fun hd tl ih => body) xs (right-to-left fold)
 jit_compile_listrec_scalar:
+    cmp     dword ptr [rip + g_jit_in_loop], 0
+    jne     .Llrs_nested_fail
     push    rbp
     mov     rbp, rsp
     push    rbx
@@ -2571,6 +3705,7 @@ jit_compile_listrec_scalar:
     push    r13
     push    r14
     sub     rsp, 48
+    mov     dword ptr [rip + g_jit_in_loop], 1
 
     mov     [rbp - 40], edi             # nil_case
     mov     [rbp - 44], esi             # cons_case
@@ -2724,6 +3859,7 @@ jit_compile_listrec_scalar:
 .Llrs_fail:
     mov     dword ptr [rip + g_jit_err], 1
 .Llrs_done:
+    mov     dword ptr [rip + g_jit_in_loop], 0
     add     rsp, 48
     pop     r14
     pop     r13
@@ -2731,11 +3867,16 @@ jit_compile_listrec_scalar:
     pop     rbx
     pop     rbp
     ret
+.Llrs_nested_fail:
+    mov     dword ptr [rip + g_jit_err], 1
+    ret
 
 # jit_compile_listrec_ho(edi=nil_case, esi=cons_case, edx=list_expr, ecx=init_acc)
 # Compiles List.rec alpha (fun _ => Nat->Nat) (fun a => z) (fun hd tl ih a => ih (new_acc hd a)) xs init_acc
 # (e.g. listFoldl!) — forward loop 0..len-1!
 jit_compile_listrec_ho:
+    cmp     dword ptr [rip + g_jit_in_loop], 0
+    jne     .Llrh_nested_fail
     push    rbp
     mov     rbp, rsp
     push    rbx
@@ -2743,6 +3884,7 @@ jit_compile_listrec_ho:
     push    r13
     push    r14
     sub     rsp, 48
+    mov     dword ptr [rip + g_jit_in_loop], 1
 
     mov     [rbp - 40], edi             # nil_case
     mov     [rbp - 44], esi             # cons_case
@@ -2930,12 +4072,16 @@ jit_compile_listrec_ho:
 .Llrh_fail:
     mov     dword ptr [rip + g_jit_err], 1
 .Llrh_done:
+    mov     dword ptr [rip + g_jit_in_loop], 0
     add     rsp, 48
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     pop     rbp
+    ret
+.Llrh_nested_fail:
+    mov     dword ptr [rip + g_jit_err], 1
     ret
 
 # =============================================================================
@@ -3023,6 +4169,14 @@ jit_emit_fn_epilogue:
     jne     .Ljefe_u128
     mov     edi, 0xD231                 # xor edx, edx
     call    jit_emit16
+    mov     edi, 0x45
+    mov     esi, 0x31
+    mov     edx, 0xC0                   # xor r8d, r8d
+    call    jit_emit24
+    mov     edi, 0x45
+    mov     esi, 0x31
+    mov     edx, 0xC9                   # xor r9d, r9d
+    call    jit_emit24
 .Ljefe_u128:
     mov     edi, 0x48
     mov     esi, 0x81
@@ -3092,6 +4246,8 @@ jit_compile:
     mov     dword ptr [rip + g_jit_env_len], 0
     mov     dword ptr [rip + g_jit_next_slot], 40
     mov     dword ptr [rip + g_jit_param_mode], 0
+    mov     dword ptr [rip + g_jit_inline_depth], 0
+    mov     dword ptr [rip + g_jit_in_loop], 0
 
     call    jit_emit_fn_prologue
 
@@ -3149,6 +4305,8 @@ jit_compile_natrec_scalar_param:
     mov     dword ptr [rip + g_jit_env_len], 0
     mov     dword ptr [rip + g_jit_next_slot], 40
     mov     dword ptr [rip + g_jit_param_mode], 1
+    mov     dword ptr [rip + g_jit_inline_depth], 0
+    mov     dword ptr [rip + g_jit_in_loop], 0
 
     call    jit_emit_fn_prologue
 
@@ -3208,6 +4366,8 @@ jit_compile_natrec_pair_param:
     mov     dword ptr [rip + g_jit_env_len], 0
     mov     dword ptr [rip + g_jit_next_slot], 40
     mov     dword ptr [rip + g_jit_param_mode], 1
+    mov     dword ptr [rip + g_jit_inline_depth], 0
+    mov     dword ptr [rip + g_jit_in_loop], 0
 
     call    jit_emit_fn_prologue
 
@@ -3244,44 +4404,55 @@ jit_compile_natrec_pair_param:
     ret
 
 # Helper: jit_exec_and_quote(rdi=code_ptr, rsi=arg0) -> eax (LitNat ExprId, or 0 on overflow)
+# Supports up to 256-bit (4 limbs in rax, rdx, r8, r9)!
 jit_exec_and_quote:
     push    rbx
     push    r12
     push    r13
+    sub     rsp, 32                     # [rsp..rsp+31] = 4 u64 limbs
     mov     rbx, rdi
     mov     rdi, rsi
-    call    rbx                         # returns rdx:rax, r11d=ovf
+    call    rbx                         # returns (r9:r8:rdx:rax), r11d=ovf
     test    r11d, r11d
     jnz     .Ljeq_fail
-    mov     r12, rax
-    mov     r13, rdx
-    test    r13, r13
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     [rsp + 16], r8
+    mov     [rsp + 24], r9
+    mov     rcx, rdx
+    or      rcx, r8
+    or      rcx, r9
     jnz     .Ljeq_big
-    mov     rdi, r12
+    mov     rdi, rax
     call    u64_to_lit_nat
+    add     rsp, 32
     pop     r13
     pop     r12
     pop     rbx
     ret
 .Ljeq_big:
-    mov     edi, 4
+    mov     edi, 8
     call    aux_alloc
     mov     ebx, eax
-    mov     [r15 + rbx], r12d
-    shr     r12, 32
-    mov     [r15 + rbx + 4], r12d
-    mov     [r15 + rbx + 8], r13d
-    shr     r13, 32
-    mov     [r15 + rbx + 12], r13d
+    mov     rax, [rsp]
+    mov     [r15 + rbx], rax
+    mov     rax, [rsp + 8]
+    mov     [r15 + rbx + 8], rax
+    mov     rax, [rsp + 16]
+    mov     [r15 + rbx + 16], rax
+    mov     rax, [rsp + 24]
+    mov     [r15 + rbx + 24], rax
     mov     edi, ebx
-    mov     esi, 4
+    mov     esi, 8
     call    expr_mk_lit_nat_big
+    add     rsp, 32
     pop     r13
     pop     r12
     pop     rbx
     ret
 .Ljeq_fail:
     xor     eax, eax
+    add     rsp, 32
     pop     r13
     pop     r12
     pop     rbx
@@ -3304,13 +4475,14 @@ jit_run_code:
     ret
 
 # jit_compile_and_run(edi = expr_id) -> eax (quoted LitNat ExprId, or 0 on unsupported)
+# Supports up to 256-bit (4 limbs in rax, rdx, r8, r9)!
 .globl jit_compile_and_run
 jit_compile_and_run:
     push    rbx
     push    r12
     push    r13
     push    r15
-    sub     rsp, 8                      # align stack to 16B
+    sub     rsp, 40                     # 32B limbs + 8B align (stack 16B aligned)
     mov     r15, [rip + g_arena_base]
 
     call    jit_compile
@@ -3318,38 +4490,43 @@ jit_compile_and_run:
     jz      .Ljcar_fail
 
     mov     rbx, rax
-    call    rbx                         # native execution! returns u128 in rdx:rax, r11d=ovf
+    call    rbx                         # native execution! returns (r9:r8:rdx:rax), r11d=ovf
     test    r11d, r11d
     jnz     .Ljcar_fail                 # overflow detected -> safe fallback to $whnf!
-    mov     r12, rax                    # lo64
-    mov     r13, rdx                    # hi64
-
-    test    r13, r13
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     [rsp + 16], r8
+    mov     [rsp + 24], r9
+    mov     rcx, rdx
+    or      rcx, r8
+    or      rcx, r9
     jnz     .Ljcar_big
-    mov     rdi, r12
+    mov     rdi, rax
     call    u64_to_lit_nat
     jmp     .Ljcar_done
 
 .Ljcar_big:
-    # Quote 128-bit (r13:r12) via expr_mk_lit_nat_big(aux_limbs, 4)
-    mov     edi, 4
+    # Quote up to 256-bit (r9:r8:rdx:rax) via expr_mk_lit_nat_big(aux_limbs, 8)
+    mov     edi, 8
     call    aux_alloc
     mov     ebx, eax
-    mov     [r15 + rbx], r12d
-    shr     r12, 32
-    mov     [r15 + rbx + 4], r12d
-    mov     [r15 + rbx + 8], r13d
-    shr     r13, 32
-    mov     [r15 + rbx + 12], r13d
+    mov     rax, [rsp]
+    mov     [r15 + rbx], rax
+    mov     rax, [rsp + 8]
+    mov     [r15 + rbx + 8], rax
+    mov     rax, [rsp + 16]
+    mov     [r15 + rbx + 16], rax
+    mov     rax, [rsp + 24]
+    mov     [r15 + rbx + 24], rax
     mov     edi, ebx
-    mov     esi, 4
+    mov     esi, 8
     call    expr_mk_lit_nat_big
     jmp     .Ljcar_done
 
 .Ljcar_fail:
     xor     eax, eax
 .Ljcar_done:
-    add     rsp, 8
+    add     rsp, 40
     pop     r15
     pop     r13
     pop     r12
@@ -4040,13 +5217,14 @@ jit_try_beta:
 
 # jit_try_listrec(edi = listrec_expr) -> eax (LitNat or 0)
 # Clean public/C-ABI entry point for JIT-compiling closed List.rec / foldl expressions.
+# Verifies head == List.rec and motive guarantees Nat return type (0 false hits!).
 .globl jit_try_listrec
 jit_try_listrec:
     cmp     dword ptr [rip + g_jit_disabled], 0
     jne     .Ljtl_no0
     push    rbx
     push    r15
-    sub     rsp, 8
+    sub     rsp, 40                     # [rsp..rsp+31] = 8-arg spine buf + 8B align
     mov     r15, [rip + g_arena_base]
     mov     ebx, edi
     call    jit_ensure_names
@@ -4054,15 +5232,60 @@ jit_try_listrec:
     call    jit_is_closed
     test    eax, eax
     jz      .Ljtl_fail
+    # Extract spine and verify head == List.rec
+    mov     edi, ebx
+    mov     rsi, rsp
+    mov     edx, 8
+    call    jit_get_spine               # eax = head, ecx = argc
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtl_fail
+    mov     edx, [r15 + r8 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_List_rec]
+    jne     .Ljtl_fail
+    # Check motive (args[1]) guarantees Nat return type!
+    mov     eax, [rsp + 4]              # motive
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_LAM_J
+    jne     .Ljtl_fail
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 12]             # motive.body
+    mov     r9, rax
+    shl     r9, 5
+    cmp     ecx, 5
+    je      .Ljtl_chk_nat_motive
+    cmp     ecx, 6
+    jne     .Ljtl_fail
+    # argc == 6: motive.body must be ForallE(_, Const(Nat), Const(Nat))
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_FORALL_J
+    jne     .Ljtl_fail
+    mov     eax, [r15 + r9 + EXPR_ARENA_J + 8]              # dom
+    mov     r10, rax
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtl_fail
+    mov     edx, [r15 + r10 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat]
+    jne     .Ljtl_fail
+    mov     eax, [r15 + r9 + EXPR_ARENA_J + 12]             # cod
+    mov     r9, rax
+    shl     r9, 5
+.Ljtl_chk_nat_motive:
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljtl_fail
+    mov     edx, [r15 + r9 + EXPR_ARENA_J + 4]
+    cmp     edx, [rip + g_name_Nat]
+    jne     .Ljtl_fail
     mov     edi, ebx
     call    jit_run_live
-    add     rsp, 8
+    add     rsp, 40
     pop     r15
     pop     rbx
     ret
 .Ljtl_fail:
     xor     eax, eax
-    add     rsp, 8
+    add     rsp, 40
     pop     r15
     pop     rbx
     ret
