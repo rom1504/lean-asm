@@ -48,7 +48,7 @@ g_end_ts:           .quad 0, 0
 .globl g_trans_app_mask, g_trans_app_shift, g_trans_expr_mask
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
-.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch, g_p1_direct
+.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch, g_p1_direct, g_par_n2d_ready
 
 g_str_ptr:          .long 0
 g_name_cnt:         .long 0
@@ -84,6 +84,7 @@ g_par_base_expr_cnt:.long 0
 g_par_base_aux_ptr: .long 0
 g_par_decl_epoch:   .long 0
 g_p1_direct:        .long 0
+g_par_n2d_ready:    .long 0
 g_child_pids:       .space 64       # up to 16 worker PIDs
 
 # Well-known cached NameIds (populated by kernel_init)
@@ -1304,30 +1305,11 @@ par_run_phase2:
     mov     eax, [rip + g_aux_ptr]
     mov     [rip + g_par_base_aux_ptr], eax
 
-    # Pre-resolve EXPR_CONST.d = env_find(name) once in parent before fork (zero COW in Phase 2!)
-    mov     ebx, 1
-    mov     r13d, [rip + g_expr_cnt]
-.Lpp2_res_lp:
-    cmp     ebx, r13d
-    jae     .Lpp2_res_done
-    cmp     ebx, 23068670
-    jne     .Lpp2_res_ok
-    mov     ebx, 0x04000000
-    cmp     ebx, r13d
-    jae     .Lpp2_res_done
-.Lpp2_res_ok:
-    mov     rax, rbx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + 0x06800000], 3       # EXPR_CONST
-    jne     .Lpp2_res_next
-    mov     edi, [r15 + rax + 0x06800000 + 4]
-    call    env_find
-    mov     rcx, rbx
-    shl     rcx, 5
-    mov     [r15 + rcx + 0x06800000 + 16], eax
-.Lpp2_res_next:
-    inc     ebx
-    jmp     .Lpp2_res_lp
+    # Run O(1) decl-acyclicity precheck + NAME_MAP direct lookup table if not already
+    # overlapped with p1_build_expr_ht_sharded (e.g. streaming stdin or < 16 MiB file).
+    cmp     dword ptr [rip + g_par_n2d_ready], 0
+    jnz     .Lpp2_res_done
+    call    par_precheck_decls_lt
 .Lpp2_res_done:
 
     # nworkers = min(g_num_jobs, total_work)
@@ -1408,7 +1390,7 @@ par_run_phase2:
 # of the corpus run FIRST to eliminate worker tail stragglers!).
 .Lpw_entry:
     mov     r13d, ebx
-    shl     r13d, 3                     # divisor = 8 * nworkers (>= 8)
+    shl     r13d, 4                     # divisor = 16 * nworkers
 .Lpw_outer:
     cmp     dword ptr [r14 + 4], 0      # err_flag set by peer?
     jne     .Lpw_exit_ok
@@ -1419,33 +1401,39 @@ par_run_phase2:
     sub     ecx, eax                    # rem = total_work - next_idx
     mov     eax, ecx
     xor     edx, edx
-    div     r13d                        # guided chunk = rem / (8 * nworkers)
-    cmp     eax, 1
-    jae     .Lpw_c_ge1
-    mov     eax, 1
-.Lpw_c_ge1:
-    cmp     eax, 16
-    jbe     .Lpw_c_le16
-    mov     eax, 16
-.Lpw_c_le16:
+    div     r13d                        # guided chunk = rem / (16 * nworkers)
+    cmp     eax, 4
+    jae     .Lpw_c_ge4
+    mov     eax, 4
+.Lpw_c_ge4:
+    cmp     eax, 64
+    jbe     .Lpw_c_le64
+    mov     eax, 64
+.Lpw_c_le64:
     mov     ecx, eax                    # chunk
     lock xadd [r14], eax                # eax = start
     cmp     eax, r12d
     jae     .Lpw_done
-    mov     ebx, eax                    # idx = start
-    lea     ebp, [eax + ecx]            # end = start + chunk
-    cmp     ebp, r12d
-    jbe     .Lpw_inner
+    lea     edx, [eax + ecx]            # end = start + chunk
+    cmp     edx, r12d
+    jbe     .Lpw_end_ok
+    mov     edx, r12d
+.Lpw_end_ok:
+    # Reverse chunk (heaviest target decls first), forward within chunk for cache locality!
+    mov     ebx, r12d
+    sub     ebx, edx                    # rbase = total_work - end
     mov     ebp, r12d
+    sub     ebp, eax                    # rend = total_work - start
 .Lpw_inner:
     cmp     ebx, ebp
     jae     .Lpw_outer
     cmp     dword ptr [r14 + 4], 0      # fast abort if peer errored
     jne     .Lpw_exit_ok
-    mov     eax, r12d
-    dec     eax
-    sub     eax, ebx                    # rev_idx = total_work - 1 - idx
-    mov     edi, [r14 + 16 + rax * 4]   # decl_id (heaviest target-module decls first)
+    mov     eax, [r14 + 16 + rbx * 4]   # raw_id = (skip_decls_lt << 31) | decl_id
+    mov     edi, eax
+    and     edi, 0x7FFFFFFF             # decl_id
+    mov     esi, eax
+    shr     esi, 31                     # skip_decls_lt
     call    par_verify_decl
     test    eax, eax
     jz      .Lpw_err
@@ -1477,3 +1465,224 @@ par_run_phase2:
     mov     eax, SYS_EXIT_GROUP
     xor     edi, edi
     syscall
+
+# -----------------------------------------------------------------------------
+# par_precheck_decls_lt() — READ-ONLY on EXPR_ARENA/DECL_ARENA (zero COW!)
+# 1) Builds NameId -> DeclId direct lookup table in dead NAME_MAP (0x3C000000)
+#    and sets g_par_n2d_ready = g_name_cnt for 3-instruction O(1) env_find!
+# 2) Computes bottom-up max_dep[cid(e)] in dead EXPR_MAP (0x5C000000) and tags
+#    acyclic deferred Thm/Opaque decls in g_par_shm with bit 31.
+# Designed to run in parent OVERLAPPED with p1_build_expr_ht_sharded children!
+# -----------------------------------------------------------------------------
+.globl par_precheck_decls_lt
+par_precheck_decls_lt:
+    push    rbp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+
+    mov     r14, [rip + g_par_shm]
+    test    r14, r14
+    jz      .Lpdl_ret
+    mov     r12d, [r14 + 8]                             # total_work
+    test    r12d, r12d
+    jz      .Lpdl_ret
+
+    mov     ecx, [rip + g_name_cnt]
+    lea     rdi, [r15 + 0x3C000000]
+    xor     eax, eax
+    rep     stosd
+
+    mov     ecx, [rip + g_decl_cnt]
+    mov     edx, 1
+.Lpdl_n2d_lp:
+    cmp     edx, ecx
+    jae     .Lpdl_n2d_done
+    mov     rax, rdx
+    shl     rax, 6
+    mov     eax, [r15 + rax + 0x32800000 + 4]           # decl.name
+    mov     [r15 + rax * 4 + 0x3C000000], edx           # NAME_MAP[name] = d
+    inc     edx
+    jmp     .Lpdl_n2d_lp
+.Lpdl_n2d_done:
+    mov     eax, [rip + g_name_cnt]
+    mov     [rip + g_par_n2d_ready], eax
+
+    # Guard EXPR_MAP capacity (67M u32s)
+    mov     r13d, [rip + g_expr_cnt]
+    mov     eax, r13d
+    lea     edx, [eax - (0x04000000 - 23068670)]
+    cmp     eax, 0x04000000
+    cmovae  eax, edx
+    cmp     eax, 0x03FFFFF0
+    jae     .Lpdl_ret
+
+    mov     eax, [rip + g_name_Nat]
+    mov     r8d, [r15 + rax * 4 + 0x3C000000]
+    mov     ecx, 0xFFFFFFFF
+    test    r8d, r8d
+    cmovz   r8d, ecx
+    mov     eax, [rip + g_name_String]
+    mov     r9d, [r15 + rax * 4 + 0x3C000000]
+    test    r9d, r9d
+    cmovz   r9d, ecx
+
+    mov     dword ptr [r15 + 0x5C000000], 0
+    mov     ebx, 1                                      # id
+    mov     ebp, 1                                      # compact cid
+.Lpdl_lp:
+    cmp     ebx, r13d
+    jae     .Lpdl_tag
+    cmp     ebx, 23068670
+    jne     .Lpdl_ok
+    mov     ebx, 0x04000000
+    cmp     ebx, r13d
+    jae     .Lpdl_tag
+.Lpdl_ok:
+    mov     rax, rbx
+    shl     rax, 5
+    mov     ecx, [r15 + rax + 0x06800000]
+    cmp     ecx, 4
+    je      .Lpdl_app
+    cmp     ecx, 3
+    je      .Lpdl_const
+    cmp     ecx, 5
+    je      .Lpdl_bind
+    cmp     ecx, 6
+    je      .Lpdl_bind
+    cmp     ecx, 2
+    jbe     .Lpdl_zero
+    cmp     ecx, 7
+    je      .Lpdl_let
+    cmp     ecx, 8
+    je      .Lpdl_nat
+    cmp     ecx, 9
+    je      .Lpdl_str
+    cmp     ecx, 10
+    je      .Lpdl_proj
+    mov     eax, [r15 + rax + 0x06800000 + 4]
+    lea     edx, [eax - (0x04000000 - 23068670)]
+    cmp     eax, 0x04000000
+    cmovae  eax, edx
+    mov     edx, [r15 + rax * 4 + 0x5C000000]
+    jmp     .Lpdl_store
+.Lpdl_zero:
+    xor     edx, edx
+    jmp     .Lpdl_store
+.Lpdl_nat:
+    mov     edx, r8d
+    jmp     .Lpdl_store
+.Lpdl_str:
+    mov     edx, r9d
+    jmp     .Lpdl_store
+.Lpdl_const:
+    mov     ecx, [r15 + rax + 0x06800000 + 4]
+    mov     edx, [r15 + rcx * 4 + 0x3C000000]
+    mov     ecx, 0xFFFFFFFF
+    test    edx, edx
+    cmovz   edx, ecx
+    jmp     .Lpdl_store
+.Lpdl_app:
+    mov     ecx, [r15 + rax + 0x06800000 + 4]
+    lea     edx, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, edx
+    mov     edx, [r15 + rcx * 4 + 0x5C000000]
+    mov     ecx, [r15 + rax + 0x06800000 + 8]
+    lea     esi, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, esi
+    mov     esi, [r15 + rcx * 4 + 0x5C000000]
+    cmp     edx, esi
+    cmovb   edx, esi
+    jmp     .Lpdl_store
+.Lpdl_bind:
+    mov     ecx, [r15 + rax + 0x06800000 + 8]
+    lea     edx, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, edx
+    mov     edx, [r15 + rcx * 4 + 0x5C000000]
+    mov     ecx, [r15 + rax + 0x06800000 + 12]
+    lea     esi, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, esi
+    mov     esi, [r15 + rcx * 4 + 0x5C000000]
+    cmp     edx, esi
+    cmovb   edx, esi
+    jmp     .Lpdl_store
+.Lpdl_let:
+    mov     ecx, [r15 + rax + 0x06800000 + 8]
+    lea     edx, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, edx
+    mov     edx, [r15 + rcx * 4 + 0x5C000000]
+    mov     ecx, [r15 + rax + 0x06800000 + 12]
+    lea     esi, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, esi
+    mov     esi, [r15 + rcx * 4 + 0x5C000000]
+    cmp     edx, esi
+    cmovb   edx, esi
+    mov     ecx, [r15 + rax + 0x06800000 + 16]
+    lea     esi, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, esi
+    mov     esi, [r15 + rcx * 4 + 0x5C000000]
+    cmp     edx, esi
+    cmovb   edx, esi
+    jmp     .Lpdl_store
+.Lpdl_proj:
+    mov     ecx, [r15 + rax + 0x06800000 + 4]
+    mov     edx, [r15 + rcx * 4 + 0x3C000000]
+    mov     esi, 0xFFFFFFFF
+    test    edx, edx
+    cmovz   edx, esi
+    mov     ecx, [r15 + rax + 0x06800000 + 12]
+    lea     esi, [ecx - (0x04000000 - 23068670)]
+    cmp     ecx, 0x04000000
+    cmovae  ecx, esi
+    mov     esi, [r15 + rcx * 4 + 0x5C000000]
+    cmp     edx, esi
+    cmovb   edx, esi
+.Lpdl_store:
+    mov     [r15 + rbp * 4 + 0x5C000000], edx
+    inc     ebx
+    inc     ebp
+    jmp     .Lpdl_lp
+
+.Lpdl_tag:
+    xor     ebx, ebx
+.Lpdl_td_lp:
+    cmp     ebx, r12d
+    jae     .Lpdl_ret
+    mov     ecx, [r14 + 16 + rbx * 4]
+    mov     rax, rcx
+    shl     rax, 6
+    cmp     dword ptr [r15 + rax + 0x32800000], 2
+    je      .Lpdl_td_next
+    mov     edx, [r15 + rax + 0x32800000 + 16]
+    lea     esi, [edx - (0x04000000 - 23068670)]
+    cmp     edx, 0x04000000
+    cmovae  edx, esi
+    cmp     [r15 + rdx * 4 + 0x5C000000], ecx
+    jae     .Lpdl_td_next
+    mov     edx, [r15 + rax + 0x32800000 + 20]
+    lea     esi, [edx - (0x04000000 - 23068670)]
+    cmp     edx, 0x04000000
+    cmovae  edx, esi
+    cmp     [r15 + rdx * 4 + 0x5C000000], ecx
+    jae     .Lpdl_td_next
+    or      ecx, 0x80000000
+    mov     [r14 + 16 + rbx * 4], ecx
+.Lpdl_td_next:
+    inc     ebx
+    jmp     .Lpdl_td_lp
+
+.Lpdl_ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret

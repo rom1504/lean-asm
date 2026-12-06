@@ -743,7 +743,15 @@ whnf_impl:
     mov     eax, 0x365
 .Lw_fast_chk:
     bt      eax, ecx
-    jnc     .Lw_slow
+    jc      .Lw_fast_ret
+    # Non-let FVar(1) is already in WHNF — skip stack frame & WHNF_CACHE pollution!
+    cmp     ecx, EXPR_FVAR
+    jne     .Lw_slow
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    shl     rax, 4
+    cmp     dword ptr [r15 + rax + LCTX_ARENA + 4], 0
+    jne     .Lw_slow
+.Lw_fast_ret:
     mov     eax, edi
     ret
 .Lw_slow:
@@ -2236,7 +2244,14 @@ is_def_eq_core:
     jne     .Lde_pi_run
     mov     r9d, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
     test    r9d, r9d
+    jnz     .Lde_pi_hd_chk
+    mov     r9d, [r15 + r8 + EXPR_ARENA + 4]            # name
+    cmp     r9d, [rip + g_par_n2d_ready]
+    jae     .Lde_pi_run
+    mov     r9d, [r15 + r9 * 4 + 0x3C000000]            # NAME_MAP[name]
+    test    r9d, r9d
     jz      .Lde_pi_run
+.Lde_pi_hd_chk:
     shl     r9, 6
     cmp     dword ptr [r15 + r9 + DECL_ARENA], DECL_IND
     je      .Lde_lazy_delta
@@ -2252,6 +2267,13 @@ is_def_eq_core:
     test    eax, eax
     jz      .Lde_pi_skip
     mov     ebx, eax                                    # ty1
+    # Sort(2), LitNat(8), LitStr(9) can never be a Prop (mask 0x304)
+    mov     r8, rbx
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA]
+    mov     eax, 0x304
+    bt      eax, ecx
+    jc      .Lde_pi_skip
     mov     edi, ebx
     call    infer_type_only
     test    eax, eax
@@ -2480,14 +2502,16 @@ is_def_eq_core:
 .Lde_s_const:
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]
     cmp     eax, [r15 + r9 + EXPR_ARENA + 4]
-    jne     .Lde_no
+    jne     .Lde_unit_eta
     mov     edx, [r15 + r8 + EXPR_ARENA + 12]
     cmp     edx, [r15 + r9 + EXPR_ARENA + 12]
-    jne     .Lde_no
+    jne     .Lde_unit_eta
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     mov     esi, [r15 + r9 + EXPR_ARENA + 8]
     call    levels_equiv
-    jmp     .Lde_ret
+    test    eax, eax
+    jnz     .Lde_yes
+    jmp     .Lde_unit_eta
 
 .Lde_s_app:
     # Unwind App spines (up to 64 args) and compare heads first, then args left-to-right!
@@ -2547,7 +2571,9 @@ is_def_eq_core:
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]
     mov     esi, [r15 + r9 + EXPR_ARENA + 12]
     call    is_def_eq
-    jmp     .Lde_ret
+    test    eax, eax
+    jnz     .Lde_yes
+    jmp     .Lde_unit_eta
 
 .Lde_eta_check:
     # Lambda eta: Lam vs non-Lam
