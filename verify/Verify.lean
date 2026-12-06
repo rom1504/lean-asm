@@ -15,13 +15,16 @@ import Proofs.AutoMemSafe
 import Proofs.LevelOrder
 import Proofs.ParAcyclicity
 import Spec.TypeTheory
+import Spec.SpecTests
 import Proofs.ExprCore
 import Proofs.SubstSound
 import Generated.VerticalBytes
 import Proofs.ByteSteps
 import Proofs.VerticalCore
+import Proofs.InitValid
 import Proofs.VerticalLeaf
 import Proofs.VerticalMid
+import Proofs.ArenaAlloc
 import VerticalSoundness
 
 /-!

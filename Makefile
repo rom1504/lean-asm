@@ -19,7 +19,10 @@ WAT_CORE := \
 	wat/08_vm.wat \
 	wat/09_par.wat
 
-.PHONY: all wasi aot native clean test-wasi verify gate
+.PHONY: all wasi aot native x86 clean test-wasi verify gate
+
+x86:
+	@if [ -f x86_64/Makefile ]; then $(MAKE) -C x86_64; fi
 
 all: aot
 
@@ -84,13 +87,13 @@ verify:
 	fi
 	@echo "=== [3/4] Building Lean 4 formal verification proofs & checking axioms (verify/) ==="
 	cd verify && $(LAKE) build
-	cd verify && $(LAKE) env lean CheckAxioms.lean
+	LAKE=$(LAKE) python3 verify/check_axioms.py
 	@echo "=== [4/4] Verification coverage & TCB summary ==="
 	python3 verify/extract_all.py --stats
 	@echo "TCB: extract_all.py, check_sync.py, Wasm32 ByteMem semantics, open hypotheses in verify/OBLIGATIONS.md, wasm2c/gcc/wasmtime."
 
 .PHONY: gate
-gate: aot
+gate: wasi aot native x86
 	@echo "=== [Gate 1/4] Checking SHA-256 & bytecode sync (verify/check_sync.py) ==="
 	python3 verify/check_sync.py
 	@echo "=== [Gate 2/4] Checking for zero sorry in verify/ ==="
@@ -99,7 +102,7 @@ gate: aot
 	fi
 	@echo "=== [Gate 3/4] Building Lean 4 formal verification suite & auditing axioms ==="
 	cd verify && $(LAKE) build
-	cd verify && $(LAKE) env lean CheckAxioms.lean
+	LAKE=$(LAKE) python3 verify/check_axioms.py
 	@echo "=== [Gate 4/4] Running conformance checks (lean-kernel-arena & 5-way differential) ==="
 	python3 -m unittest tests/test_arena.py
 	@if [ -f corpora/Init.Prelude.ndjson ] && [ -x build/lean-asm-wasm2c ] && [ -x x86_64/build/lean-asm-x86 ]; then \

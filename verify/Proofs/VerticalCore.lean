@@ -545,7 +545,7 @@ theorem r2CtxForKey_eq_of_memAgreeOn {m m' : ByteMem} {g : Nat → UInt32} {e : 
   rw [hr28, hr20, hr2c, hr30, hr34]
   by_cases h0 : (g 6 == 0) = true
   · simp [h0]
-  · simp only [h0, ↓reduceIte]
+  · simp only [h0]
     by_cases hmf : ((m.read32 (exprAddr e + 28) >>> 1) != 0) = true
     · simp only [hmf, ↓reduceIte]
       by_cases hle : m.read32 (exprAddr e + 28) >>> 1 ≤ g 6

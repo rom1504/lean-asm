@@ -304,8 +304,8 @@ def VExpr.instantiate1At (val : VExpr) (depth : Nat) : VExpr → VExpr
   | .proj s i inner  => .proj s i (VExpr.instantiate1At val depth inner)
   | .mdata inner     => .mdata (VExpr.instantiate1At val depth inner)
 
-/-- Top-level single-variable substitution (`depth = 0`). -/
-def VExpr.instantiate1 (val : VExpr) (e : VExpr) : VExpr :=
+/-- Top-level single-variable substitution (`depth = 0`): `e.instantiate1 val` = `e[0 := val]`. -/
+def VExpr.instantiate1 (e : VExpr) (val : VExpr) : VExpr :=
   VExpr.instantiate1At val 0 e
 
 /-- Pure mathematical reverse-list batch substitution for closed `args` at `depth`. -/
@@ -342,6 +342,10 @@ def VExpr.abstract1At (fvarId : VName) (depth : Nat) : VExpr → VExpr
   | .litStr s        => .litStr s
   | .proj s i inner  => .proj s i (inner.abstract1At fvarId depth)
   | .mdata inner     => .mdata (inner.abstract1At fvarId depth)
+
+/-- Top-level single-FVar abstraction (`depth = 0`): `e.abstract1 fvarId` replaces `fvar fvarId` with `bvar 0`. -/
+def VExpr.abstract1 (e : VExpr) (fvarId : VName) : VExpr :=
+  e.abstract1At fvarId 0
 
 /-- Pure mathematical universe level substitution over an expression. -/
 def VExpr.substLevels (params : List VName) (args : List VLevel) : VExpr → VExpr
