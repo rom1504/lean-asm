@@ -12,6 +12,7 @@
 .equ ENV_HT,            0x34800000
 .equ INFER_CACHE,       0x36000000
 .equ INFER_SET_MASK,    0x7FFFE     # 524,287 sets * 2 ways * 16B = 16 MiB
+.equ SUBST_CACHE,       0x38000000
 .equ LCTX_ARENA,        0x39000000
 
 .equ EXPR_BVAR,         0
@@ -1486,8 +1487,14 @@ expr_check_lparams:
     cmp     r14d, EXPR_PROJ
     je      .Lecl_c
     cmp     r14d, EXPR_MDATA
-    je      .Lecl_b
+    je      .Lecl_a
     jmp     .Lecl_ok
+.Lecl_a:
+    mov     edi, [r15 + rax + EXPR_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    call    expr_check_lparams
+    jmp     .Lecl_ret
 .Lecl_sort:
     mov     edi, [r15 + rax + EXPR_ARENA + 4]
     mov     esi, r12d
@@ -2083,6 +2090,539 @@ add_inductive_group:
     xor     eax, eax
 .Lig_ret:
     add     rsp, 64
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# =============================================================================
+# PARALLEL DECLARATION VERIFICATION (-j N > 1)
+#   par_expr_decls_lt(edi=root, esi=max_decl) -> eax (1=ok, 0=err)
+#   par_register_def / par_register_thm / par_register_opaque -> eax (1=ok, 0=err)
+#   par_verify_decl(edi=decl_id) -> eax (1=ok, 0=err)
+# =============================================================================
+
+# par_spb_push(edi=val) -> eax (1=ok, 0=stack overflow)
+par_spb_push:
+    mov     ecx, [rip + g_sp_b]
+    cmp     ecx, 0x3BFFFFF0
+    jae     .Lpspb_oom
+    mov     [r15 + rcx], edi
+    add     ecx, 4
+    mov     [rip + g_sp_b], ecx
+    mov     eax, 1
+    ret
+.Lpspb_oom:
+    mov     edi, 13                                     # ERR_STACK_OVERFLOW
+    xor     esi, esi
+    xor     edx, edx
+    call    set_error
+    xor     eax, eax
+    ret
+
+# par_expr_decls_lt(edi=root, esi=max_decl) -> eax (1=ok, 0=err)
+# Iterative DAG-memoized check that every Const, Proj, LitNat (Nat), and
+# LitStr (String) in root refers to a decl with 0 < env_find(name) < max_decl.
+.globl par_expr_decls_lt
+par_expr_decls_lt:
+    test    edi, edi
+    jnz     .Lped_start
+    mov     eax, 1
+    ret
+.Lped_start:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 16                                     # [rbp-44]=nat_d, [rbp-48]=str_d
+
+    mov     r12d, esi                                   # max_decl
+    mov     r13d, [rip + g_sp_b]                        # sp_base
+    mov     r14d, [rip + g_par_decl_epoch]
+    inc     r14d
+    test    r14d, r14d
+    jnz     .Lped_ep_ok
+    mov     r14d, 0xC0000001
+.Lped_ep_ok:
+    mov     [rip + g_par_decl_epoch], r14d
+    mov     dword ptr [rbp - 44], -1                    # nat_d = -1
+    mov     dword ptr [rbp - 48], -1                    # str_d = -1
+
+    call    par_spb_push                                # edi = root
+    test    eax, eax
+    jz      .Lped_fail
+
+.Lped_lp:
+    mov     ecx, [rip + g_sp_b]
+    cmp     ecx, r13d
+    jbe     .Lped_ok
+    sub     ecx, 4
+    mov     [rip + g_sp_b], ecx
+    mov     ebx, [r15 + rcx]                            # e
+    test    ebx, ebx
+    jz      .Lped_lp
+
+    # DAG memoization in SUBST_CACHE (0x38000000) with epoch r14d & sentinel 0xFFFFFFFE
+    mov     eax, ebx
+    shr     eax, 16
+    xor     eax, ebx
+    and     eax, 0xFFFF
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r14d
+    jne     .Lped_memo_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], ebx
+    jne     .Lped_memo_miss
+    cmp     dword ptr [r15 + rax + SUBST_CACHE + 8], 0xFFFFFFFE
+    je      .Lped_lp
+.Lped_memo_miss:
+    mov     [r15 + rax + SUBST_CACHE], r14d
+    mov     [r15 + rax + SUBST_CACHE + 4], ebx
+    mov     dword ptr [r15 + rax + SUBST_CACHE + 8], 0xFFFFFFFE
+    mov     dword ptr [r15 + rax + SUBST_CACHE + 12], 1
+
+    mov     r8, rbx
+    shl     r8, 5
+    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag
+
+    cmp     eax, EXPR_CONST
+    je      .Lped_const
+    cmp     eax, EXPR_APP
+    je      .Lped_app
+    cmp     eax, EXPR_LAM
+    je      .Lped_binder
+    cmp     eax, EXPR_FORALL
+    je      .Lped_binder
+    cmp     eax, EXPR_LET
+    je      .Lped_let
+    cmp     eax, EXPR_LIT_NAT
+    je      .Lped_nat
+    cmp     eax, EXPR_LIT_STR
+    je      .Lped_str
+    cmp     eax, EXPR_PROJ
+    je      .Lped_proj
+    cmp     eax, EXPR_MDATA
+    je      .Lped_mdata
+    jmp     .Lped_lp
+
+.Lped_const:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
+    mov     ebx, edi
+    call    env_find
+    test    eax, eax
+    jz      .Lped_unk
+    cmp     eax, r12d
+    jae     .Lped_unk
+    jmp     .Lped_lp
+
+.Lped_app:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # arg
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # fn
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    jmp     .Lped_lp
+
+.Lped_binder:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # body
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    jmp     .Lped_lp
+
+.Lped_let:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 16]           # body
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # val
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # ty
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    jmp     .Lped_lp
+
+.Lped_nat:
+    mov     eax, [rbp - 44]
+    cmp     eax, -1
+    jne     .Lped_nat_chk
+    mov     edi, [rip + g_name_Nat]
+    call    env_find
+    mov     [rbp - 44], eax
+.Lped_nat_chk:
+    test    eax, eax
+    jz      .Lped_unk
+    cmp     eax, r12d
+    jae     .Lped_unk
+    jmp     .Lped_lp
+
+.Lped_str:
+    mov     eax, [rbp - 48]
+    cmp     eax, -1
+    jne     .Lped_str_chk
+    mov     edi, [rip + g_name_String]
+    call    env_find
+    mov     [rbp - 48], eax
+.Lped_str_chk:
+    test    eax, eax
+    jz      .Lped_unk
+    cmp     eax, r12d
+    jae     .Lped_unk
+    jmp     .Lped_lp
+
+.Lped_proj:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # struct_name
+    push    rbx
+    mov     ebx, edi
+    call    env_find
+    test    eax, eax
+    jz      .Lped_proj_unk
+    cmp     eax, r12d
+    jae     .Lped_proj_unk
+    pop     rbx
+    mov     r8, rbx
+    shl     r8, 5
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # struct_expr
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    jmp     .Lped_lp
+.Lped_proj_unk:
+    pop     rax                                         # discard saved rbx (ebx has name)
+    jmp     .Lped_unk
+
+.Lped_mdata:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # inner
+    call    par_spb_push
+    test    eax, eax
+    jz      .Lped_fail
+    jmp     .Lped_lp
+
+.Lped_unk:
+    mov     edi, 2                                      # ERR_UNKNOWN_CONST
+    mov     esi, ebx
+    mov     edx, r12d
+    call    set_error
+.Lped_fail:
+    mov     [rip + g_sp_b], r13d
+    xor     eax, eax
+    jmp     .Lped_ret
+.Lped_ok:
+    mov     [rip + g_sp_b], r13d
+    mov     eax, 1
+.Lped_ret:
+    add     rsp, 16
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# par_register_def/thm/opaque(edi=name, esi=lp_off, edx=lp_len, ecx=type, r8d=val, r9d=hints) -> eax (1/0)
+.globl par_register_def
+.globl par_register_thm
+.globl par_register_opaque
+par_register_def:
+    mov     eax, DECL_DEF
+    jmp     par_register_common
+par_register_thm:
+    mov     eax, DECL_THM
+    xor     r9d, r9d
+    jmp     par_register_common
+par_register_opaque:
+    mov     eax, DECL_OPAQUE
+    xor     r9d, r9d
+par_register_common:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 32
+    mov     [rbp - 40], eax                             # kind
+    mov     [rbp - 44], edi                             # name
+    mov     [rbp - 48], esi                             # lp_off
+    mov     [rbp - 52], edx                             # lp_len
+    mov     r12d, ecx                                   # type
+    mov     r13d, r8d                                   # val
+    mov     r14d, r9d                                   # hints
+
+    # 1. Duplicate declaration check
+    call    env_find                                    # edi = name
+    test    eax, eax
+    jnz     .Lprc_dup
+
+    # 2. Non-null type/val & closedness check (loose_bvar_range == 0)
+    test    r12d, r12d
+    jz      .Lprc_malformed
+    test    r13d, r13d
+    jz      .Lprc_malformed
+    mov     rax, r12
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    jne     .Lprc_loose
+    mov     rax, r13
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    jne     .Lprc_loose
+
+    # 3. Level-parameter uniqueness check
+    mov     ecx, [rbp - 52]                             # lp_len
+    cmp     ecx, 1
+    jbe     .Lprc_lp_uniq_ok
+    mov     r8d, [rbp - 48]                             # lp_off
+    xor     ebx, ebx                                    # i = 0
+.Lprc_lpu_i:
+    cmp     ebx, ecx
+    jae     .Lprc_lp_uniq_ok
+    lea     r9d, [r8d + ebx * 4]
+    mov     r10d, [r15 + r9]                            # lp[i]
+    lea     edx, [ebx + 1]                              # j = i + 1
+.Lprc_lpu_j:
+    cmp     edx, ecx
+    jae     .Lprc_lpu_inext
+    lea     r11d, [r8d + edx * 4]
+    cmp     [r15 + r11], r10d
+    je      .Lprc_lvl_err
+    inc     edx
+    jmp     .Lprc_lpu_j
+.Lprc_lpu_inext:
+    inc     ebx
+    jmp     .Lprc_lpu_i
+.Lprc_lp_uniq_ok:
+
+    # 4. Level-parameter scope check on type & val
+    mov     edi, r12d
+    mov     esi, [rbp - 48]
+    mov     edx, [rbp - 52]
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lprc_lvl_err
+    mov     edi, r13d
+    mov     esi, [rbp - 48]
+    mov     edx, [rbp - 52]
+    call    expr_check_lparams
+    test    eax, eax
+    jz      .Lprc_lvl_err
+
+    # 5. For Def (kind == 2), enforce strict declaration-order acyclicity BEFORE
+    #    env_insert so no Phase-1 inductive can ever unfold a circular/forward Def.
+    cmp     dword ptr [rbp - 40], DECL_DEF
+    jne     .Lprc_alloc
+    mov     edi, r12d
+    mov     esi, [rip + g_decl_cnt]
+    call    par_expr_decls_lt
+    test    eax, eax
+    jz      .Lprc_fail
+    mov     edi, r13d
+    mov     esi, [rip + g_decl_cnt]
+    call    par_expr_decls_lt
+    test    eax, eax
+    jz      .Lprc_fail
+
+.Lprc_alloc:
+    call    decl_alloc
+    test    eax, eax
+    jz      .Lprc_fail
+    mov     ebx, eax                                    # decl_id
+    mov     r9, rbx
+    shl     r9, 6
+    mov     ecx, [rbp - 40]
+    mov     [r15 + r9 + DECL_ARENA],      ecx           # kind
+    mov     ecx, [rbp - 44]
+    mov     [r15 + r9 + DECL_ARENA + 4],  ecx           # name
+    mov     ecx, [rbp - 48]
+    mov     [r15 + r9 + DECL_ARENA + 8],  ecx           # lp_off
+    mov     ecx, [rbp - 52]
+    mov     [r15 + r9 + DECL_ARENA + 12], ecx           # lp_len
+    mov     [r15 + r9 + DECL_ARENA + 16], r12d          # type
+    mov     [r15 + r9 + DECL_ARENA + 20], r13d          # val
+    mov     [r15 + r9 + DECL_ARENA + 24], r14d          # hints
+
+    mov     edi, ebx
+    call    env_insert
+    test    eax, eax
+    jz      .Lprc_fail
+
+    inc     dword ptr [rip + g_decl_checked]
+
+    # Enqueue decl_id into shared work queue g_par_shm
+    mov     rax, [rip + g_par_shm]
+    mov     ecx, [rax + 8]                              # total_work
+    mov     [rax + 16 + rcx * 4], ebx
+    inc     ecx
+    mov     [rax + 8], ecx
+
+    mov     eax, 1
+    jmp     .Lprc_ret
+
+.Lprc_dup:
+    mov     edi, 8                                      # ERR_DUPLICATE_DECL
+    mov     esi, [rbp - 44]
+    xor     edx, edx
+    call    set_error
+    jmp     .Lprc_fail
+.Lprc_malformed:
+    mov     edi, 12                                     # ERR_MALFORMED_INPUT
+    mov     esi, [rbp - 44]
+    xor     edx, edx
+    call    set_error
+    jmp     .Lprc_fail
+.Lprc_loose:
+    mov     edi, 7                                      # ERR_LOOSE_BVAR
+    mov     esi, [rbp - 44]
+    xor     edx, edx
+    call    set_error
+    jmp     .Lprc_fail
+.Lprc_lvl_err:
+    mov     edi, 6                                      # ERR_LEVEL_MISMATCH
+    mov     esi, [rbp - 44]
+    xor     edx, edx
+    call    set_error
+.Lprc_fail:
+    xor     eax, eax
+.Lprc_ret:
+    add     rsp, 32
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# par_verify_decl(edi=decl_id) -> eax (1=ok, 0=err)
+# Verifies a deferred Def/Thm/Opaque registered at decl_id in Phase 1.
+.globl par_verify_decl
+par_verify_decl:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+
+    mov     ebx, edi                                    # decl_id
+    test    ebx, ebx
+    jz      .Lpvd_bad_id
+    cmp     ebx, [rip + g_decl_cnt]
+    jae     .Lpvd_bad_id
+
+    mov     rax, rbx
+    shl     rax, 6
+    mov     r14d, [r15 + rax + DECL_ARENA]              # kind
+    mov     r12d, [r15 + rax + DECL_ARENA + 16]         # type
+    mov     r13d, [r15 + rax + DECL_ARENA + 20]         # val
+
+    # For Thm (3) and Opaque (4), verify strict declaration-order acyclicity
+    # (Def (2) was already verified in Phase 1 before env_insert).
+    cmp     r14d, DECL_DEF
+    je      .Lpvd_chk_ty
+    mov     edi, r12d
+    mov     esi, ebx
+    call    par_expr_decls_lt
+    test    eax, eax
+    jz      .Lpvd_fail
+    mov     edi, r13d
+    mov     esi, ebx
+    call    par_expr_decls_lt
+    test    eax, eax
+    jz      .Lpvd_fail
+
+.Lpvd_chk_ty:
+    # Type must be a valid Sort (and Sort 0 / Prop for Thm)
+    mov     edi, r12d
+    call    infer_type
+    test    eax, eax
+    jz      .Lpvd_fail
+    mov     edi, eax
+    call    ensure_sort
+    cmp     eax, 0
+    jl      .Lpvd_fail
+    cmp     r14d, DECL_THM
+    jne     .Lpvd_chk_val
+    mov     edi, eax
+    call    level_is_zero
+    test    eax, eax
+    jz      .Lpvd_tm
+
+.Lpvd_chk_val:
+    # Value/proof must have type def-eq to declared type
+    mov     edi, r13d
+    call    infer_type
+    test    eax, eax
+    jz      .Lpvd_fail
+    mov     edi, eax
+    mov     esi, r12d
+    call    is_def_eq
+    test    eax, eax
+    jz      .Lpvd_tm
+
+    # Lazy O(1)-invalidation expr + aux reclaim to bound COW RSS while keeping
+    # persistent WHNF/DefEq/Infer caches hot across Phase 2.
+    mov     ecx, [rip + g_par_base_expr_cnt]
+    test    ecx, ecx
+    jz      .Lpvd_ok
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, 12500000
+    ja      .Lpvd_reclaim
+    lea     edx, [ecx + 131072]
+    cmp     eax, edx
+    ja      .Lpvd_reclaim
+    mov     eax, [rip + g_aux_ptr]
+    cmp     eax, 0x31800000
+    ja      .Lpvd_reclaim
+    mov     edx, [rip + g_par_base_aux_ptr]
+    add     edx, 0x00400000
+    cmp     eax, edx
+    jbe     .Lpvd_ok
+.Lpvd_reclaim:
+    mov     edi, ecx
+    call    expr_reclaim_fast
+    mov     eax, [rip + g_par_base_aux_ptr]
+    test    eax, eax
+    jz      .Lpvd_ok
+    mov     [rip + g_aux_ptr], eax
+
+.Lpvd_ok:
+    mov     eax, 1
+    jmp     .Lpvd_ret
+.Lpvd_bad_id:
+    mov     edi, 12
+    mov     esi, 295
+    mov     edx, ebx
+    call    set_error
+    jmp     .Lpvd_fail
+.Lpvd_tm:
+    mov     edi, 3                                      # ERR_TYPE_MISMATCH
+    mov     esi, ebx
+    mov     edx, r12d
+    call    set_error
+.Lpvd_fail:
+    xor     eax, eax
+.Lpvd_ret:
     pop     r14
     pop     r13
     pop     r12

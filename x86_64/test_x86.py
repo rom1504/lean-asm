@@ -25,6 +25,7 @@ CORPORA = {
     "Init.Prelude": os.path.join(ROOT, "corpora", "Init.Prelude.ndjson"),
     "Init.Core": os.path.join(ROOT, "corpora", "Init.Core.ndjson"),
     "ComputeBench": os.path.join(ROOT, "corpora", "ComputeBench.ndjson"),
+    "ComputeBenchHard": os.path.join(ROOT, "corpora", "ComputeBenchHard.ndjson"),
 }
 
 
@@ -106,12 +107,58 @@ def build_heavy_natrec_rfl_ndjson(sum_n=25000, fib_n=40):
     return ("\n".join(base + extra) + "\n").encode("utf-8")
 
 
-def run_x86(corpus_path):
+def run_x86(corpus_path, extra_args=None):
+    cmd = [X86_BIN] + (extra_args or [])
     with open(corpus_path, "rb") as f:
         t0 = time.perf_counter()
-        p = subprocess.run([X86_BIN], stdin=f, capture_output=True)
+        p = subprocess.run(cmd, stdin=f, capture_output=True)
         wall_ms = (time.perf_counter() - t0) * 1000.0
     return p.returncode, p.stdout.decode().strip(), p.stderr.decode().strip(), wall_ms
+
+
+def run_x86_bytes(data, extra_args=None):
+    cmd = [X86_BIN] + (extra_args or [])
+    t0 = time.perf_counter()
+    p = subprocess.run(cmd, input=data, capture_output=True)
+    wall_ms = (time.perf_counter() - t0) * 1000.0
+    return p.returncode, p.stdout.decode().strip(), p.stderr.decode().strip(), wall_ms
+
+
+def build_par_soundness_cases():
+    """Build adversarial forward-ref and circular def/thm NDJSON corpora."""
+    # Minimal valid prefix: axiom P : Prop, axiom p0 : P
+    prefix = [
+        {"in": 1, "str": {"pre": 0, "str": "P"}},
+        {"in": 2, "str": {"pre": 0, "str": "p0"}},
+        {"in": 3, "str": {"pre": 0, "str": "A"}},
+        {"in": 4, "str": {"pre": 0, "str": "B"}},
+        {"ie": 1, "sort": 0},                              # Prop = Sort 0
+        {"ie": 2, "const": {"name": 1, "us": []}},         # P
+        {"ie": 3, "const": {"name": 2, "us": []}},         # p0
+        {"ie": 4, "const": {"name": 3, "us": []}},         # A
+        {"ie": 5, "const": {"name": 4, "us": []}},         # B
+        {"axiom": {"name": 1, "levelParams": [], "type": 1}},
+        {"axiom": {"name": 2, "levelParams": [], "type": 2}},
+    ]
+    def encode(lines):
+        return ("\n".join(json.dumps(x) for x in lines) + "\n").encode("utf-8")
+
+    return [
+        ("circular_def", encode(prefix + [
+            {"def": {"name": 3, "levelParams": [], "type": 2, "value": 4, "hints": "opaque"}},
+        ])),
+        ("forward_ref_def", encode(prefix + [
+            {"def": {"name": 3, "levelParams": [], "type": 2, "value": 5, "hints": "opaque"}},
+            {"def": {"name": 4, "levelParams": [], "type": 2, "value": 3, "hints": "opaque"}},
+        ])),
+        ("circular_thm", encode(prefix + [
+            {"thm": {"name": 3, "levelParams": [], "type": 2, "value": 4}},
+        ])),
+        ("forward_ref_thm", encode(prefix + [
+            {"thm": {"name": 3, "levelParams": [], "type": 2, "value": 5}},
+            {"thm": {"name": 4, "levelParams": [], "type": 2, "value": 3}},
+        ])),
+    ]
 
 
 def bench_cmd(cmd, stdin_path=None, runs=3):
@@ -150,7 +197,7 @@ def main():
             sz = os.path.getsize(path)
             print(f"  {label:32s}: {sz:,} bytes ({sz / 1024:.1f} KiB)")
 
-    print("\n=== Correctness & Soundness Tests ===")
+    print("\n=== Correctness & Soundness Tests (-j 1 and -j 4) ===")
     tests = [
         ("Empty", 0, r"^OK 0 \(\d+ ms\)$", ""),
         ("ProjFromProp", 1, "", r"^ERR 10$"),
@@ -158,25 +205,40 @@ def main():
         ("Init.Prelude", 0, r"^OK 1837 \(\d+ ms\)$", ""),
         ("Init.Core", 0, r"^OK 3477 \(\d+ ms\)$", ""),
         ("ComputeBench", 0, r"^OK 61 \(\d+ ms\)$", ""),
+        ("ComputeBenchHard", 0, r"^OK \d+ \(\d+ ms\)$", ""),
     ]
 
     all_ok = True
-    for name, exp_rc, out_re, err_re in tests:
-        path = CORPORA[name]
-        if not os.path.exists(path):
-            print(f"  [SKIP] {name}: {path} not found")
-            continue
-        rc, out, err, wall_ms = run_x86(path)
-        ok = (rc == exp_rc)
-        if out_re:
-            ok = ok and bool(re.match(out_re, out))
-        if err_re:
-            ok = ok and bool(re.match(err_re, err))
-        status = "PASS" if ok else "FAIL"
-        if not ok:
-            all_ok = False
-        msg = out if out else err
-        print(f"  [{status}] {name:14s}: rc={rc}  output={msg!r:24s}  wall={wall_ms:.1f} ms")
+    for jobs in (1, 4):
+        extra = ["-j", str(jobs)] if jobs > 1 else []
+        for name, exp_rc, out_re, err_re in tests:
+            path = CORPORA[name]
+            if not os.path.exists(path):
+                print(f"  [SKIP] {name}: {path} not found")
+                continue
+            rc, out, err, wall_ms = run_x86(path, extra)
+            ok = (rc == exp_rc)
+            if out_re:
+                ok = ok and bool(re.match(out_re, out))
+            if err_re:
+                ok = ok and bool(re.match(err_re, err))
+            status = "PASS" if ok else "FAIL"
+            if not ok:
+                all_ok = False
+            msg = out if out else err
+            print(f"  [{status}] {name:18s} (-j {jobs}): rc={rc}  output={msg!r:24s}  wall={wall_ms:.1f} ms")
+
+    print("\n=== Parallel Acyclicity / Forward-Ref Soundness Tests (-j 1 and -j 4) ===")
+    for cname, data in build_par_soundness_cases():
+        for jobs in (1, 4):
+            extra = ["-j", str(jobs)] if jobs > 1 else []
+            rc, out, err, wall_ms = run_x86_bytes(data, extra)
+            ok = (rc == 1 and bool(re.match(r"^ERR 2$", err)))
+            status = "PASS" if ok else "FAIL"
+            if not ok:
+                all_ok = False
+            msg = out if out else err
+            print(f"  [{status}] {cname:18s} (-j {jobs}): rc={rc}  output={msg!r:24s}  wall={wall_ms:.1f} ms")
 
     if not all_ok:
         print("\nSOME TESTS FAILED!", file=sys.stderr)

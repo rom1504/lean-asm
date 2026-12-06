@@ -1354,13 +1354,28 @@ parse_decl_common_one:
     call    add_axiom
     jmp     .Lpdc_after
 .Lpdc_do_def:
+    cmp     dword ptr [rip + g_num_jobs], 1
+    ja      .Lpdc_par_def
     call    add_def
     jmp     .Lpdc_after
+.Lpdc_par_def:
+    call    par_register_def
+    jmp     .Lpdc_after
 .Lpdc_do_thm:
+    cmp     dword ptr [rip + g_num_jobs], 1
+    ja      .Lpdc_par_thm
     call    add_thm
     jmp     .Lpdc_after
+.Lpdc_par_thm:
+    call    par_register_thm
+    jmp     .Lpdc_after
 .Lpdc_do_opq:
+    cmp     dword ptr [rip + g_num_jobs], 1
+    ja      .Lpdc_par_opq
     call    add_opaque
+    jmp     .Lpdc_after
+.Lpdc_par_opq:
+    call    par_register_opaque
 .Lpdc_after:
     mov     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
     test    eax, eax

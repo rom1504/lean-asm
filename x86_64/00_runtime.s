@@ -8,13 +8,17 @@
 .equ SYS_READ,          0
 .equ SYS_WRITE,         1
 .equ SYS_MMAP,          9
+.equ SYS_FORK,          57
+.equ SYS_WAIT4,         61
 .equ SYS_CLOCK_GETTIME, 228
 .equ SYS_EXIT_GROUP,    231
 
 .equ CLOCK_MONOTONIC,   1
 .equ PROT_RW,           3
 .equ MAP_PRIV_ANON_NR,  0x4022      # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+.equ MAP_SHARED_ANON,   0x21        # MAP_SHARED | MAP_ANONYMOUS
 .equ ARENA_SIZE,        0x80000000  # 2 GiB virtual reservation (demand-paged)
+.equ PAR_SHM_SIZE,      0x00201000  # 4 KiB header + 2 MiB deferred decl_ids (524,288)
 
 .equ STREAM_BUF_OFF,    0x42000000
 .equ STREAM_BUF_CAP,    0x01FFFFF0  # ~32 MiB max single line
@@ -23,8 +27,9 @@
 .section .bss
 .align 8
 
-.globl g_arena_base
+.globl g_arena_base, g_par_shm
 g_arena_base:       .quad 0
+g_par_shm:          .quad 0
 g_start_ts:         .quad 0, 0      # tv_sec, tv_nsec
 g_end_ts:           .quad 0, 0
 
@@ -34,6 +39,7 @@ g_end_ts:           .quad 0, 0
 .globl g_sp_a, g_sp_b, g_cache_epoch, g_trans_epoch, g_decl_mark, g_inst1_epoch, g_quot_init
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
+.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch
 
 g_str_ptr:          .long 0
 g_name_cnt:         .long 0
@@ -55,6 +61,11 @@ g_level_ht_mask:    .long 0
 g_expr_ht_mask:     .long 0
 g_env_ht_mask:      .long 0
 g_decl_checked:     .long 0
+g_num_jobs:         .long 0
+g_par_base_expr_cnt:.long 0
+g_par_base_aux_ptr: .long 0
+g_par_decl_epoch:   .long 0
+g_child_pids:       .space 64       # up to 16 worker PIDs
 
 # Well-known cached NameIds (populated by kernel_init)
 .globl g_name_Nat, g_name_Nat_zero, g_name_Nat_succ
@@ -427,6 +438,9 @@ kernel_init:
     mov     dword ptr [rip + g_expr_ht_mask],  0x3FFFF
     mov     dword ptr [rip + g_env_ht_mask],   0xFFFF
     mov     dword ptr [rip + g_decl_checked],  0
+    mov     dword ptr [rip + g_par_base_expr_cnt], 0
+    mov     dword ptr [rip + g_par_base_aux_ptr],  0
+    mov     dword ptr [rip + g_par_decl_epoch],    0xC0000001
 
     # Initialize Name.anonymous at NameId=0 (0x02000000)
     mov     eax, 0x02000000
@@ -759,7 +773,10 @@ rt_fail:
 # -----------------------------------------------------------------------------
 .globl _start
 _start:
-    # Parse optional CLI flags (--no-jit, --jit-stats) before aligning rsp
+    # Default to 1 worker (-j 1)
+    mov     dword ptr [rip + g_num_jobs], 1
+
+    # Parse optional CLI flags (--no-jit, --jit-stats, -j N) before aligning rsp
     mov     rcx, [rsp]                  # argc
     lea     rsi, [rsp + 16]             # &argv[1]
     dec     rcx
@@ -769,6 +786,46 @@ _start:
     mov     rax, [rsi]                  # argv[i]
     test    rax, rax
     jz      .Lcli_next
+    # Check "-j" (either "-j N" or "-jN")
+    cmp     byte ptr [rax], '-'
+    jne     .Lcli_chk_nojit
+    cmp     byte ptr [rax + 1], 'j'
+    jne     .Lcli_chk_nojit
+    cmp     byte ptr [rax + 2], 0
+    jne     .Lcli_j_attached
+    cmp     rcx, 1
+    jle     .Lcli_next
+    add     rsi, 8
+    dec     rcx
+    mov     rdx, [rsi]
+    test    rdx, rdx
+    jz      .Lcli_next
+    jmp     .Lcli_j_parse
+.Lcli_j_attached:
+    lea     rdx, [rax + 2]
+.Lcli_j_parse:
+    xor     r8d, r8d
+.Lcli_j_dig:
+    movzx   r9d, byte ptr [rdx]
+    sub     r9d, '0'
+    cmp     r9d, 9
+    ja      .Lcli_j_done
+    imul    r8d, r8d, 10
+    add     r8d, r9d
+    inc     rdx
+    jmp     .Lcli_j_dig
+.Lcli_j_done:
+    cmp     r8d, 1
+    jae     .Lcli_j_ge1
+    mov     r8d, 1
+.Lcli_j_ge1:
+    cmp     r8d, 16
+    jbe     .Lcli_j_le16
+    mov     r8d, 16
+.Lcli_j_le16:
+    mov     [rip + g_num_jobs], r8d
+    jmp     .Lcli_next
+.Lcli_chk_nojit:
     # Check "--no-jit" ('-' '-' 'n' 'o' = 0x6F6E2D2D, '-' 'j' 'i' 't' = 0x74696A2D)
     cmp     dword ptr [rax], 0x6F6E2D2D
     jne     .Lcli_chk_stats
@@ -809,6 +866,22 @@ _start:
     jae     .Lstart_mmap_fail
     mov     r15, rax
     mov     [rip + g_arena_base], rax
+
+    # 2b. If -j N > 1, allocate shared work-queue page(s) via mmap(MAP_SHARED|MAP_ANONYMOUS)
+    cmp     dword ptr [rip + g_num_jobs], 1
+    jbe     .Lstart_no_shm
+    mov     eax, SYS_MMAP
+    xor     edi, edi
+    mov     rsi, PAR_SHM_SIZE
+    mov     edx, PROT_RW
+    mov     r10d, MAP_SHARED_ANON
+    mov     r8, -1
+    xor     r9d, r9d
+    syscall
+    cmp     rax, -4096
+    jae     .Lstart_mmap_fail
+    mov     [rip + g_par_shm], rax
+.Lstart_no_shm:
 
     # 3. Initialize kernel and NDJSON streaming state
     call    kernel_init
@@ -891,6 +964,15 @@ _start:
     jz      .Lprocess_fail
 
 .Lall_done:
+    # If -j N > 1, fork COW workers to verify all deferred declarations in Phase 2
+    cmp     dword ptr [rip + g_num_jobs], 1
+    jbe     .Lpar_skip
+    call    par_run_phase2
+    test    eax, eax
+    jz      .Lpar_skip
+    mov     edi, eax
+    jmp     rt_fail
+.Lpar_skip:
     # Check canaries
     call    check_canaries
     test    eax, eax
@@ -1002,3 +1084,170 @@ _start:
     call    get_error
     mov     edi, eax
     jmp     rt_fail
+
+# -----------------------------------------------------------------------------
+# par_run_phase2() -> eax (0 on success, non-zero error code on failure)
+# Forks N zero-copy COW workers to verify deferred def/thm/opaque decls using
+# atomic lock xadd guided chunk stealing (chunk size 4..64).
+# -----------------------------------------------------------------------------
+par_run_phase2:
+    push    rbp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+
+    mov     r14, [rip + g_par_shm]
+    mov     r12d, [r14 + 8]             # total_work
+    test    r12d, r12d
+    jz      .Lpp2_ok
+
+    # Set Phase 2 persistent-vs-transient watermark
+    mov     eax, [rip + g_expr_cnt]
+    mov     [rip + g_par_base_expr_cnt], eax
+    mov     [rip + g_decl_mark], eax
+    mov     eax, [rip + g_aux_ptr]
+    mov     [rip + g_par_base_aux_ptr], eax
+
+    # nworkers = min(g_num_jobs, total_work)
+    mov     ebx, [rip + g_num_jobs]
+    cmp     ebx, r12d
+    jbe     .Lpp2_nw_ok
+    mov     ebx, r12d
+.Lpp2_nw_ok:
+
+    # Fork ebx worker processes
+    xor     r13d, r13d                  # spawned count
+.Lpp2_fork_lp:
+    cmp     r13d, ebx
+    jae     .Lpp2_wait_start
+    mov     eax, SYS_FORK
+    syscall
+    test    rax, rax
+    jz      .Lpw_entry                  # child process
+    js      .Lpp2_fork_err              # fork failed
+    lea     rdx, [rip + g_child_pids]
+    mov     [rdx + r13 * 4], eax
+    inc     r13d
+    jmp     .Lpp2_fork_lp
+
+.Lpp2_fork_err:
+    # Record error if not already set, then wait for any already-spawned children
+    mov     edx, 1
+    xor     eax, eax
+    lock cmpxchg [r14 + 4], edx
+
+.Lpp2_wait_start:
+    sub     rsp, 16                     # [rsp] = int wstatus (keeps 16B alignment)
+    xor     r12d, r12d                  # any_fail = 0
+    xor     ebx, ebx                    # i = 0
+.Lpp2_wait_lp:
+    cmp     ebx, r13d
+    jae     .Lpp2_wait_done
+.Lpp2_wait_retry:
+    mov     eax, SYS_WAIT4
+    lea     rdx, [rip + g_child_pids]
+    mov     edi, [rdx + rbx * 4]
+    mov     rsi, rsp
+    xor     edx, edx
+    xor     r10d, r10d
+    syscall
+    cmp     rax, -4                     # EINTR?
+    je      .Lpp2_wait_retry
+    cmp     dword ptr [rsp], 0
+    je      .Lpp2_wait_next
+    mov     r12d, 1
+.Lpp2_wait_next:
+    inc     ebx
+    jmp     .Lpp2_wait_lp
+
+.Lpp2_wait_done:
+    add     rsp, 16
+    mov     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
+    mov     eax, [r14 + 4]              # err_flag
+    test    eax, eax
+    jnz     .Lpp2_ret
+    test    r12d, r12d
+    jz      .Lpp2_ok
+    mov     eax, 3                      # fallback error code if child died without err_flag
+    jmp     .Lpp2_ret
+.Lpp2_ok:
+    xor     eax, eax
+.Lpp2_ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# Child worker main loop (never returns — exits via SYS_EXIT_GROUP)
+# On entry: r14 = g_par_shm, r12d = total_work, ebx = nworkers, rsp is 16B-aligned
+.Lpw_entry:
+    mov     r13d, ebx
+    shl     r13d, 2                     # divisor = 4 * nworkers (>= 4)
+.Lpw_outer:
+    cmp     dword ptr [r14 + 4], 0      # err_flag set by peer?
+    jne     .Lpw_exit_ok
+    mov     eax, [r14]                  # peek next_idx
+    cmp     eax, r12d
+    jae     .Lpw_done
+    mov     ecx, r12d
+    sub     ecx, eax                    # rem = total_work - next_idx
+    mov     eax, ecx
+    xor     edx, edx
+    div     r13d                        # guided chunk = rem / (4 * nworkers)
+    cmp     eax, 4
+    jae     .Lpw_c_ge4
+    mov     eax, 4
+.Lpw_c_ge4:
+    cmp     eax, 64
+    jbe     .Lpw_c_le64
+    mov     eax, 64
+.Lpw_c_le64:
+    mov     ecx, eax                    # chunk
+    lock xadd [r14], eax                # eax = start
+    cmp     eax, r12d
+    jae     .Lpw_done
+    mov     ebx, eax                    # idx = start
+    lea     ebp, [eax + ecx]            # end = start + chunk
+    cmp     ebp, r12d
+    jbe     .Lpw_inner
+    mov     ebp, r12d
+.Lpw_inner:
+    cmp     ebx, ebp
+    jae     .Lpw_outer
+    cmp     dword ptr [r14 + 4], 0      # fast abort if peer errored
+    jne     .Lpw_exit_ok
+    mov     edi, [r14 + 16 + rbx * 4]   # decl_id
+    call    par_verify_decl
+    test    eax, eax
+    jz      .Lpw_err
+    inc     ebx
+    jmp     .Lpw_inner
+.Lpw_err:
+    call    get_error
+    test    eax, eax
+    jnz     .Lpw_err_set
+    mov     eax, 3
+.Lpw_err_set:
+    mov     edx, eax
+    xor     eax, eax
+    lock cmpxchg [r14 + 4], edx
+    mov     eax, SYS_EXIT_GROUP
+    mov     edi, 1
+    syscall
+.Lpw_done:
+    call    check_canaries
+    test    eax, eax
+    jnz     .Lpw_exit_ok
+    mov     edx, 99
+    xor     eax, eax
+    lock cmpxchg [r14 + 4], edx
+    mov     eax, SYS_EXIT_GROUP
+    mov     edi, 1
+    syscall
+.Lpw_exit_ok:
+    mov     eax, SYS_EXIT_GROUP
+    xor     edi, edi
+    syscall
