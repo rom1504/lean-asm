@@ -11,7 +11,7 @@
 .equ DECL_ARENA,        0x32800000
 .equ ENV_HT,            0x34800000
 .equ INFER_CACHE,       0x36000000
-.equ INFER_SET_MASK,    0x7FFF      # 32,768 sets * 2 ways * 16B = 1 MiB (L3-resident!)
+.equ INFER_SET_MASK,    0x1FFF      # 8,192 sets * 2 ways * 16B = 256 KiB (L2/L3-resident!)
 .equ SUBST_CACHE,       0x38000000
 .equ LCTX_ARENA,        0x39000000
 
@@ -284,64 +284,73 @@ infer_type_core:
     # InferType cache lookup:
     # Hash by (gen, e) ONLY (not infer_only), store (gen << 1) | infer_only at +0.
     # An infer_only=0 (checked) entry satisfies BOTH infer_only=0 and infer_only=1!
-    mov     r8, r12
-    shl     r8, 5
-    xor     ecx, ecx
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1   # has_fvar?
-    jz      .Lit_gen_ok
-    mov     ecx, [rip + g_lctx_gen]
+    mov     edi, r12d
+    call    ctx_for
+    mov     ecx, eax
 .Lit_gen_ok:
-    mov     eax, r12d
-    imul    eax, eax, 0x9E3779B9
-    xor     eax, ecx
+    imul    eax, r12d, 0x9E3779B9
+    imul    edx, ecx, 0x85EBCA6B
+    xor     eax, edx
+    mov     edx, eax
+    shr     edx, 16
+    xor     eax, edx
     and     eax, INFER_SET_MASK
     shl     eax, 5
     mov     r10d, [rip + g_cache_epoch]
     shl     r10d, 1
     mov     r11d, [rip + g_trans_epoch]
     lea     r11d, [r11d * 2 + 1]
+    # Branchless cmov 2-way INFER_CACHE lookup (Lab 4 Exp C)
+    xor     ebx, ebx                    # res = 0
     # Way 0
-    cmp     [r15 + rax + INFER_CACHE + 4], r12d
-    jne     .Lit_way1
+    xor     edi, edi
+    xor     r8d, r8d
     mov     edx, [r15 + rax + INFER_CACHE + 12]
     cmp     edx, r10d
-    je      .Lit_w0_ep
+    sete    dil
     cmp     edx, r11d
-    jne     .Lit_way1
-.Lit_w0_ep:
+    sete    r8b
+    or      edi, r8d
+    cmp     [r15 + rax + INFER_CACHE + 4], r12d
+    sete    r8b
+    and     edi, r8d
     mov     edx, [r15 + rax + INFER_CACHE]
     mov     r9d, edx
     shr     r9d, 1
     cmp     r9d, ecx
-    jne     .Lit_way1
-    test    esi, esi
-    jnz     .Lit_hit0
-    test    edx, 1
-    jnz     .Lit_way1
-.Lit_hit0:
-    mov     eax, [r15 + rax + INFER_CACHE + 8]
-    jmp     .Lit_ret_nocache
-.Lit_way1:
+    sete    r8b
+    and     edi, r8d
+    and     edx, 1
+    cmp     edx, esi
+    setbe   r8b
+    and     edi, r8d
+    cmovnz  ebx, [r15 + rax + INFER_CACHE + 8]
     # Way 1
-    cmp     [r15 + rax + INFER_CACHE + 20], r12d
-    jne     .Lit_miss
+    xor     edi, edi
+    xor     r8d, r8d
     mov     edx, [r15 + rax + INFER_CACHE + 28]
     cmp     edx, r10d
-    je      .Lit_w1_ep
+    sete    dil
     cmp     edx, r11d
-    jne     .Lit_miss
-.Lit_w1_ep:
+    sete    r8b
+    or      edi, r8d
+    cmp     [r15 + rax + INFER_CACHE + 20], r12d
+    sete    r8b
+    and     edi, r8d
     mov     edx, [r15 + rax + INFER_CACHE + 16]
     mov     r9d, edx
     shr     r9d, 1
     cmp     r9d, ecx
-    jne     .Lit_miss
-    test    esi, esi
-    jnz     .Lit_hit1
-    test    edx, 1
-    jnz     .Lit_miss
-.Lit_hit1:
-    mov     eax, [r15 + rax + INFER_CACHE + 24]
+    sete    r8b
+    and     edi, r8d
+    and     edx, 1
+    cmp     edx, esi
+    setbe   r8b
+    and     edi, r8d
+    cmovnz  ebx, [r15 + rax + INFER_CACHE + 24]
+    test    ebx, ebx
+    jz      .Lit_miss
+    mov     eax, ebx
     jmp     .Lit_ret_nocache
 
 .Lit_miss:
@@ -349,30 +358,31 @@ infer_type_core:
     shl     r8, 5
     mov     eax, [r15 + r8 + EXPR_ARENA]
 
-    cmp     eax, EXPR_BVAR
-    je      .Lit_bvar
-    cmp     eax, EXPR_FVAR
-    je      .Lit_fvar
-    cmp     eax, EXPR_SORT
-    je      .Lit_sort
-    cmp     eax, EXPR_CONST
-    je      .Lit_const
+    # Hot-tag peeled dispatch (Lab 4 Exp E: APP/CONST = ~80% of Mathlib nodes!)
     cmp     eax, EXPR_APP
     je      .Lit_app
+    cmp     eax, EXPR_CONST
+    je      .Lit_const
+    cmp     eax, EXPR_FVAR
+    je      .Lit_fvar
     cmp     eax, EXPR_LAM
     je      .Lit_lam
     cmp     eax, EXPR_FORALL
     je      .Lit_forall
+    cmp     eax, EXPR_PROJ
+    je      .Lit_proj
+    cmp     eax, EXPR_SORT
+    je      .Lit_sort
     cmp     eax, EXPR_LET
     je      .Lit_let
     cmp     eax, EXPR_LIT_NAT
     je      .Lit_nat
     cmp     eax, EXPR_LIT_STR
     je      .Lit_str
-    cmp     eax, EXPR_PROJ
-    je      .Lit_proj
     cmp     eax, EXPR_MDATA
     je      .Lit_mdata
+    cmp     eax, EXPR_BVAR
+    je      .Lit_bvar
     jmp     .Lit_err_bvar
 
 .Lit_bvar:
@@ -459,60 +469,80 @@ infer_type_core:
     jne     .Lit_app_sp_done
     test    edx, edx
     jz      .Lit_app_sp_push
-    # Probe INFER_CACHE for intermediate prefix cur != root
+    # Probe INFER_CACHE for intermediate prefix cur != root (exact ctx_for via max_fvar)
     xor     ecx, ecx
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
+    mov     edi, [rip + g_lctx_sp]
+    test    edi, edi
     jz      .Lit_app_sp_gok
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 28]
+    shr     ecx, 2
+    test    ecx, ecx
+    jz      .Lit_app_sp_gok
+    cmp     ecx, edi
+    ja      .Lit_app_sp_gcur
+    mov     ecx, [r15 + rcx * 4 + 0x39C00000]
+    jmp     .Lit_app_sp_gok
+.Lit_app_sp_gcur:
     mov     ecx, [rip + g_lctx_gen]
 .Lit_app_sp_gok:
-    mov     eax, ebx
-    imul    eax, eax, 0x9E3779B9
-    xor     eax, ecx
+    imul    eax, ebx, 0x9E3779B9
+    imul    esi, ecx, 0x85EBCA6B
+    xor     eax, esi
+    mov     esi, eax
+    shr     esi, 16
+    xor     eax, esi
     and     eax, INFER_SET_MASK
     shl     eax, 5
+    # Branchless cmov 2-way INFER_CACHE probe for intermediate App prefix
+    xor     r14d, r14d
     # Way 0
-    cmp     [r15 + rax + INFER_CACHE + 4], ebx
-    jne     .Lit_app_sp_w1
+    xor     edi, edi
+    xor     r9d, r9d
     mov     esi, [r15 + rax + INFER_CACHE + 12]
     cmp     esi, r10d
-    je      .Lit_app_sp_w0e
+    sete    dil
     cmp     esi, r11d
-    jne     .Lit_app_sp_w1
-.Lit_app_sp_w0e:
+    sete    r9b
+    or      edi, r9d
+    cmp     [r15 + rax + INFER_CACHE + 4], ebx
+    sete    r9b
+    and     edi, r9d
     mov     esi, [r15 + rax + INFER_CACHE]
-    mov     edi, esi
-    shr     edi, 1
-    cmp     edi, ecx
-    jne     .Lit_app_sp_w1
-    test    r13d, r13d
-    jnz     .Lit_app_sp_h0
-    test    esi, 1
-    jnz     .Lit_app_sp_w1
-.Lit_app_sp_h0:
-    mov     r14d, [r15 + rax + INFER_CACHE + 8]
-    jmp     .Lit_app_sp_done
-.Lit_app_sp_w1:
+    mov     r9d, esi
+    and     r9d, 1
+    cmp     r9d, r13d
+    setbe   r9b
+    and     edi, r9d
+    shr     esi, 1
+    cmp     esi, ecx
+    sete    r9b
+    and     edi, r9d
+    cmovnz  r14d, [r15 + rax + INFER_CACHE + 8]
     # Way 1
-    cmp     [r15 + rax + INFER_CACHE + 20], ebx
-    jne     .Lit_app_sp_push
+    xor     edi, edi
+    xor     r9d, r9d
     mov     esi, [r15 + rax + INFER_CACHE + 28]
     cmp     esi, r10d
-    je      .Lit_app_sp_w1e
+    sete    dil
     cmp     esi, r11d
-    jne     .Lit_app_sp_push
-.Lit_app_sp_w1e:
+    sete    r9b
+    or      edi, r9d
+    cmp     [r15 + rax + INFER_CACHE + 20], ebx
+    sete    r9b
+    and     edi, r9d
     mov     esi, [r15 + rax + INFER_CACHE + 16]
-    mov     edi, esi
-    shr     edi, 1
-    cmp     edi, ecx
-    jne     .Lit_app_sp_push
-    test    r13d, r13d
-    jnz     .Lit_app_sp_h1
-    test    esi, 1
-    jnz     .Lit_app_sp_push
-.Lit_app_sp_h1:
-    mov     r14d, [r15 + rax + INFER_CACHE + 24]
-    jmp     .Lit_app_sp_done
+    mov     r9d, esi
+    and     r9d, 1
+    cmp     r9d, r13d
+    setbe   r9b
+    and     edi, r9d
+    shr     esi, 1
+    cmp     esi, ecx
+    sete    r9b
+    and     edi, r9d
+    cmovnz  r14d, [r15 + rax + INFER_CACHE + 24]
+    test    r14d, r14d
+    jnz     .Lit_app_sp_done
 .Lit_app_sp_push:
     mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # arg
     mov     [rsp + rdx * 4], eax
@@ -1194,13 +1224,26 @@ infer_type_core:
     mov     r9, r12
     shl     r9, 5
     xor     edx, edx
-    test    dword ptr [r15 + r9 + EXPR_ARENA + 28], 1   # has_fvar?
+    mov     ecx, [rip + g_lctx_sp]
+    test    ecx, ecx
     jz      .Lit_sgen_ok
+    mov     edx, [r15 + r9 + EXPR_ARENA + 28]
+    shr     edx, 2
+    test    edx, edx
+    jz      .Lit_sgen_ok
+    cmp     edx, ecx
+    ja      .Lit_sgen_cur
+    mov     edx, [r15 + rdx * 4 + 0x39C00000]
+    jmp     .Lit_sgen_ok
+.Lit_sgen_cur:
     mov     edx, [rip + g_lctx_gen]
 .Lit_sgen_ok:
-    mov     ecx, r12d
-    imul    ecx, ecx, 0x9E3779B9
-    xor     ecx, edx
+    imul    ecx, r12d, 0x9E3779B9
+    imul    r8d, edx, 0x85EBCA6B
+    xor     ecx, r8d
+    mov     r8d, ecx
+    shr     r8d, 16
+    xor     ecx, r8d
     and     ecx, INFER_SET_MASK
     shl     ecx, 5
     shl     edx, 1
@@ -3287,24 +3330,30 @@ par_verify_decl:
     mov     r13d, [r15 + rax + DECL_ARENA + 20]         # val
 
     # For Thm (3) and Opaque (4), verify strict declaration-order acyclicity
-    # (Def (2) was already verified in Phase 1; skip if O(1) precheck passed).
+    # (Def (2) was already verified in Phase 1; skip if bit 1 of esi is set).
+    push    rsi                                         # save skip_flags (bit 0=skip_lparams, bit 1=skip_decls_lt)
+    sub     rsp, 8                                      # 16B align
     cmp     r14d, DECL_DEF
     je      .Lpvd_chk_ty
-    test    esi, esi
+    test    esi, 2
     jnz     .Lpvd_chk_ty
     mov     edi, r12d
     mov     esi, ebx
     call    par_expr_decls_lt
     test    eax, eax
-    jz      .Lpvd_fail
+    jz      .Lpvd_fail_stk
     mov     edi, r13d
     mov     esi, ebx
     call    par_expr_decls_lt
     test    eax, eax
-    jz      .Lpvd_fail
+    jz      .Lpvd_fail_stk
 
 .Lpvd_chk_ty:
-    # Deferred level-parameter scope check (O(DAG), parallelized in Phase 2)
+    add     rsp, 8
+    pop     rsi                                         # restore skip_flags
+    # Deferred level-parameter scope check (skip if pre-verified in Phase 1: bit 0 of esi)
+    test    esi, 1
+    jnz     .Lpvd_chk_pair
     mov     rax, rbx
     shl     rax, 6
     mov     esi, [r15 + rax + DECL_ARENA + 8]           # lp_off
@@ -3322,6 +3371,7 @@ par_verify_decl:
     test    eax, eax
     jz      .Lpvd_lvl_err
 
+.Lpvd_chk_pair:
     # Bidirectional fused (Lam, ForallE) declaration verification
     mov     edi, r13d                                   # val
     mov     esi, r12d                                   # type
@@ -3356,7 +3406,10 @@ par_verify_decl:
     mov     eax, [rip + g_par_base_aux_ptr]
     test    eax, eax
     jz      .Lpvd_ok
+    cmp     eax, [rip + g_aux_ptr]
+    je      .Lpvd_ok
     mov     [rip + g_aux_ptr], eax
+    inc     dword ptr [rip + g_trans_epoch]
 
 .Lpvd_ok:
     mov     eax, 1
@@ -3373,6 +3426,8 @@ par_verify_decl:
     xor     edx, edx
     call    set_error
     jmp     .Lpvd_fail
+.Lpvd_fail_stk:
+    add     rsp, 16
 .Lpvd_fail:
     xor     eax, eax
 .Lpvd_ret:
