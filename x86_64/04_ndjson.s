@@ -543,6 +543,49 @@ j_key_eq:
     xor     eax, eax
     ret
 
+# j_dispatch_key(rdi = table, edx = key_len) -> rax (target ptr or 0)
+# Table entries (12B each): .long (key - .), key_len, (target - .); terminated by .long 0
+j_dispatch_key:
+    lea     r8, [r15 + STR_SCRATCH]
+.Ljdk_lp:
+    movsxd  rax, dword ptr [rdi]
+    test    rax, rax
+    jz      .Ljdk_miss
+    cmp     [rdi + 4], edx
+    jne     .Ljdk_next
+    add     rax, rdi
+    xor     ecx, ecx
+.Ljdk_cmp:
+    cmp     ecx, edx
+    jae     .Ljdk_hit
+    movzx   esi, byte ptr [rax + rcx]
+    cmp     sil, [r8 + rcx]
+    jne     .Ljdk_next
+    inc     ecx
+    jmp     .Ljdk_cmp
+.Ljdk_next:
+    add     rdi, 12
+    jmp     .Ljdk_lp
+.Ljdk_hit:
+    movsxd  rax, dword ptr [rdi + 8]
+    lea     rax, [rdi + 8 + rax]
+    ret
+.Ljdk_miss:
+    xor     eax, eax
+    ret
+
+# j_obj_next() -> eax = 1 if ',' consumed, 0 otherwise
+j_obj_next:
+    call    j_peek
+    cmp     eax, ','
+    jne     .Ljon_no
+    inc     qword ptr [rip + g_jp]
+    mov     eax, 1
+    ret
+.Ljon_no:
+    xor     eax, eax
+    ret
+
 # j_skip_value() — skips any valid JSON value
 j_skip_value:
     call    j_peek
@@ -591,11 +634,10 @@ j_skip_value:
     mov     dil, ':'
     call    j_expect
     call    j_skip_value
-    call    j_peek
-    cmp     eax, ','
-    jne     .Ljsv_close
-    inc     qword ptr [rip + g_jp]
-    jmp     .Ljsv_oloop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Ljsv_oloop
+    jmp     .Ljsv_close
 .Ljsv_arr:
     inc     qword ptr [rip + g_jp]
     call    j_peek
@@ -603,11 +645,9 @@ j_skip_value:
     je      .Ljsv_close
 .Ljsv_aloop:
     call    j_skip_value
-    call    j_peek
-    cmp     eax, ','
-    jne     .Ljsv_close
-    inc     qword ptr [rip + g_jp]
-    jmp     .Ljsv_aloop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Ljsv_aloop
 .Ljsv_close:
     inc     qword ptr [rip + g_jp]
     ret
@@ -632,11 +672,10 @@ j_parse_mapped_arr:
     lea     r8d, [ebx * 4 + ARR_SCRATCH]
     mov     [r15 + r8], edx
     inc     ebx
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpma_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpma_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpma_loop
+    jmp     .Lpma_end
 .Lpma_empty:
     inc     qword ptr [rip + g_jp]
     xor     eax, eax
@@ -855,11 +894,9 @@ parse_obj_str:
     call    str_intern
     mov     r12d, eax
 .Lpos_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpos_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpos_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpos_loop
 .Lpos_end:
     mov     dil, '}'
     call    j_expect
@@ -903,11 +940,9 @@ parse_obj_num:
     call    j_parse_u64
     mov     r12d, eax
 .Lpon_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpon_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpon_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpon_loop
 .Lpon_end:
     mov     dil, '}'
     call    j_expect
@@ -974,11 +1009,9 @@ parse_obj_const:
     mov     r12d, eax
     mov     r13d, edx
 .Lpoc_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpoc_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpoc_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpoc_loop
 .Lpoc_end:
     mov     dil, '}'
     call    j_expect
@@ -1024,11 +1057,9 @@ parse_obj_app:
     call    j_parse_u64
     mov     r12d, [r15 + rax * 4 + EXPR_MAP]
 .Lpoa_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpoa_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpoa_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpoa_loop
 .Lpoa_end:
     mov     dil, '}'
     call    j_expect
@@ -1060,28 +1091,22 @@ parse_obj_binder:
     cmp     eax, '}'
     je      .Lpob_end
     call    j_read_key
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpob_name
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpob_type
-    lea     rdi, [rip + k_body]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpob_body
-    lea     rdi, [rip + k_binderInfo]
-    mov     esi, 10
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpob_binfo
+    lea     rdi, [rip + .Lpob_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpob_skip
+    jmp     rax
+.Lpob_skip:
     call    j_skip_value
     jmp     .Lpob_next
+.section .rodata
+.Lpob_ktab:
+    .long k_name - .,       4, .Lpob_name - .
+    .long k_type - .,       4, .Lpob_type - .
+    .long k_body - .,       4, .Lpob_body - .
+    .long k_binderInfo - ., 10, .Lpob_binfo - .
+    .long 0
+.section .text
 .Lpob_name:
     call    j_parse_u64
     mov     ebx, [r15 + rax * 4 + NAME_MAP]
@@ -1098,11 +1123,9 @@ parse_obj_binder:
     call    j_parse_binder_info
     mov     r14d, eax
 .Lpob_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpob_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpob_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpob_loop
 .Lpob_end:
     mov     dil, '}'
     call    j_expect
@@ -1142,28 +1165,22 @@ parse_obj_let:
     cmp     eax, '}'
     je      .Lpol_end
     call    j_read_key
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpol_name
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpol_type
-    lea     rdi, [rip + k_value]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpol_val
-    lea     rdi, [rip + k_body]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpol_body
+    lea     rdi, [rip + .Lpol_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpol_skip
+    jmp     rax
+.Lpol_skip:
     call    j_skip_value
     jmp     .Lpol_next
+.section .rodata
+.Lpol_ktab:
+    .long k_name - .,  4, .Lpol_name - .
+    .long k_type - .,  4, .Lpol_type - .
+    .long k_value - ., 5, .Lpol_val - .
+    .long k_body - .,  4, .Lpol_body - .
+    .long 0
+.section .text
 .Lpol_name:
     call    j_parse_u64
     mov     ebx, [r15 + rax * 4 + NAME_MAP]
@@ -1180,11 +1197,9 @@ parse_obj_let:
     call    j_parse_u64
     mov     r14d, [r15 + rax * 4 + EXPR_MAP]
 .Lpol_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpol_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpol_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpol_loop
 .Lpol_end:
     mov     dil, '}'
     call    j_expect
@@ -1214,23 +1229,21 @@ parse_obj_proj:
     cmp     eax, '}'
     je      .Lpop_end
     call    j_read_key
-    lea     rdi, [rip + k_typeName]
-    mov     esi, 8
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpop_tn
-    lea     rdi, [rip + k_idx]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpop_idx
-    lea     rdi, [rip + k_struct]
-    mov     esi, 6
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpop_st
+    lea     rdi, [rip + .Lpop_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpop_skip
+    jmp     rax
+.Lpop_skip:
     call    j_skip_value
     jmp     .Lpop_next
+.section .rodata
+.Lpop_ktab:
+    .long k_typeName - ., 8, .Lpop_tn - .
+    .long k_idx - .,      3, .Lpop_idx - .
+    .long k_struct - .,   6, .Lpop_st - .
+    .long 0
+.section .text
 .Lpop_tn:
     call    j_parse_u64
     mov     ebx, [r15 + rax * 4 + NAME_MAP]
@@ -1243,11 +1256,9 @@ parse_obj_proj:
     call    j_parse_u64
     mov     r13d, [r15 + rax * 4 + EXPR_MAP]
 .Lpop_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpop_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpop_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpop_loop
 .Lpop_end:
     mov     dil, '}'
     call    j_expect
@@ -1282,11 +1293,9 @@ parse_obj_mdata:
     call    j_parse_u64
     mov     ebx, [r15 + rax * 4 + EXPR_MAP]
 .Lpom_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpom_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpom_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpom_loop
 .Lpom_end:
     mov     dil, '}'
     call    j_expect
@@ -1316,11 +1325,10 @@ parse_decl_common:
     call    parse_decl_common_one
     test    eax, eax
     jz      .Lpdc_arr_fail
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdc_arr_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdc_arr_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdc_arr_loop
+    jmp     .Lpdc_arr_end
 .Lpdc_arr_empty:
     inc     qword ptr [rip + g_jp]
     mov     eax, 1
@@ -1365,45 +1373,24 @@ parse_decl_common_one:
     cmp     eax, '}'
     je      .Lpdc_end
     call    j_read_key
-
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_name
-
-    lea     rdi, [rip + k_levelParams]
-    mov     esi, 11
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_lp
-
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_type
-
-    lea     rdi, [rip + k_value]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_val
-
-    lea     rdi, [rip + k_hints]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_hints
-
-    lea     rdi, [rip + k_kind]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdc_qkind
-
+    lea     rdi, [rip + .Lpdc_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpdc_skip
+    jmp     rax
+.Lpdc_skip:
     call    j_skip_value
     jmp     .Lpdc_next
+.section .rodata
+.Lpdc_ktab:
+    .long k_name - .,        4, .Lpdc_name - .
+    .long k_levelParams - ., 11, .Lpdc_lp - .
+    .long k_type - .,        4, .Lpdc_type - .
+    .long k_value - .,       5, .Lpdc_val - .
+    .long k_hints - .,       5, .Lpdc_hints - .
+    .long k_kind - .,        4, .Lpdc_qkind - .
+    .long 0
+.section .text
 
 .Lpdc_name:
     call    j_parse_u64
@@ -1459,11 +1446,9 @@ parse_decl_common_one:
 .Lpdc_qk2:
     mov     dword ptr [rbp - 64], 2
 .Lpdc_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdc_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdc_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdc_loop
 
 .Lpdc_end:
     mov     dil, '}'
@@ -1552,49 +1537,26 @@ parse_ind_type:
     cmp     eax, '}'
     je      .Lpit_end
     call    j_read_key
-
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_name
-    lea     rdi, [rip + k_levelParams]
-    mov     esi, 11
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_lp
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_type
-    lea     rdi, [rip + k_numParams]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_np
-    lea     rdi, [rip + k_numIndices]
-    mov     esi, 10
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_ni
-    lea     rdi, [rip + k_ctors]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_ctors
-    lea     rdi, [rip + k_isRec]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_isrec
-    lea     rdi, [rip + k_all]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpit_all
+    lea     rdi, [rip + .Lpit_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpit_skip
+    jmp     rax
+.Lpit_skip:
     call    j_skip_value
     jmp     .Lpit_next
+.section .rodata
+.Lpit_ktab:
+    .long k_name - .,        4, .Lpit_name - .
+    .long k_levelParams - ., 11, .Lpit_lp - .
+    .long k_type - .,        4, .Lpit_type - .
+    .long k_numParams - .,   9, .Lpit_np - .
+    .long k_numIndices - ., 10, .Lpit_ni - .
+    .long k_ctors - .,       5, .Lpit_ctors - .
+    .long k_isRec - .,       5, .Lpit_isrec - .
+    .long k_all - .,         3, .Lpit_all - .
+    .long 0
+.section .text
 
 .Lpit_name:
     call    j_parse_u64
@@ -1645,11 +1607,9 @@ parse_ind_type:
     lea     r8, [rip + g_ind_all_len]
     mov     [r8 + rcx * 4], edx
 .Lpit_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpit_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpit_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpit_loop
 .Lpit_end:
     mov     dil, '}'
     call    j_expect
@@ -1672,44 +1632,25 @@ parse_ind_ctor:
     cmp     eax, '}'
     je      .Lpic_end
     call    j_read_key
-
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_name
-    lea     rdi, [rip + k_levelParams]
-    mov     esi, 11
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_lp
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_type
-    lea     rdi, [rip + k_induct]
-    mov     esi, 6
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_ind
-    lea     rdi, [rip + k_cidx]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_cidx
-    lea     rdi, [rip + k_numParams]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_np
-    lea     rdi, [rip + k_numFields]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpic_nf
+    lea     rdi, [rip + .Lpic_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpic_skip
+    jmp     rax
+.Lpic_skip:
     call    j_skip_value
     jmp     .Lpic_next
+.section .rodata
+.Lpic_ktab:
+    .long k_name - .,        4, .Lpic_name - .
+    .long k_levelParams - ., 11, .Lpic_lp - .
+    .long k_type - .,        4, .Lpic_type - .
+    .long k_induct - .,      6, .Lpic_ind - .
+    .long k_cidx - .,        4, .Lpic_cidx - .
+    .long k_numParams - .,   9, .Lpic_np - .
+    .long k_numFields - .,   9, .Lpic_nf - .
+    .long 0
+.section .text
 
 .Lpic_name:
     call    j_parse_u64
@@ -1744,11 +1685,9 @@ parse_ind_ctor:
     call    j_parse_u64
     mov     [rbx + 28], eax
 .Lpic_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpic_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpic_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpic_loop
 .Lpic_end:
     mov     dil, '}'
     call    j_expect
@@ -1810,20 +1749,17 @@ parse_rec_rules:
     mov     eax, [r15 + rax * 4 + EXPR_MAP]
     mov     [r15 + r12 + 8], eax
 .Lprr_onext:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lprr_oend
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lprr_obj
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lprr_obj
 .Lprr_oend:
     mov     dil, '}'
     call    j_expect
     inc     ebx
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lprr_aend
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lprr_arr
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lprr_arr
+    jmp     .Lprr_aend
 .Lprr_empty:
     inc     qword ptr [rip + g_jp]
     xor     eax, eax
@@ -1875,54 +1811,27 @@ parse_ind_rec:
     cmp     eax, '}'
     je      .Lpir_end
     call    j_read_key
-
-    lea     rdi, [rip + k_name]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_name
-    lea     rdi, [rip + k_levelParams]
-    mov     esi, 11
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_lp
-    lea     rdi, [rip + k_type]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_type
-    lea     rdi, [rip + k_numParams]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_np
-    lea     rdi, [rip + k_numIndices]
-    mov     esi, 10
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_ni
-    lea     rdi, [rip + k_numMotives]
-    mov     esi, 10
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_nmot
-    lea     rdi, [rip + k_numMinors]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_nmin
-    lea     rdi, [rip + k_rules]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_rules
-    lea     rdi, [rip + k_k]
-    mov     esi, 1
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpir_k
+    lea     rdi, [rip + .Lpir_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpir_skip
+    jmp     rax
+.Lpir_skip:
     call    j_skip_value
     jmp     .Lpir_next
+.section .rodata
+.Lpir_ktab:
+    .long k_name - .,        4, .Lpir_name - .
+    .long k_levelParams - ., 11, .Lpir_lp - .
+    .long k_type - .,        4, .Lpir_type - .
+    .long k_numParams - .,   9, .Lpir_np - .
+    .long k_numIndices - ., 10, .Lpir_ni - .
+    .long k_numMotives - ., 10, .Lpir_nmot - .
+    .long k_numMinors - .,   9, .Lpir_nmin - .
+    .long k_rules - .,       5, .Lpir_rules - .
+    .long k_k - .,           1, .Lpir_k - .
+    .long 0
+.section .text
 
 .Lpir_name:
     call    j_parse_u64
@@ -1965,11 +1874,9 @@ parse_ind_rec:
     call    j_parse_bool
     mov     [rbx + 40], eax
 .Lpir_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpir_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpir_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpir_loop
 .Lpir_end:
     mov     dil, '}'
     call    j_expect
@@ -1992,39 +1899,24 @@ parse_decl_inductive:
     cmp     eax, '}'
     je      .Lpdi_end
     call    j_read_key
-
-    lea     rdi, [rip + k_types]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_types
-    lea     rdi, [rip + k_inductiveVals]
-    mov     esi, 13
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_types
-    lea     rdi, [rip + k_ctors]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_ctors
-    lea     rdi, [rip + k_constructorVals]
-    mov     esi, 15
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_ctors
-    lea     rdi, [rip + k_recs]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_recs
-    lea     rdi, [rip + k_recursorVals]
-    mov     esi, 12
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lpdi_recs
+    lea     rdi, [rip + .Lpdi_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lpdi_skip
+    jmp     rax
+.Lpdi_skip:
     call    j_skip_value
     jmp     .Lpdi_next
+.section .rodata
+.Lpdi_ktab:
+    .long k_types - .,           5, .Lpdi_types - .
+    .long k_inductiveVals - .,  13, .Lpdi_types - .
+    .long k_ctors - .,           5, .Lpdi_ctors - .
+    .long k_constructorVals - ., 15, .Lpdi_ctors - .
+    .long k_recs - .,            4, .Lpdi_recs - .
+    .long k_recursorVals - .,   12, .Lpdi_recs - .
+    .long 0
+.section .text
 
 .Lpdi_types:
     mov     dil, '['
@@ -2043,11 +1935,9 @@ parse_decl_inductive:
     lea     rdi, [r15 + rax + IND_TYPES_BUF]
     call    parse_ind_type
     inc     r12d
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdi_tclose
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdi_tloop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdi_tloop
 .Lpdi_tclose:
     mov     dil, ']'
     call    j_expect
@@ -2064,11 +1954,9 @@ parse_decl_inductive:
     lea     rdi, [r15 + rax + IND_CTORS_BUF]
     call    parse_ind_ctor
     inc     r13d
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdi_cclose
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdi_cloop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdi_cloop
 .Lpdi_cclose:
     mov     dil, ']'
     call    j_expect
@@ -2085,21 +1973,17 @@ parse_decl_inductive:
     lea     rdi, [r15 + rax + IND_RECS_BUF]
     call    parse_ind_rec
     inc     r14d
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdi_rclose
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdi_rloop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdi_rloop
 .Lpdi_rclose:
     mov     dil, ']'
     call    j_expect
 
 .Lpdi_next:
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lpdi_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lpdi_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lpdi_loop
 
 .Lpdi_end:
     mov     dil, '}'
@@ -2599,173 +2483,43 @@ ndj_process_line:
     test    eax, eax
     jz      .Lnpl_malformed
 
-    # Check index keys first: "in", "il", "ie"
-    lea     rdi, [rip + k_in]
-    mov     esi, 2
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_in
+    lea     rdi, [rip + .Lnpl_ktab]
+    call    j_dispatch_key
+    test    rax, rax
+    jz      .Lnpl_skip
+    jmp     rax
 
-    lea     rdi, [rip + k_il]
-    mov     esi, 2
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_il
-
-    lea     rdi, [rip + k_ie]
-    mov     esi, 2
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_ie
-
-    # "meta"
-    lea     rdi, [rip + k_meta]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_skip
-
-    # Names: "str", "num"
-    lea     rdi, [rip + k_str]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_str
-
-    lea     rdi, [rip + k_num]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_num
-
-    # Levels: "succ", "max", "imax", "param"
-    lea     rdi, [rip + k_succ]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_succ
-
-    lea     rdi, [rip + k_max]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_max
-
-    lea     rdi, [rip + k_imax]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_imax
-
-    lea     rdi, [rip + k_param]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_param
-
-    # Exprs: "bvar", "sort", "const", "app", "lam", "forallE", "letE", "proj", "natVal", "strVal", "mdata"
-    lea     rdi, [rip + k_bvar]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_bvar
-
-    lea     rdi, [rip + k_sort]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_sort
-
-    lea     rdi, [rip + k_const]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_const
-
-    lea     rdi, [rip + k_app]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_app
-
-    lea     rdi, [rip + k_lam]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_lam
-
-    lea     rdi, [rip + k_forallE]
-    mov     esi, 7
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_forall
-
-    lea     rdi, [rip + k_letE]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_let
-
-    lea     rdi, [rip + k_proj]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_proj
-
-    lea     rdi, [rip + k_natVal]
-    mov     esi, 6
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_natVal
-
-    lea     rdi, [rip + k_strVal]
-    mov     esi, 6
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_strVal
-
-    lea     rdi, [rip + k_mdata]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_mdata
-
-    # Declarations: "axiom", "def", "thm", "opaque", "quot", "inductive"
-    lea     rdi, [rip + k_axiom]
-    mov     esi, 5
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_axiom
-
-    lea     rdi, [rip + k_def]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_def
-
-    lea     rdi, [rip + k_thm]
-    mov     esi, 3
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_thm
-
-    lea     rdi, [rip + k_opaque]
-    mov     esi, 6
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_opaque
-
-    lea     rdi, [rip + k_quot]
-    mov     esi, 4
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_quot
-
-    lea     rdi, [rip + k_inductive]
-    mov     esi, 9
-    call    j_key_eq
-    test    eax, eax
-    jnz     .Lnpl_inductive
+.section .rodata
+.Lnpl_ktab:
+    .long k_in - .,        2, .Lnpl_in - .
+    .long k_il - .,        2, .Lnpl_il - .
+    .long k_ie - .,        2, .Lnpl_ie - .
+    .long k_meta - .,      4, .Lnpl_skip - .
+    .long k_str - .,       3, .Lnpl_str - .
+    .long k_num - .,       3, .Lnpl_num - .
+    .long k_succ - .,      4, .Lnpl_succ - .
+    .long k_max - .,       3, .Lnpl_max - .
+    .long k_imax - .,      4, .Lnpl_imax - .
+    .long k_param - .,     5, .Lnpl_param - .
+    .long k_bvar - .,      4, .Lnpl_bvar - .
+    .long k_sort - .,      4, .Lnpl_sort - .
+    .long k_const - .,     5, .Lnpl_const - .
+    .long k_app - .,       3, .Lnpl_app - .
+    .long k_lam - .,       3, .Lnpl_lam - .
+    .long k_forallE - .,   7, .Lnpl_forall - .
+    .long k_letE - .,      4, .Lnpl_let - .
+    .long k_proj - .,      4, .Lnpl_proj - .
+    .long k_natVal - .,    6, .Lnpl_natVal - .
+    .long k_strVal - .,    6, .Lnpl_strVal - .
+    .long k_mdata - .,     5, .Lnpl_mdata - .
+    .long k_axiom - .,     5, .Lnpl_axiom - .
+    .long k_def - .,       3, .Lnpl_def - .
+    .long k_thm - .,       3, .Lnpl_thm - .
+    .long k_opaque - .,    6, .Lnpl_opaque - .
+    .long k_quot - .,      4, .Lnpl_quot - .
+    .long k_inductive - ., 9, .Lnpl_inductive - .
+    .long 0
+.section .text
 
 .Lnpl_skip:
     call    j_skip_value
@@ -2773,98 +2527,78 @@ ndj_process_line:
 
 .Lnpl_in:
     mov     r12d, 1
-    call    j_parse_u64
-    mov     r13d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_read_id
 .Lnpl_il:
     mov     r12d, 2
-    call    j_parse_u64
-    mov     r13d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_read_id
 .Lnpl_ie:
     mov     r12d, 3
+.Lnpl_read_id:
     call    j_parse_u64
     mov     r13d, eax
     jmp     .Lnpl_next
 
 .Lnpl_str:
     call    parse_obj_str
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_num:
     call    parse_obj_num
-    mov     r14d, eax
-    jmp     .Lnpl_next
-
+    jmp     .Lnpl_set_res
 .Lnpl_succ:
     call    j_parse_u64
     mov     edi, [r15 + rax * 4 + LEVEL_MAP]
     call    level_mk_succ
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_max:
     call    parse_pair_lvl
     mov     edi, eax
     mov     esi, edx
     call    level_mk_max
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_imax:
     call    parse_pair_lvl
     mov     edi, eax
     mov     esi, edx
     call    level_mk_imax
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_param:
     call    j_parse_u64
     mov     edi, [r15 + rax * 4 + NAME_MAP]
     call    level_mk_param
-    mov     r14d, eax
-    jmp     .Lnpl_next
-
+    jmp     .Lnpl_set_res
 .Lnpl_bvar:
     call    j_parse_u64
     mov     edi, eax
     call    expr_mk_bvar
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_sort:
     call    j_parse_u64
     mov     edi, [r15 + rax * 4 + LEVEL_MAP]
     call    expr_mk_sort
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_const:
     call    parse_obj_const
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_app:
     call    parse_obj_app
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_lam:
     xor     edi, edi
     call    parse_obj_binder
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_forall:
     mov     edi, 1
     call    parse_obj_binder
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_let:
     call    parse_obj_let
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_proj:
     call    parse_obj_proj
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_natVal:
     call    j_parse_nat_val
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_strVal:
     call    j_parse_str_to_scratch
     lea     rdi, [r15 + STR_SCRATCH]
@@ -2872,35 +2606,28 @@ ndj_process_line:
     call    str_intern
     mov     edi, eax
     call    expr_mk_lit_str
-    mov     r14d, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_set_res
 .Lnpl_mdata:
     call    parse_obj_mdata
+.Lnpl_set_res:
     mov     r14d, eax
     jmp     .Lnpl_next
 
 .Lnpl_axiom:
     mov     edi, 1
-    call    parse_decl_common
-    mov     ebx, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_decl_common
 .Lnpl_def:
     mov     edi, 2
-    call    parse_decl_common
-    mov     ebx, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_decl_common
 .Lnpl_thm:
     mov     edi, 3
-    call    parse_decl_common
-    mov     ebx, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_decl_common
 .Lnpl_opaque:
     mov     edi, 4
-    call    parse_decl_common
-    mov     ebx, eax
-    jmp     .Lnpl_next
+    jmp     .Lnpl_decl_common
 .Lnpl_quot:
     mov     edi, 5
+.Lnpl_decl_common:
     call    parse_decl_common
     mov     ebx, eax
     jmp     .Lnpl_next
@@ -2911,11 +2638,9 @@ ndj_process_line:
 .Lnpl_next:
     test    ebx, ebx
     jz      .Lnpl_fail
-    call    j_peek
-    cmp     eax, ','
-    jne     .Lnpl_end
-    inc     qword ptr [rip + g_jp]
-    jmp     .Lnpl_loop
+    call    j_obj_next
+    test    eax, eax
+    jnz     .Lnpl_loop
 
 .Lnpl_end:
     mov     dil, '}'
@@ -2999,6 +2724,20 @@ ndj_process_line:
     inc     rsi
     jmp     91b
 92:
+.endm
+
+# Compact callable u32 parser for colder P1 fast paths (sets CF=1 on fail, CF=0 & eax=val on ok)
+p1_u32_fn:
+    P1_U32  .Lp1u32_fail
+    clc
+    ret
+.Lp1u32_fail:
+    stc
+    ret
+
+.macro P1_U32_C fail
+    call    p1_u32_fn
+    jc      \fail
 .endm
 
 # Helper macro: parse binderInfo after '"binderInfo":"' into r10d, advance rsi past '"'.
@@ -3311,7 +3050,7 @@ p1_parse_chunk_sse2:
     cmp     word ptr [rbx + 4], 0x3A22          # ":
     jne     .Lp1_fallback
     lea     rsi, [rbx + 6]
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     ebp, eax                            # in (id)
     lea     rax, [rsi + 22]
     cmp     rax, r12
@@ -3324,7 +3063,7 @@ p1_parse_chunk_sse2:
     cmp     word ptr [rsi + 12], 0x3A22         # ":
     jne     .Lp1_fallback
     add     rsi, 14
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax                            # pre (a)
     lea     rax, [rsi + 11]
     cmp     rax, r12
@@ -3399,7 +3138,7 @@ p1_parse_chunk_sse2:
     cmp     dword ptr [rsi + 8], 0x3A226922     # "i":
     jne     .Lp1_fallback
     add     rsi, 12
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r9d, eax                            # num (b)
     lea     rax, [rsi + 10]
     cmp     rax, r12
@@ -3411,7 +3150,7 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rsi + 6], ':'
     jne     .Lp1_fallback
     add     rsi, 7
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax                            # pre (a)
     lea     rax, [rsi + 2]
     cmp     rax, r12
@@ -3447,7 +3186,7 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rbx + 16], ':'
     jne     .Lp1_fallback
     lea     rsi, [rbx + 17]
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax                            # name (a)
     lea     rax, [rsi + 16]
     cmp     rax, r12
@@ -3463,7 +3202,7 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rsi], ']'
     je      .Lp1_const_us_end
     # 1st level
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r9d, eax                            # us0 (b)
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3474,7 +3213,7 @@ p1_parse_chunk_sse2:
     jne     .Lp1_fallback
     inc     rsi
     # 2nd level
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r14d, eax                           # us1 (c)
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3493,7 +3232,7 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rsi + 6], ':'
     jne     .Lp1_fallback
     add     rsi, 7
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     ebp, eax                            # ie (id)
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3521,7 +3260,7 @@ p1_parse_chunk_sse2:
     cmp     [rbx], rax
     jne     .Lp1_fallback
     lea     rsi, [rbx + 8]
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax
     lea     rax, [rsi + 8]
     cmp     rax, r12
@@ -3531,7 +3270,7 @@ p1_parse_chunk_sse2:
     cmp     word ptr [rsi + 4], 0x3A22          # ":
     jne     .Lp1_fallback
     add     rsi, 6
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     ebp, eax
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3557,7 +3296,7 @@ p1_parse_chunk_sse2:
     cmp     [rbx], rax
     jne     .Lp1_fallback
     lea     rsi, [rbx + 8]
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax
     lea     rax, [rsi + 8]
     cmp     rax, r12
@@ -3567,7 +3306,7 @@ p1_parse_chunk_sse2:
     cmp     word ptr [rsi + 4], 0x3A22          # ":
     jne     .Lp1_fallback
     add     rsi, 6
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     ebp, eax
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3592,7 +3331,7 @@ p1_parse_chunk_sse2:
     cmp     word ptr [rbx + 4], 0x3A22          # ":
     jne     .Lp1_fallback
     lea     rsi, [rbx + 6]
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     ebp, eax
     lea     rax, [rsi + 10]
     cmp     rax, r12
@@ -3601,7 +3340,7 @@ p1_parse_chunk_sse2:
     cmp     [rsi], rax
     jne     .Lp1_il_param
     add     rsi, 8
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax
     cmp     rsi, r12
     jae     .Lp1_fallback
@@ -3623,7 +3362,7 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rsi + 8], ':'
     jne     .Lp1_fallback
     add     rsi, 9
-    P1_U32  .Lp1_fallback
+    P1_U32_C .Lp1_fallback
     mov     r8d, eax
     cmp     rsi, r12
     jae     .Lp1_fallback
