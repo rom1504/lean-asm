@@ -1,0 +1,1493 @@
+import Wasm.Eval
+
+/-!
+  `Wasm.Hoare` — Zero-TCB Compositional Hoare Logic over `Wasm.ByteMem`.
+
+  Every rule in this module is directly proved sound against `Wasm.byteEvalInstrs`
+  and `Wasm.byteExecRaw` using ONLY Lean's standard core axioms
+  (`propext`, `Classical.choice`, `Quot.sound`).
+
+  Key features:
+  - **Fuel-polymorphic total correctness (`WasmTriple` / `WasmWP`)**: proves both
+    termination (non-trapping for all sufficiently large fuel) and functional
+    postconditions, with zero manual fuel arithmetic at composition sites.
+  - **Free arbitrary-fuel partial correctness (`WasmTriple.partial_sound`)**: via
+    fuel monotonicity + determinism of `byteEvalInstrs`, any `WasmTriple` proof
+    immediately implies arbitrary-fuel partial correctness for `byteExecRaw`.
+  - **Full instruction coverage**: straight-line ops, all `i32` comparisons and
+    arithmetic/bitwise ops, `ByteMem` loads/stores/copy, `if`, `block`, `br`,
+    `br_if`, `return`, `loop` (invariant + decreasing measure), and `call`.
+  - **Region Frame Rule (`hoare_frame`)**: any predicate depending only on bytes
+    in read-region `RBytes` and globals in `RGlobals` is automatically preserved
+    across any block whose modifications stay inside disjoint `(W, G)`.
+-/
+
+namespace Wasm.Hoare
+
+open Wasm
+
+-- =============================================================================
+-- 1. Fuel Monotonicity, Size Preservation & List-Append Lemmas
+-- =============================================================================
+
+/-- Mutual fuel monotonicity for `byteEvalInstr` and `byteEvalInstrs`:
+    if evaluation succeeds with fuel `f`, it produces the exact same `.ok` result
+    for every `f' ≥ f`. -/
+theorem byteEval_mono_aux (env : ModuleEnv) :
+    ∀ f,
+      (∀ instr st ctrl st' f', f ≤ f' →
+        byteEvalInstr env f instr st = .ok ctrl st' →
+        byteEvalInstr env f' instr st = .ok ctrl st') ∧
+      (∀ instrs st ctrl st' f', f ≤ f' →
+        byteEvalInstrs env f instrs st = .ok ctrl st' →
+        byteEvalInstrs env f' instrs st = .ok ctrl st') := by
+  intro f
+  induction f with
+  | zero =>
+    refine ⟨?_, ?_⟩
+    · intro _ _ _ _ _ _ h; simp [byteEvalInstr] at h
+    · intro _ _ _ _ _ _ h; simp [byteEvalInstrs] at h
+  | succ f ih =>
+    rcases ih with ⟨ihI, ihIs⟩
+    refine ⟨?_, ?_⟩
+    · intro instr st ctrl st' f' hle h
+      obtain ⟨k, rfl⟩ : ∃ k, f' = k + 1 := ⟨f' - 1, by omega⟩
+      have hfk : f ≤ k := by omega
+      cases instr with
+      | nop | unreachable | drop | select | ret | br _ | brIf _
+      | localGet _ | localSet _ | localTee _ | globalGet _ | globalSet _
+      | i32Const _ | i32Load _ _ | i32Load8U _ _ | i32Store _ _ | i32Store8 _ _
+      | memoryCopy
+      | i32Eqz | i32Eq | i32Ne | i32LtS | i32LtU | i32GtS | i32GtU
+      | i32LeS | i32LeU | i32GeS | i32GeU
+      | i32Add | i32Sub | i32Mul | i32And | i32Or | i32Xor
+      | i32Shl | i32ShrS | i32ShrU =>
+        simpa only [byteEvalInstr] using h
+      | block bt body =>
+        simp only [byteEvalInstr] at h ⊢
+        cases hb : byteEvalInstrs env f body st with
+        | trap _ => rw [hb] at h; cases h
+        | ok cb st1 =>
+          rw [hb] at h
+          rw [ihIs body st cb st1 k hfk hb]
+          exact h
+      | loop bt body =>
+        simp only [byteEvalInstr] at h ⊢
+        cases hb : byteEvalInstrs env f body st with
+        | trap _ => rw [hb] at h; cases h
+        | ok cb st1 =>
+          rw [hb] at h
+          rw [ihIs body st cb st1 k hfk hb]
+          cases cb with
+          | normal => exact h
+          | ret => exact h
+          | br d =>
+            cases d with
+            | zero => exact ihI (.loop bt body) st1 ctrl st' k hfk h
+            | succ _ => exact h
+      | ifElse bt tb eb =>
+        simp only [byteEvalInstr] at h ⊢
+        cases hstk : st.stack with
+        | nil => rw [hstk] at h; cases h
+        | cons c rest =>
+          rw [hstk] at h; dsimp only at h ⊢
+          cases hb : byteEvalInstrs env f (if c != 0 then tb else eb) { st with stack := rest } with
+          | trap _ => rw [hb] at h; cases h
+          | ok cb st1 =>
+            rw [hb] at h
+            rw [ihIs (if c != 0 then tb else eb) { st with stack := rest } cb st1 k hfk hb]
+            exact h
+      | call funcIdx =>
+        simp only [byteEvalInstr] at h ⊢
+        cases henv : env funcIdx with
+        | none => rw [henv] at h; cases h
+        | some spec =>
+          rw [henv] at h; dsimp only at h ⊢
+          cases hdec : Decode.decodeBody spec.rawBytes with
+          | none => rw [hdec] at h; cases h
+          | some body =>
+            rw [hdec] at h; dsimp only at h ⊢
+            cases hpop : popArgs spec.numParams st.stack with
+            | none => rw [hpop] at h; cases h
+            | some p =>
+              rw [hpop] at h; dsimp only at h ⊢
+              let calleeSt : ByteState := {
+                locals := initLocals p.1, globals := st.globals, mem := st.mem, stack := []
+              }
+              cases hc : byteEvalInstrs env f body.instrs calleeSt with
+              | trap _ => rw [hc] at h; cases h
+              | ok cc resSt =>
+                rw [hc] at h
+                rw [ihIs body.instrs calleeSt cc resSt k hfk hc]
+                exact h
+    · intro instrs st ctrl st' f' hle h
+      obtain ⟨k, rfl⟩ : ∃ k, f' = k + 1 := ⟨f' - 1, by omega⟩
+      have hfk : f ≤ k := by omega
+      cases instrs with
+      | nil => simpa only [byteEvalInstrs] using h
+      | cons i is =>
+        simp only [byteEvalInstrs] at h ⊢
+        cases hi : byteEvalInstr env f i st with
+        | trap _ => rw [hi] at h; cases h
+        | ok ci st1 =>
+          rw [hi] at h
+          rw [ihI i st ci st1 k hfk hi]
+          cases ci with
+          | normal => exact ihIs is st1 ctrl st' k hfk h
+          | br _ => exact h
+          | ret => exact h
+
+theorem byteEvalInstr_mono {env : ModuleEnv} {f f' : Nat} {i : Instr}
+    {st st' : ByteState} {ctrl : Control}
+    (h : byteEvalInstr env f i st = .ok ctrl st') (hle : f ≤ f') :
+    byteEvalInstr env f' i st = .ok ctrl st' :=
+  (byteEval_mono_aux env f).1 i st ctrl st' f' hle h
+
+theorem byteEvalInstrs_mono {env : ModuleEnv} {f f' : Nat} {is : List Instr}
+    {st st' : ByteState} {ctrl : Control}
+    (h : byteEvalInstrs env f is st = .ok ctrl st') (hle : f ≤ f') :
+    byteEvalInstrs env f' is st = .ok ctrl st' :=
+  (byteEval_mono_aux env f).2 is st ctrl st' f' hle h
+
+/-- Sequential append lemma (normal exit of first list):
+    if `is1` evaluates to `.ok .normal st1` in fuel `f1`, and `is2` evaluates to
+    `.ok ctrl st2` in fuel `f2`, then `is1 ++ is2` evaluates to `.ok ctrl st2`
+    for every `fuel ≥ f1 + f2`. -/
+theorem byteEvalInstrs_append_normal {env : ModuleEnv}
+    {is1 is2 : List Instr} {st st1 st2 : ByteState} {ctrl : Control}
+    {f1 f2 fuel : Nat}
+    (h1 : byteEvalInstrs env f1 is1 st = .ok .normal st1)
+    (h2 : byteEvalInstrs env f2 is2 st1 = .ok ctrl st2)
+    (hfuel : f1 + f2 ≤ fuel) :
+    byteEvalInstrs env fuel (is1 ++ is2) st = .ok ctrl st2 := by
+  induction is1 generalizing st f1 fuel with
+  | nil =>
+    cases f1 with
+    | zero => simp [byteEvalInstrs] at h1
+    | succ _ =>
+      simp only [byteEvalInstrs, ByteEvalResult.ok.injEq, true_and] at h1
+      subst h1
+      exact byteEvalInstrs_mono h2 (by omega)
+  | cons i rest ih =>
+    cases f1 with
+    | zero => simp [byteEvalInstrs] at h1
+    | succ f1' =>
+      obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
+      simp only [List.cons_append, byteEvalInstrs] at h1 ⊢
+      cases hi : byteEvalInstr env f1' i st with
+      | trap _ => rw [hi] at h1; cases h1
+      | ok ci stMid =>
+        rw [hi] at h1
+        cases ci with
+        | normal =>
+          rw [byteEvalInstr_mono hi (by omega)]
+          exact ih h1 (by omega)
+        | br _ => simp at h1
+        | ret => simp at h1
+
+/-- Sequential append lemma (early exit `.br` or `.ret` of first list):
+    if `is1` exits early with `ctrl ≠ .normal` in fuel `f1`, then `is1 ++ is2`
+    exits with the exact same `.ok ctrl st1` for every `fuel ≥ f1`. -/
+theorem byteEvalInstrs_append_early {env : ModuleEnv}
+    {is1 is2 : List Instr} {st st1 : ByteState} {ctrl : Control}
+    {f1 fuel : Nat}
+    (h1 : byteEvalInstrs env f1 is1 st = .ok ctrl st1)
+    (hne : ctrl ≠ .normal)
+    (hfuel : f1 ≤ fuel) :
+    byteEvalInstrs env fuel (is1 ++ is2) st = .ok ctrl st1 := by
+  induction is1 generalizing st f1 fuel with
+  | nil =>
+    cases f1 with
+    | zero => simp [byteEvalInstrs] at h1
+    | succ _ =>
+      simp only [byteEvalInstrs, ByteEvalResult.ok.injEq] at h1
+      exact absurd h1.1.symm hne
+  | cons i rest ih =>
+    cases f1 with
+    | zero => simp [byteEvalInstrs] at h1
+    | succ f1' =>
+      obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
+      simp only [List.cons_append, byteEvalInstrs] at h1 ⊢
+      cases hi : byteEvalInstr env f1' i st with
+      | trap _ => rw [hi] at h1; cases h1
+      | ok ci stMid =>
+        rw [hi] at h1
+        rw [byteEvalInstr_mono hi (by omega)]
+        cases ci with
+        | normal => exact ih h1 (by omega)
+        | br _ => exact h1
+        | ret => exact h1
+
+/-- Unchecked 32-bit little-endian write (exact payload of `ByteMem.store32` when in bounds). -/
+def write32Raw (m : ByteMem) (addr val : UInt32) : ByteMem :=
+  let b0 : UInt8 := (val &&& 0xFF).toUInt8
+  let b1 : UInt8 := ((val >>> 8) &&& 0xFF).toUInt8
+  let b2 : UInt8 := ((val >>> 16) &&& 0xFF).toUInt8
+  let b3 : UInt8 := ((val >>> 24) &&& 0xFF).toUInt8
+  { m with
+    read8 := fun a =>
+      if a == addr then b0
+      else if a == addr + 1 then b1
+      else if a == addr + 2 then b2
+      else if a == addr + 3 then b3
+      else m.read8 a
+    writeLog := (addr.toNat, 4) :: m.writeLog
+  }
+
+/-- Unchecked 8-bit write (exact payload of `ByteMem.store8` when in bounds). -/
+def write8Raw (m : ByteMem) (addr val : UInt32) : ByteMem :=
+  let b : UInt8 := (val &&& 0xFF).toUInt8
+  { m with
+    read8 := fun a => if a == addr then b else m.read8 a
+    writeLog := (addr.toNat, 1) :: m.writeLog
+  }
+
+theorem store32_eq_some_write32Raw {m : ByteMem} {addr val : UInt32}
+    (h : addr.toNat + 4 ≤ m.sizeBytes) :
+    m.store32 addr val = some (write32Raw m addr val) := by
+  unfold ByteMem.store32 ByteMem.inBounds32 write32Raw
+  simp [h]
+
+theorem store8_eq_some_write8Raw {m : ByteMem} {addr val : UInt32}
+    (h : addr.toNat + 1 ≤ m.sizeBytes) :
+    m.store8 addr val = some (write8Raw m addr val) := by
+  unfold ByteMem.store8 ByteMem.inBounds8 write8Raw
+  simp [h]
+
+theorem ByteMem.load32_eq_some_read32 {m : ByteMem} {addr : UInt32}
+    (h : addr.toNat + 4 ≤ m.sizeBytes) :
+    m.load32 addr = some (m.read32 addr) := by
+  unfold ByteMem.load32 ByteMem.inBounds32
+  simp [h]
+
+theorem ByteMem.load8U_eq_some_read8 {m : ByteMem} {addr : UInt32}
+    (h : addr.toNat + 1 ≤ m.sizeBytes) :
+    m.load8U addr = some (m.read8 addr).toUInt32 := by
+  unfold ByteMem.load8U ByteMem.inBounds8
+  simp [h]
+
+theorem ByteMem.store32_sizeBytes {m m' : ByteMem} {addr val : UInt32}
+    (h : m.store32 addr val = some m') : m'.sizeBytes = m.sizeBytes := by
+  unfold ByteMem.store32 at h; split at h <;> cases h; rfl
+
+theorem ByteMem.store8_sizeBytes {m m' : ByteMem} {addr val : UInt32}
+    (h : m.store8 addr val = some m') : m'.sizeBytes = m.sizeBytes := by
+  unfold ByteMem.store8 at h; split at h <;> cases h; rfl
+
+theorem ByteMem.copyBytes_sizeBytes {m m' : ByteMem} {dst src len : UInt32}
+    (h : m.copyBytes dst src len = some m') : m'.sizeBytes = m.sizeBytes := by
+  unfold ByteMem.copyBytes at h; split at h <;> cases h; rfl
+
+theorem effectiveAddr_zero (base : UInt32) : effectiveAddr base 0 = some base := by
+  unfold effectiveAddr
+  have hlt : (0 : UInt32).toNat + base.toNat < 2 ^ 32 := by
+    have h0 : (0 : UInt32).toNat = 0 := rfl
+    have h1 : base.toNat < 2 ^ 32 := base.toBitVec.isLt
+    omega
+  simp only [hlt, ↓reduceIte, UInt32.zero_add]
+
+theorem effectiveAddr_of_lt {base offset : UInt32}
+    (h : base.toNat + offset.toNat < 2 ^ 32) :
+    effectiveAddr base offset = some (base + offset) := by
+  unfold effectiveAddr
+  have hcomm : offset.toNat + base.toNat < 2 ^ 32 := by omega
+  simp only [hcomm, ↓reduceIte, UInt32.add_comm]
+
+-- =============================================================================
+-- 2. Core Hoare-Logic & Weakest-Precondition Definitions
+-- =============================================================================
+
+/-- Predicate on Wasm32 `ByteState`. -/
+abbrev StatePred := ByteState → Prop
+
+/-- Postcondition on `(Control, ByteState)` — handles `.normal`, `.br d`, and `.ret`. -/
+abbrev CtrlPred := Control → ByteState → Prop
+
+/-- Normal-exit postcondition: terminates with `.normal` and satisfies `Q`. -/
+def NormalPost (Q : StatePred) : CtrlPred :=
+  fun c st => c = .normal ∧ Q st
+
+/-- Function-level postcondition: terminates with `.normal` or `.ret` and satisfies `Q`. -/
+def FuncPost (Q : StatePred) : CtrlPred :=
+  fun c st => (c = .normal ∨ c = .ret) ∧ Q st
+
+/--
+  Pointwise fuel-polymorphic weakest precondition:
+  starting from state `st`, evaluating `instrs` succeeds (never traps) for all
+  sufficiently large fuel `fuel ≥ F`, producing `.ok ctrl st'` satisfying `Q ctrl st'`.
+-/
+def WasmWP (env : ModuleEnv) (instrs : List Instr) (st : ByteState) (Q : CtrlPred) : Prop :=
+  ∃ F, ∀ fuel, F ≤ fuel →
+    ∃ ctrl st', byteEvalInstrs env fuel instrs st = .ok ctrl st' ∧ Q ctrl st'
+
+/--
+  Fuel-polymorphic compositional Hoare triple over `Wasm.ByteMem`:
+  for every initial state `st` satisfying `P`, executing `instrs` terminates
+  (for all sufficiently large fuel) with `.ok ctrl st'` satisfying `Q ctrl st'`.
+-/
+def WasmTriple (env : ModuleEnv) (P : StatePred) (instrs : List Instr) (Q : CtrlPred) : Prop :=
+  ∀ st, P st → WasmWP env instrs st Q
+
+-- =============================================================================
+-- 3. Soundness Bridges to `byteExecRaw` (Both Total & Arbitrary-Fuel Partial!)
+-- =============================================================================
+
+/-- Any `WasmWP` implies arbitrary-fuel partial correctness via fuel monotonicity. -/
+theorem WasmWP.partial_sound {env : ModuleEnv} {instrs : List Instr} {st : ByteState} {Q : CtrlPred}
+    (hwp : WasmWP env instrs st Q)
+    {fuel : Nat} {ctrl : Control} {st' : ByteState}
+    (hev : byteEvalInstrs env fuel instrs st = .ok ctrl st') :
+    Q ctrl st' := by
+  obtain ⟨F, hF⟩ := hwp
+  obtain ⟨ctrl2, st2, hev2, hQ⟩ := hF (max fuel F) (Nat.le_max_right fuel F)
+  have hev1 := byteEvalInstrs_mono hev (Nat.le_max_left fuel F)
+  rw [hev1] at hev2
+  cases hev2
+  exact hQ
+
+/-- Any `WasmTriple` implies arbitrary-fuel partial correctness (zero fuel threshold needed!). -/
+theorem WasmTriple.partial_sound {env : ModuleEnv} {P : StatePred} {instrs : List Instr} {Q : CtrlPred}
+    (htriple : WasmTriple env P instrs Q)
+    {fuel : Nat} {st st' : ByteState} {ctrl : Control}
+    (hpre : P st)
+    (hev : byteEvalInstrs env fuel instrs st = .ok ctrl st') :
+    Q ctrl st' :=
+  (htriple st hpre).partial_sound hev
+
+/-- Total-correctness bridge from `WasmTriple` to `byteExecRaw`:
+    there exists a fuel bound `F` such that for all `fuel ≥ F`, `byteExecRaw`
+    succeeds with `some (st'.stack, st'.globals, st'.mem)` satisfying `Q st'`. -/
+theorem byteExecRaw_of_triple
+    {env : ModuleEnv} {rawBytes : List UInt8} {body : FuncBody}
+    {P Q : StatePred}
+    (hdec : Decode.decodeBody rawBytes = some body)
+    (htriple : WasmTriple env P body.instrs (FuncPost Q))
+    (args : List UInt32) (globals : Nat → UInt32) (mem : ByteMem)
+    (hpre : P { locals := initLocals args, globals := globals, mem := mem, stack := [] }) :
+    ∃ F, ∀ fuel, F ≤ fuel →
+      ∃ st', byteExecRaw env fuel rawBytes args globals mem = some (st'.stack, st'.globals, st'.mem) ∧
+        Q st' := by
+  obtain ⟨F, hF⟩ := htriple _ hpre
+  refine ⟨F, fun fuel hfuel => ?_⟩
+  obtain ⟨ctrl, st', hev, hctrl, hQ⟩ := hF fuel hfuel
+  refine ⟨st', ?_, hQ⟩
+  unfold byteExecRaw
+  rw [hdec]; dsimp only
+  rw [hev]
+  rcases hctrl with rfl | rfl <;> rfl
+
+/-- Arbitrary-fuel partial-correctness bridge from `WasmTriple` to `byteExecRaw`:
+    for ANY `fuel`, if `byteExecRaw` returns `some (res, g', m')`, then `Q` holds
+    for some final state with `(res, g', m')`. -/
+theorem byteExecRaw_partial_of_triple
+    {env : ModuleEnv} {rawBytes : List UInt8} {body : FuncBody}
+    {P Q : StatePred}
+    (hdec : Decode.decodeBody rawBytes = some body)
+    (htriple : WasmTriple env P body.instrs (FuncPost Q))
+    {fuel : Nat} {args res : List UInt32} {globals g' : Nat → UInt32} {mem m' : ByteMem}
+    (hpre : P { locals := initLocals args, globals := globals, mem := mem, stack := [] })
+    (hexec : byteExecRaw env fuel rawBytes args globals mem = some (res, g', m')) :
+    ∃ st', st'.stack = res ∧ st'.globals = g' ∧ st'.mem = m' ∧ Q st' := by
+  unfold byteExecRaw at hexec
+  rw [hdec] at hexec; dsimp only at hexec
+  cases hev : byteEvalInstrs env fuel body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] } with
+  | trap _ => rw [hev] at hexec; cases hexec
+  | ok ctrl st' =>
+    rw [hev] at hexec
+    cases ctrl with
+    | br _ => simp at hexec
+    | normal =>
+      dsimp only at hexec; cases hexec
+      have ⟨_, hQ⟩ := htriple.partial_sound hpre hev
+      exact ⟨st', rfl, rfl, rfl, hQ⟩
+    | ret =>
+      dsimp only at hexec; cases hexec
+      have ⟨_, hQ⟩ := htriple.partial_sound hpre hev
+      exact ⟨st', rfl, rfl, rfl, hQ⟩
+
+-- =============================================================================
+-- 4. Structural Hoare Rules
+-- =============================================================================
+
+theorem wp_conseq {env is st} {Q1 Q2 : CtrlPred}
+    (h : WasmWP env is st Q1) (himp : ∀ c st', Q1 c st' → Q2 c st') :
+    WasmWP env is st Q2 := by
+  obtain ⟨F, hF⟩ := h
+  exact ⟨F, fun fuel hf => let ⟨c, st', hev, hq⟩ := hF fuel hf; ⟨c, st', hev, himp c st' hq⟩⟩
+
+theorem hoare_conseq {env} {P1 P2 : StatePred} {is : List Instr} {Q1 Q2 : CtrlPred}
+    (hpre : ∀ st, P1 st → P2 st)
+    (htriple : WasmTriple env P2 is Q1)
+    (hpost : ∀ c st', Q1 c st' → Q2 c st') :
+    WasmTriple env P1 is Q2 :=
+  fun st hp => wp_conseq (htriple st (hpre st hp)) hpost
+
+theorem hoare_conseq_pre {env} {P1 P2 : StatePred} {is : List Instr} {Q : CtrlPred}
+    (hpre : ∀ st, P1 st → P2 st) (htriple : WasmTriple env P2 is Q) :
+    WasmTriple env P1 is Q :=
+  hoare_conseq hpre htriple (fun _ _ h => h)
+
+theorem hoare_conseq_post {env} {P : StatePred} {is : List Instr} {Q1 Q2 : CtrlPred}
+    (htriple : WasmTriple env P is Q1) (hpost : ∀ c st', Q1 c st' → Q2 c st') :
+    WasmTriple env P is Q2 :=
+  hoare_conseq (fun _ h => h) htriple hpost
+
+theorem hoare_false {env is Q} : WasmTriple env (fun _ => False) is Q :=
+  fun _ h => False.elim h
+
+theorem hoare_pure {env} {p : Prop} {P : StatePred} {is : List Instr} {Q : CtrlPred}
+    (h : p → WasmTriple env P is Q) :
+    WasmTriple env (fun st => p ∧ P st) is Q :=
+  fun st ⟨hp, hP⟩ => h hp st hP
+
+theorem hoare_ex {env} {α : Type u} {P : α → StatePred} {is : List Instr} {Q : CtrlPred}
+    (h : ∀ x, WasmTriple env (P x) is Q) :
+    WasmTriple env (fun st => ∃ x, P x st) is Q :=
+  fun st ⟨x, hx⟩ => h x st hx
+
+theorem wp_nil {env st Q} (h : Q .normal st) : WasmWP env [] st Q :=
+  ⟨1, fun fuel hf => by
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+    exact ⟨.normal, st, rfl, h⟩⟩
+
+theorem hoare_nil {env} {P : StatePred} {Q : CtrlPred}
+    (h : ∀ st, P st → Q .normal st) :
+    WasmTriple env P [] Q :=
+  fun st hp => wp_nil (h st hp)
+
+theorem wp_seq {env is1 is2 st} {Q : CtrlPred}
+    (h : WasmWP env is1 st (fun c st1 =>
+      match c with
+      | .normal => WasmWP env is2 st1 Q
+      | .br d => Q (.br d) st1
+      | .ret => Q .ret st1)) :
+    WasmWP env (is1 ++ is2) st Q := by
+  obtain ⟨F1, hF1⟩ := h
+  obtain ⟨c1, st1, hev1, hq1⟩ := hF1 F1 (Nat.le_refl F1)
+  cases c1 with
+  | normal =>
+    obtain ⟨F2, hF2⟩ := hq1
+    refine ⟨F1 + F2, fun fuel hfuel => ?_⟩
+    obtain ⟨c2, st2, hev2, hq2⟩ := hF2 F2 (Nat.le_refl F2)
+    exact ⟨c2, st2, byteEvalInstrs_append_normal hev1 hev2 hfuel, hq2⟩
+  | br d =>
+    refine ⟨F1, fun fuel hfuel => ?_⟩
+    exact ⟨.br d, st1, byteEvalInstrs_append_early hev1 (fun hc => by cases hc) hfuel, hq1⟩
+  | ret =>
+    refine ⟨F1, fun fuel hfuel => ?_⟩
+    exact ⟨.ret, st1, byteEvalInstrs_append_early hev1 (fun hc => by cases hc) hfuel, hq1⟩
+
+theorem hoare_seq {env} {P : StatePred} {is1 is2 : List Instr} {Q1 Q2 : CtrlPred}
+    (h1 : WasmTriple env P is1 Q1)
+    (h2 : WasmTriple env (fun st => Q1 .normal st) is2 Q2)
+    (hearly : ∀ c st, c ≠ .normal → Q1 c st → Q2 c st) :
+    WasmTriple env P (is1 ++ is2) Q2 := by
+  intro st hp
+  apply wp_seq
+  apply wp_conseq (h1 st hp)
+  intro c st1 hq1
+  cases c with
+  | normal => exact h2 st1 hq1
+  | br d => exact hearly (.br d) st1 (fun hc => by cases hc) hq1
+  | ret => exact hearly .ret st1 (fun hc => by cases hc) hq1
+
+theorem hoare_cons {env} {P : StatePred} {i : Instr} {is : List Instr} {Q1 Q2 : CtrlPred}
+    (h1 : WasmTriple env P [i] Q1)
+    (h2 : WasmTriple env (fun st => Q1 .normal st) is Q2)
+    (hearly : ∀ c st, c ≠ .normal → Q1 c st → Q2 c st) :
+    WasmTriple env P (i :: is) Q2 :=
+  hoare_seq (is1 := [i]) (is2 := is) h1 h2 hearly
+
+-- =============================================================================
+-- 5. Straight-Line Instruction WP & Hoare Rules
+-- =============================================================================
+
+/-- Generic 1-step normal WP helper: if `byteEvalInstr env (f + 1) i st = .ok .normal st'`
+    independently of `f`, then `WasmWP env is st' Q` implies `WasmWP env (i :: is) st Q`. -/
+theorem wp_step_normal {env i is st st' Q}
+    (hstep : ∀ f, byteEvalInstr env (f + 1) i st = .ok .normal st')
+    (hcont : WasmWP env is st' Q) :
+    WasmWP env (i :: is) st Q := by
+  obtain ⟨F, hF⟩ := hcont
+  refine ⟨F + 2, fun fuel hf => ?_⟩
+  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+  obtain ⟨ctrl, stFinal, hev, hq⟩ := hF (f + 1) (by omega)
+  refine ⟨ctrl, stFinal, ?_, hq⟩
+  simp only [byteEvalInstrs, hstep f]
+  exact hev
+
+theorem wp_nop {env is st Q} (h : WasmWP env is st Q) :
+    WasmWP env (.nop :: is) st Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_nop {env} {P : StatePred} :
+    WasmTriple env P [.nop] (NormalPost P) :=
+  fun _ hp => wp_nop (wp_nil ⟨rfl, hp⟩)
+
+theorem wp_drop {env is locals globals mem v rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, rest⟩ Q) :
+    WasmWP env (.drop :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_drop {env} {Q : StatePred} :
+    WasmTriple env
+      (fun st => ∃ v rest, st.stack = v :: rest ∧ Q { st with stack := rest })
+      [.drop] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨v, rest, rfl, hq⟩
+  exact wp_drop (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_select {env is locals globals mem c v2 v1 rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (if c != 0 then v1 else v2) :: rest⟩ Q) :
+    WasmWP env (.select :: is) ⟨locals, globals, mem, c :: v2 :: v1 :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_select {env} {Q : StatePred} :
+    WasmTriple env
+      (fun st => ∃ c v2 v1 rest, st.stack = c :: v2 :: v1 :: rest ∧
+        Q { st with stack := (if c != 0 then v1 else v2) :: rest })
+      [.select] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨c, v2, v1, rest, rfl, hq⟩
+  exact wp_select (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_i32Const {env v is locals globals mem stack Q}
+    (h : WasmWP env is ⟨locals, globals, mem, v :: stack⟩ Q) :
+    WasmWP env (.i32Const v :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_const {env} (v : UInt32) (Q : StatePred) :
+    WasmTriple env (fun st => Q { st with stack := v :: st.stack }) [.i32Const v] (NormalPost Q) :=
+  fun ⟨_, _, _, _⟩ hq => wp_i32Const (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_localGet {env idx is locals globals mem stack Q}
+    (h : WasmWP env is ⟨locals, globals, mem, locals idx :: stack⟩ Q) :
+    WasmWP env (.localGet idx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_local_get {env} (idx : Nat) (Q : StatePred) :
+    WasmTriple env (fun st => Q { st with stack := st.locals idx :: st.stack })
+      [.localGet idx] (NormalPost Q) :=
+  fun ⟨_, _, _, _⟩ hq => wp_localGet (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_localSet {env idx is locals globals mem v rest Q}
+    (h : WasmWP env is ⟨setAt locals idx v, globals, mem, rest⟩ Q) :
+    WasmWP env (.localSet idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_local_set {env} (idx : Nat) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ v rest, st.stack = v :: rest ∧
+        Q { st with locals := setAt st.locals idx v, stack := rest })
+      [.localSet idx] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨v, rest, rfl, hq⟩
+  exact wp_localSet (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_localTee {env idx is locals globals mem v rest Q}
+    (h : WasmWP env is ⟨setAt locals idx v, globals, mem, v :: rest⟩ Q) :
+    WasmWP env (.localTee idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_local_tee {env} (idx : Nat) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ v rest, st.stack = v :: rest ∧
+        Q { st with locals := setAt st.locals idx v, stack := v :: rest })
+      [.localTee idx] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨v, rest, rfl, hq⟩
+  exact wp_localTee (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_globalGet {env idx is locals globals mem stack Q}
+    (h : WasmWP env is ⟨locals, globals, mem, globals idx :: stack⟩ Q) :
+    WasmWP env (.globalGet idx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_global_get {env} (idx : Nat) (Q : StatePred) :
+    WasmTriple env (fun st => Q { st with stack := st.globals idx :: st.stack })
+      [.globalGet idx] (NormalPost Q) :=
+  fun ⟨_, _, _, _⟩ hq => wp_globalGet (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_globalSet {env idx is locals globals mem v rest Q}
+    (h : WasmWP env is ⟨locals, setAt globals idx v, mem, rest⟩ Q) :
+    WasmWP env (.globalSet idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem hoare_global_set {env} (idx : Nat) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ v rest, st.stack = v :: rest ∧
+        Q { st with globals := setAt st.globals idx v, stack := rest })
+      [.globalSet idx] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨v, rest, rfl, hq⟩
+  exact wp_globalSet (wp_nil ⟨rfl, hq⟩)
+
+-- Unary & Binary i32 Operations
+
+theorem wp_i32Eqz {env is locals globals mem a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (a == 0) :: rest⟩ Q) :
+    WasmWP env (.i32Eqz :: is) ⟨locals, globals, mem, a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Eq {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (a == b) :: rest⟩ Q) :
+    WasmWP env (.i32Eq :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Ne {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (a != b) :: rest⟩ Q) :
+    WasmWP env (.i32Ne :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32LtS {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (decide (toInt32 a < toInt32 b)) :: rest⟩ Q) :
+    WasmWP env (.i32LtS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32LtU {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (a < b) :: rest⟩ Q) :
+    WasmWP env (.i32LtU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32GtS {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (decide (toInt32 b < toInt32 a)) :: rest⟩ Q) :
+    WasmWP env (.i32GtS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32GtU {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (b < a) :: rest⟩ Q) :
+    WasmWP env (.i32GtU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32LeS {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (decide (toInt32 a ≤ toInt32 b)) :: rest⟩ Q) :
+    WasmWP env (.i32LeS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32LeU {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (a ≤ b) :: rest⟩ Q) :
+    WasmWP env (.i32LeU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32GeS {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (decide (toInt32 b ≤ toInt32 a)) :: rest⟩ Q) :
+    WasmWP env (.i32GeS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32GeU {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (b ≤ a) :: rest⟩ Q) :
+    WasmWP env (.i32GeU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Add {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a + b) :: rest⟩ Q) :
+    WasmWP env (.i32Add :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Sub {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a - b) :: rest⟩ Q) :
+    WasmWP env (.i32Sub :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Mul {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a * b) :: rest⟩ Q) :
+    WasmWP env (.i32Mul :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32And {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a &&& b) :: rest⟩ Q) :
+    WasmWP env (.i32And :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Or {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a ||| b) :: rest⟩ Q) :
+    WasmWP env (.i32Or :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Xor {env is locals globals mem b a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a ^^^ b) :: rest⟩ Q) :
+    WasmWP env (.i32Xor :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32Shl {env is locals globals mem} {b a : UInt32} {rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a <<< (b &&& 31)) :: rest⟩ Q) :
+    WasmWP env (.i32Shl :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32ShrS {env is locals globals mem} {b a : UInt32} {rest Q}
+    (h : WasmWP env is
+      ⟨locals, globals, mem, UInt32.ofBitVec (BitVec.sshiftRight a.toBitVec (b &&& 31).toNat) :: rest⟩ Q) :
+    WasmWP env (.i32ShrS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i32ShrU {env is locals globals mem} {b a : UInt32} {rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (a >>> (b &&& 31)) :: rest⟩ Q) :
+    WasmWP env (.i32ShrU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+/-- Pure binary operator semantics for `hoare_binop`. -/
+def evalBinop : Instr → Option (UInt32 → UInt32 → UInt32)
+  | .i32Add  => some (· + ·)
+  | .i32Sub  => some (· - ·)
+  | .i32Mul  => some (· * ·)
+  | .i32And  => some (· &&& ·)
+  | .i32Or   => some (· ||| ·)
+  | .i32Xor  => some (· ^^^ ·)
+  | .i32Shl  => some (fun a b => a <<< (b &&& 31))
+  | .i32ShrU => some (fun a b => a >>> (b &&& 31))
+  | .i32ShrS => some (fun a b => UInt32.ofBitVec (BitVec.sshiftRight a.toBitVec (b &&& 31).toNat))
+  | .i32Eq   => some (fun a b => boolToU32 (a == b))
+  | .i32Ne   => some (fun a b => boolToU32 (a != b))
+  | .i32LtU  => some (fun a b => boolToU32 (a < b))
+  | .i32LtS  => some (fun a b => boolToU32 (decide (toInt32 a < toInt32 b)))
+  | .i32GtU  => some (fun a b => boolToU32 (b < a))
+  | .i32GtS  => some (fun a b => boolToU32 (decide (toInt32 b < toInt32 a)))
+  | .i32LeU  => some (fun a b => boolToU32 (a ≤ b))
+  | .i32LeS  => some (fun a b => boolToU32 (decide (toInt32 a ≤ toInt32 b)))
+  | .i32GeU  => some (fun a b => boolToU32 (b ≤ a))
+  | .i32GeS  => some (fun a b => boolToU32 (decide (toInt32 b ≤ toInt32 a)))
+  | _        => none
+
+/-- Unified Hoare rule for all 19 binary `i32` instructions (`add`, `sub`, `mul`, `and`, `or`,
+    `xor`, `shl`, `shr_u`, `shr_s`, `eq`, `ne`, `lt_u`, `lt_s`, `gt_u`, `gt_s`, `le_u`, `le_s`,
+    `ge_u`, `ge_s`). -/
+theorem hoare_binop {env} {instr : Instr} {op : UInt32 → UInt32 → UInt32}
+    (hop : evalBinop instr = some op) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ b a rest, st.stack = b :: a :: rest ∧ Q { st with stack := op a b :: rest })
+      [instr] (NormalPost Q) := by
+  intro st h
+  rcases st with ⟨l, g, m, stk⟩
+  rcases h with ⟨b, a, rest, rfl, hq⟩
+  cases instr <;> simp [evalBinop] at hop <;> subst hop
+  · exact wp_i32Eq (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Ne (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32LtS (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32LtU (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32GtS (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32GtU (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32LeS (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32LeU (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32GeS (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32GeU (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Add (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Sub (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Mul (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32And (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Or (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Xor (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32Shl (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32ShrS (wp_nil ⟨rfl, hq⟩)
+  · exact wp_i32ShrU (wp_nil ⟨rfl, hq⟩)
+
+theorem hoare_eqz {env} (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ a rest, st.stack = a :: rest ∧ Q { st with stack := boolToU32 (a == 0) :: rest })
+      [.i32Eqz] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨a, rest, rfl, hq⟩
+  exact wp_i32Eqz (wp_nil ⟨rfl, hq⟩)
+
+-- =============================================================================
+-- 6. Memory Load / Store / Copy WP & Hoare Rules
+-- =============================================================================
+
+theorem wp_i32Load {env align off is locals globals mem base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 4 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, mem, mem.read32 ea :: rest⟩ Q) :
+    WasmWP env (.i32Load align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  apply wp_step_normal _ h
+  intro f
+  simp only [byteEvalInstr, heff, ByteMem.load32_eq_some_read32 hbounds]
+
+theorem wp_i32Load0 {env align is locals globals mem base rest Q}
+    (hbounds : base.toNat + 4 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, mem, mem.read32 base :: rest⟩ Q) :
+    WasmWP env (.i32Load align 0 :: is) ⟨locals, globals, mem, base :: rest⟩ Q :=
+  wp_i32Load (effectiveAddr_zero base) hbounds h
+
+theorem hoare_load32 {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ base rest ea, st.stack = base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 4 ≤ st.mem.sizeBytes ∧
+        Q { st with stack := st.mem.read32 ea :: rest })
+      [.i32Load align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i32Load heff hbounds (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_i32Load8U {env align off is locals globals mem base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 1 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, mem, (mem.read8 ea).toUInt32 :: rest⟩ Q) :
+    WasmWP env (.i32Load8U align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  apply wp_step_normal _ h
+  intro f
+  simp only [byteEvalInstr, heff, ByteMem.load8U_eq_some_read8 hbounds]
+
+theorem hoare_load8_u {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ base rest ea, st.stack = base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 1 ≤ st.mem.sizeBytes ∧
+        Q { st with stack := (st.mem.read8 ea).toUInt32 :: rest })
+      [.i32Load8U align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i32Load8U heff hbounds (wp_nil ⟨rfl, hq⟩)
+
+theorem wp_i32Store {env align off is locals globals mem val base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 4 ≤ mem.sizeBytes)
+    (h : ∀ m', mem.store32 ea val = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
+    WasmWP env (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q := by
+  have hst : mem.store32 ea val = some (write32Raw mem ea val) :=
+    store32_eq_some_write32Raw hbounds
+  apply wp_step_normal _ (h _ hst)
+  intro f
+  simp only [byteEvalInstr, heff, hst]
+
+theorem wp_i32Store_raw {env align off is locals globals mem val base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 4 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, write32Raw mem ea val, rest⟩ Q) :
+    WasmWP env (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  wp_i32Store heff hbounds (fun m' hm' => by
+    rw [store32_eq_some_write32Raw hbounds] at hm'
+    cases hm'; exact h)
+
+theorem hoare_store32 {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ val base rest ea, st.stack = val :: base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 4 ≤ st.mem.sizeBytes ∧
+        ∀ m', st.mem.store32 ea val = some m' → Q { st with mem := m', stack := rest })
+      [.i32Store align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨val, base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i32Store heff hbounds (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
+
+theorem wp_i32Store8 {env align off is locals globals mem val base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 1 ≤ mem.sizeBytes)
+    (h : ∀ m', mem.store8 ea val = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
+    WasmWP env (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q := by
+  have hst : mem.store8 ea val = some (write8Raw mem ea val) :=
+    store8_eq_some_write8Raw hbounds
+  apply wp_step_normal _ (h _ hst)
+  intro f
+  simp only [byteEvalInstr, heff, hst]
+
+theorem wp_i32Store8_raw {env align off is locals globals mem val base rest Q ea}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 1 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, write8Raw mem ea val, rest⟩ Q) :
+    WasmWP env (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  wp_i32Store8 heff hbounds (fun m' hm' => by
+    rw [store8_eq_some_write8Raw hbounds] at hm'
+    cases hm'; exact h)
+
+theorem hoare_store8 {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ val base rest ea, st.stack = val :: base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 1 ≤ st.mem.sizeBytes ∧
+        ∀ m', st.mem.store8 ea val = some m' → Q { st with mem := m', stack := rest })
+      [.i32Store8 align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨val, base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i32Store8 heff hbounds (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
+
+theorem wp_memoryCopy {env is locals globals mem len src dst rest Q}
+    (hdst : dst.toNat + len.toNat ≤ mem.sizeBytes)
+    (hsrc : src.toNat + len.toNat ≤ mem.sizeBytes)
+    (h : ∀ m', mem.copyBytes dst src len = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
+    WasmWP env (.memoryCopy :: is) ⟨locals, globals, mem, len :: src :: dst :: rest⟩ Q := by
+  have hcp : ∃ m', mem.copyBytes dst src len = some m' := by
+    unfold ByteMem.copyBytes; simp [hdst, hsrc]
+  obtain ⟨m', hm'⟩ := hcp
+  apply wp_step_normal _ (h m' hm')
+  intro f
+  simp only [byteEvalInstr, hm']
+
+theorem hoare_memory_copy {env} (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ len src dst rest, st.stack = len :: src :: dst :: rest ∧
+        dst.toNat + len.toNat ≤ st.mem.sizeBytes ∧
+        src.toNat + len.toNat ≤ st.mem.sizeBytes ∧
+        ∀ m', st.mem.copyBytes dst src len = some m' → Q { st with mem := m', stack := rest })
+      [.memoryCopy] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨len, src, dst, rest, rfl, hdst, hsrc, hq⟩
+  exact wp_memoryCopy hdst hsrc (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
+
+-- =============================================================================
+-- 7. Control Flow WP & Hoare Rules (`ret`, `br`, `br_if`, `if`, `block`, `loop`)
+-- =============================================================================
+
+theorem wp_ret {env is st Q} (h : Q .ret st) : WasmWP env (.ret :: is) st Q :=
+  ⟨2, fun fuel hf => by
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    exact ⟨.ret, st, rfl, h⟩⟩
+
+theorem hoare_return {env} {P : StatePred} {is : List Instr} {Q : CtrlPred}
+    (h : ∀ st, P st → Q .ret st) :
+    WasmTriple env P (.ret :: is) Q :=
+  fun st hp => wp_ret (h st hp)
+
+theorem wp_br {env d is st Q} (h : Q (.br d) st) : WasmWP env (.br d :: is) st Q :=
+  ⟨2, fun fuel hf => by
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    exact ⟨.br d, st, rfl, h⟩⟩
+
+theorem hoare_br {env} (d : Nat) {P : StatePred} {is : List Instr} {Q : CtrlPred}
+    (h : ∀ st, P st → Q (.br d) st) :
+    WasmTriple env P (.br d :: is) Q :=
+  fun st hp => wp_br (h st hp)
+
+theorem wp_brIf {env d is locals globals mem cond rest Q}
+    (ht : (cond != 0) = true → Q (.br d) ⟨locals, globals, mem, rest⟩)
+    (hf : (cond != 0) = false → WasmWP env is ⟨locals, globals, mem, rest⟩ Q) :
+    WasmWP env (.brIf d :: is) ⟨locals, globals, mem, cond :: rest⟩ Q := by
+  by_cases hc : (cond != 0) = true
+  · refine ⟨2, fun fuel hfuel => ?_⟩
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    exact ⟨.br d, ⟨locals, globals, mem, rest⟩, by simp [byteEvalInstrs, byteEvalInstr, hc], ht hc⟩
+  · have hcf : (cond != 0) = false := Bool.eq_false_iff.mpr hc
+    apply wp_step_normal _ (hf hcf)
+    intro f
+    simp [byteEvalInstr, hcf]
+
+theorem hoare_br_if {env} (d : Nat) {P : StatePred} {is : List Instr} {Q : CtrlPred}
+    (ht : ∀ l g m c rest, P ⟨l, g, m, c :: rest⟩ → (c != 0) = true → Q (.br d) ⟨l, g, m, rest⟩)
+    (hf : WasmTriple env
+      (fun st => ∃ c, (c != 0) = false ∧ P { st with stack := c :: st.stack }) is Q) :
+    WasmTriple env
+      (fun st => (∃ c rest, st.stack = c :: rest) ∧ P st)
+      (.brIf d :: is) Q := by
+  rintro ⟨l, g, m, stk⟩ ⟨⟨c, rest, rfl⟩, hp⟩
+  exact wp_brIf (ht l g m c rest hp) (fun hcf => hf ⟨l, g, m, rest⟩ ⟨c, hcf, hp⟩)
+
+theorem wp_block {env bt body is st Q}
+    (h : WasmWP env body st (fun c st1 =>
+      match c with
+      | .normal => WasmWP env is st1 Q
+      | .br 0 => WasmWP env is st1 Q
+      | .br (d + 1) => Q (.br d) st1
+      | .ret => Q .ret st1)) :
+    WasmWP env (.block bt body :: is) st Q := by
+  obtain ⟨Fb, hFb⟩ := h
+  obtain ⟨cb, st1, hevb, hqb⟩ := hFb Fb (Nat.le_refl Fb)
+  cases cb with
+  | normal =>
+    obtain ⟨Fi, hFi⟩ := hqb
+    refine ⟨max Fb Fi + 2, fun fuel hfuel => ?_⟩
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    obtain ⟨c2, st2, hev2, hq2⟩ := hFi (f + 1) (by omega)
+    refine ⟨c2, st2, ?_, hq2⟩
+    simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+    exact hev2
+  | ret =>
+    refine ⟨Fb + 2, fun fuel hfuel => ?_⟩
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    refine ⟨.ret, st1, ?_, hqb⟩
+    simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+  | br d =>
+    cases d with
+    | zero =>
+      obtain ⟨Fi, hFi⟩ := hqb
+      refine ⟨max Fb Fi + 2, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+      obtain ⟨c2, st2, hev2, hq2⟩ := hFi (f + 1) (by omega)
+      refine ⟨c2, st2, ?_, hq2⟩
+      simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+      exact hev2
+    | succ d =>
+      refine ⟨Fb + 2, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+      refine ⟨.br d, st1, ?_, hqb⟩
+      simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+
+theorem hoare_block {env} (bt : BlockType) {P : StatePred} {body : List Instr} {Q : CtrlPred}
+    (hbody : WasmTriple env P body (fun c st' =>
+      match c with
+      | .normal => Q .normal st'
+      | .br 0 => Q .normal st'
+      | .br (d + 1) => Q (.br d) st'
+      | .ret => Q .ret st')) :
+    WasmTriple env P [.block bt body] Q := by
+  intro st hp
+  apply wp_block
+  apply wp_conseq (hbody st hp)
+  intro c st1 hq
+  cases c with
+  | normal => exact wp_nil hq
+  | ret => exact hq
+  | br d =>
+    cases d with
+    | zero => exact wp_nil hq
+    | succ _ => exact hq
+
+theorem wp_ifElse {env bt tb eb is locals globals mem} {cond : UInt32} {rest Q}
+    (ht : (cond != 0) = true →
+      WasmWP env tb ⟨locals, globals, mem, rest⟩ (fun c st1 =>
+        match c with
+        | .normal => WasmWP env is st1 Q
+        | .br 0 => WasmWP env is st1 Q
+        | .br (d + 1) => Q (.br d) st1
+        | .ret => Q .ret st1))
+    (hf : (cond != 0) = false →
+      WasmWP env eb ⟨locals, globals, mem, rest⟩ (fun c st1 =>
+        match c with
+        | .normal => WasmWP env is st1 Q
+        | .br 0 => WasmWP env is st1 Q
+        | .br (d + 1) => Q (.br d) st1
+        | .ret => Q .ret st1)) :
+    WasmWP env (.ifElse bt tb eb :: is) ⟨locals, globals, mem, cond :: rest⟩ Q := by
+  have hbranch :
+      WasmWP env (if cond != 0 then tb else eb) ⟨locals, globals, mem, rest⟩ (fun c st1 =>
+        match c with
+        | .normal => WasmWP env is st1 Q
+        | .br 0 => WasmWP env is st1 Q
+        | .br (d + 1) => Q (.br d) st1
+        | .ret => Q .ret st1) := by
+    by_cases hc : (cond != 0) = true
+    · simp only [hc, ↓reduceIte]; exact ht hc
+    · have hcf : (cond != 0) = false := Bool.eq_false_iff.mpr hc
+      simp only [hcf, Bool.false_eq_true, ↓reduceIte]; exact hf hcf
+  obtain ⟨Fb, hFb⟩ := hbranch
+  obtain ⟨cb, st1, hevb, hqb⟩ := hFb Fb (Nat.le_refl Fb)
+  cases cb with
+  | normal =>
+    obtain ⟨Fi, hFi⟩ := hqb
+    refine ⟨max Fb Fi + 2, fun fuel hfuel => ?_⟩
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    obtain ⟨c2, st2, hev2, hq2⟩ := hFi (f + 1) (by omega)
+    refine ⟨c2, st2, ?_, hq2⟩
+    simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+    exact hev2
+  | ret =>
+    refine ⟨Fb + 2, fun fuel hfuel => ?_⟩
+    obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+    refine ⟨.ret, st1, ?_, hqb⟩
+    simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+  | br d =>
+    cases d with
+    | zero =>
+      obtain ⟨Fi, hFi⟩ := hqb
+      refine ⟨max Fb Fi + 2, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+      obtain ⟨c2, st2, hev2, hq2⟩ := hFi (f + 1) (by omega)
+      refine ⟨c2, st2, ?_, hq2⟩
+      simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+      exact hev2
+    | succ d =>
+      refine ⟨Fb + 2, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+      refine ⟨.br d, st1, ?_, hqb⟩
+      simp only [byteEvalInstrs, byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+
+theorem hoare_if {env} (bt : BlockType) {P : StatePred} {tb eb : List Instr} {Q : CtrlPred}
+    (ht : WasmTriple env
+      (fun st => ∃ c, (c != 0) = true ∧ P { st with stack := c :: st.stack }) tb
+      (fun c st' =>
+        match c with
+        | .normal | .br 0 => Q .normal st'
+        | .br (d + 1) => Q (.br d) st'
+        | .ret => Q .ret st'))
+    (hf : WasmTriple env
+      (fun st => ∃ c, (c != 0) = false ∧ P { st with stack := c :: st.stack }) eb
+      (fun c st' =>
+        match c with
+        | .normal | .br 0 => Q .normal st'
+        | .br (d + 1) => Q (.br d) st'
+        | .ret => Q .ret st')) :
+    WasmTriple env
+      (fun st => (∃ c rest, st.stack = c :: rest) ∧ P st)
+      [.ifElse bt tb eb] Q := by
+  rintro ⟨l, g, m, stk⟩ ⟨⟨c, rest, rfl⟩, hp⟩
+  apply wp_ifElse
+  · intro hct
+    apply wp_conseq (ht ⟨l, g, m, rest⟩ ⟨c, hct, hp⟩)
+    intro cb st1 hq
+    cases cb with
+    | normal => exact wp_nil hq
+    | ret => exact hq
+    | br d => cases d with | zero => exact wp_nil hq | succ _ => exact hq
+  · intro hcf
+    apply wp_conseq (hf ⟨l, g, m, rest⟩ ⟨c, hcf, hp⟩)
+    intro cb st1 hq
+    cases cb with
+    | normal => exact wp_nil hq
+    | ret => exact hq
+    | br d => cases d with | zero => exact wp_nil hq | succ _ => exact hq
+
+/-- Auxiliary strong-induction lemma for `loop` instruction evaluation. -/
+private theorem loop_instr_wp_aux
+    (env : ModuleEnv) (bt : BlockType) (body : List Instr)
+    (Inv : StatePred) (Q : CtrlPred) (measure : ByteState → Nat)
+    (hbody : ∀ k, WasmTriple env (fun st => Inv st ∧ measure st = k) body
+      (fun c st' =>
+        match c with
+        | .normal => Q .normal st'
+        | .br 0 => Inv st' ∧ measure st' < k
+        | .br (d + 1) => Q (.br d) st'
+        | .ret => Q .ret st')) :
+    ∀ k st, Inv st → measure st ≤ k →
+      ∃ F, ∀ fuel, F ≤ fuel →
+        ∃ ctrl st', byteEvalInstr env fuel (.loop bt body) st = .ok ctrl st' ∧ Q ctrl st' := by
+  intro k
+  induction k with
+  | zero =>
+    intro st hinv hle
+    have hm0 : measure st = 0 := by omega
+    obtain ⟨Fb, hFb⟩ := hbody 0 st ⟨hinv, hm0⟩
+    obtain ⟨cb, st1, hevb, hqb⟩ := hFb Fb (Nat.le_refl Fb)
+    cases cb with
+    | normal =>
+      refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+      exact ⟨.normal, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+    | ret =>
+      refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+      exact ⟨.ret, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+    | br d =>
+      cases d with
+      | zero => omega
+      | succ d =>
+        refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+        obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+        exact ⟨.br d, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+  | succ k ih =>
+    intro st hinv hle
+    obtain ⟨Fb, hFb⟩ := hbody (measure st) st ⟨hinv, rfl⟩
+    obtain ⟨cb, st1, hevb, hqb⟩ := hFb Fb (Nat.le_refl Fb)
+    cases cb with
+    | normal =>
+      refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+      exact ⟨.normal, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+    | ret =>
+      refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+      obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+      exact ⟨.ret, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+    | br d =>
+      cases d with
+      | zero =>
+        obtain ⟨hinv1, hlt1⟩ := hqb
+        obtain ⟨Fr, hFr⟩ := ih st1 hinv1 (by omega)
+        refine ⟨max Fb Fr + 1, fun fuel hfuel => ?_⟩
+        obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+        obtain ⟨cf, stf, hevf, hqf⟩ := hFr f (by omega)
+        refine ⟨cf, stf, ?_, hqf⟩
+        simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)]
+        exact hevf
+      | succ d =>
+        refine ⟨Fb + 1, fun fuel hfuel => ?_⟩
+        obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+        exact ⟨.br d, st1, by simp only [byteEvalInstr, byteEvalInstrs_mono (f' := f) hevb (by omega)], hqb⟩
+
+/-- Hoare loop rule with invariant `Inv` and decreasing measure `measure : ByteState → Nat`.
+    Supports nested loops and recursive callees with zero uniform fuel bounds. -/
+theorem hoare_loop
+    (env : ModuleEnv) (bt : BlockType) (body : List Instr)
+    (Inv : StatePred) (Q : CtrlPred) (measure : ByteState → Nat)
+    (hbody : ∀ k, WasmTriple env (fun st => Inv st ∧ measure st = k) body
+      (fun c st' =>
+        match c with
+        | .normal => Q .normal st'
+        | .br 0 => Inv st' ∧ measure st' < k
+        | .br (d + 1) => Q (.br d) st'
+        | .ret => Q .ret st')) :
+    WasmTriple env Inv [.loop bt body] Q := by
+  intro st hinv
+  obtain ⟨F, hF⟩ := loop_instr_wp_aux env bt body Inv Q measure hbody (measure st) st hinv (Nat.le_refl _)
+  refine ⟨F + 1, fun fuel hfuel => ?_⟩
+  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
+  obtain ⟨cl, st1, hevl, hql⟩ := hF f (by omega)
+  cases cl with
+  | normal =>
+    cases f with
+    | zero => simp [byteEvalInstr] at hevl
+    | succ f' =>
+      refine ⟨.normal, st1, ?_, hql⟩
+      simp only [byteEvalInstrs, hevl]
+  | br d =>
+    refine ⟨.br d, st1, ?_, hql⟩
+    simp only [byteEvalInstrs, hevl]
+  | ret =>
+    refine ⟨.ret, st1, ?_, hql⟩
+    simp only [byteEvalInstrs, hevl]
+
+/-- WP loop rule for a `loop` followed by continuation `is`. -/
+theorem wp_loop
+    {env bt body is st Q}
+    (Inv : StatePred) (measure : ByteState → Nat)
+    (hinit : Inv st)
+    (hbody : ∀ k, WasmTriple env (fun s => Inv s ∧ measure s = k) body
+      (fun c s' =>
+        match c with
+        | .normal => WasmWP env is s' Q
+        | .br 0 => Inv s' ∧ measure s' < k
+        | .br (d + 1) => Q (.br d) s'
+        | .ret => Q .ret s')) :
+    WasmWP env (.loop bt body :: is) st Q := by
+  have h1 : WasmWP env [.loop bt body] st (fun c s' =>
+      match c with
+      | .normal => WasmWP env is s' Q
+      | .br d => Q (.br d) s'
+      | .ret => Q .ret s') :=
+    hoare_loop env bt body Inv
+      (fun c s' => match c with | .normal => WasmWP env is s' Q | .br d => Q (.br d) s' | .ret => Q .ret s')
+      measure hbody st hinit
+  exact wp_seq (is1 := [.loop bt body]) (is2 := is) h1
+
+-- =============================================================================
+-- 8. Function Call WP & Hoare Rules (`call`)
+-- =============================================================================
+
+/-- WP rule for `Instr.call funcIdx`: plug in any proved callee `WasmWP` / `WasmTriple`! -/
+theorem wp_call
+    {env funcIdx is locals globals mem stack Q spec body}
+    {args callerStack : List UInt32}
+    {Qcallee : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : WasmWP env body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] }
+      (FuncPost Qcallee))
+    (hcont : ∀ resSt, Qcallee resSt →
+      ∃ retVals, takeResults spec.numResults resSt.stack = some retVals ∧
+        WasmWP env is
+          { locals := locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack }
+          Q) :
+    WasmWP env (.call funcIdx :: is) ⟨locals, globals, mem, stack⟩ Q := by
+  obtain ⟨Fc, hFc⟩ := hcallee
+  obtain ⟨cc, resSt, hevc, hcc, hQc⟩ := hFc Fc (Nat.le_refl Fc)
+  obtain ⟨retVals, htake, hwpCont⟩ := hcont resSt hQc
+  obtain ⟨Fi, hFi⟩ := hwpCont
+  refine ⟨max Fc Fi + 2, fun fuel hfuel => ?_⟩
+  obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
+  obtain ⟨cf, stf, hevf, hqf⟩ := hFi (f + 1) (by omega)
+  refine ⟨cf, stf, ?_, hqf⟩
+  simp only [byteEvalInstrs, byteEvalInstr, henv, hdec, hpop]
+  rw [byteEvalInstrs_mono (f' := f) hevc (by omega)]
+  rcases hcc with rfl | rfl <;> simp only [htake] <;> exact hevf
+
+/-- Compositional Hoare rule for `Instr.call funcIdx` given a callee `WasmTriple`. -/
+theorem hoare_call
+    {env} {funcIdx : Nat} {spec : FuncSpec} {body : FuncBody}
+    {Pcallee Qcallee : StatePred} {Q : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hcallee : WasmTriple env Pcallee body.instrs (FuncPost Qcallee)) :
+    WasmTriple env
+      (fun st => ∃ args callerStack,
+        popArgs spec.numParams st.stack = some (args, callerStack) ∧
+        Pcallee { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } ∧
+        ∀ resSt, Qcallee resSt →
+          ∃ retVals, takeResults spec.numResults resSt.stack = some retVals ∧
+            Q { locals := st.locals, globals := resSt.globals, mem := resSt.mem,
+                stack := retVals ++ callerStack })
+      [.call funcIdx] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨args, callerStack, hpop, hP, hQ⟩
+  exact wp_call henv hdec hpop (hcallee _ hP)
+    (fun resSt hQc =>
+      let ⟨retVals, htake, hq⟩ := hQ resSt hQc
+      ⟨retVals, htake, wp_nil ⟨rfl, hq⟩⟩)
+
+-- =============================================================================
+-- 9. Region Frame Rule (`hoare_frame`)
+-- =============================================================================
+
+/-- A byte-address region (predicate on byte addresses as `Nat`). -/
+abbrev ByteRegion := Nat → Prop
+
+/-- A set of Wasm global variable indices. -/
+abbrev GlobalSet := Nat → Prop
+
+/-- Disjointness of two regions / sets. -/
+def Disjoint {α : Type} (A B : α → Prop) : Prop :=
+  ∀ x, A x → ¬ B x
+
+/-- State transition `(st, st')` preserves `mem.sizeBytes`, modifies only bytes in `W`,
+    and modifies only globals in `G`. -/
+def Modifies (W : ByteRegion) (G : GlobalSet) (st st' : ByteState) : Prop :=
+  st'.mem.sizeBytes = st.mem.sizeBytes ∧
+  (∀ a : UInt32, ¬ W a.toNat → st'.mem.read8 a = st.mem.read8 a) ∧
+  (∀ g : Nat, ¬ G g → st'.globals g = st.globals g)
+
+/-- Predicate `R` depends ONLY on `mem.sizeBytes`, bytes in `RBytes`, and globals in `RGlobals`. -/
+def DependsOnly (RBytes : ByteRegion) (RGlobals : GlobalSet) (R : StatePred) : Prop :=
+  ∀ st1 st2 : ByteState,
+    st1.mem.sizeBytes = st2.mem.sizeBytes →
+    (∀ a : UInt32, RBytes a.toNat → st1.mem.read8 a = st2.mem.read8 a) →
+    (∀ g : Nat, RGlobals g → st1.globals g = st2.globals g) →
+    R st1 → R st2
+
+theorem Modifies.refl (W : ByteRegion) (G : GlobalSet) (st : ByteState) :
+    Modifies W G st st :=
+  ⟨rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+
+theorem Modifies.trans {W : ByteRegion} {G : GlobalSet} {s1 s2 s3 : ByteState}
+    (h12 : Modifies W G s1 s2) (h23 : Modifies W G s2 s3) :
+    Modifies W G s1 s3 :=
+  ⟨h23.1.trans h12.1,
+   fun a ha => (h23.2.1 a ha).trans (h12.2.1 a ha),
+   fun g hg => (h23.2.2 g hg).trans (h12.2.2 g hg)⟩
+
+theorem Modifies.weaken {W1 W2 : ByteRegion} {G1 G2 : GlobalSet} {s1 s2 : ByteState}
+    (hW : ∀ a, W1 a → W2 a) (hG : ∀ g, G1 g → G2 g) (h : Modifies W1 G1 s1 s2) :
+    Modifies W2 G2 s1 s2 :=
+  ⟨h.1, fun a ha => h.2.1 a (fun h1 => ha (hW a.toNat h1)),
+        fun g hg => h.2.2 g (fun h1 => hg (hG g h1))⟩
+
+theorem Modifies.localOnly {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m : ByteMem} {stk1 stk2 : List UInt32} :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m, stk2⟩ :=
+  ⟨rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+
+theorem Modifies.globalSet {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m : ByteMem} {stk1 stk2 : List UInt32}
+    {idx : Nat} {v : UInt32} (hG : G idx) :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, setAt g idx v, m, stk2⟩ := by
+  refine ⟨rfl, fun _ _ => rfl, fun i hi => ?_⟩
+  have hne : i ≠ idx := fun h => hi (h ▸ hG)
+  simp [setAt, beq_false_of_ne hne]
+
+theorem Modifies.store32 {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m m' : ByteMem} {stk1 stk2 : List UInt32}
+    {ea val : UInt32}
+    (hst : m.store32 ea val = some m')
+    (hnoWrap : ea.toNat + 4 ≤ 2 ^ 32)
+    (hW : ∀ k, k < 4 → W (ea.toNat + k)) :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m', stk2⟩ := by
+  refine ⟨ByteMem.store32_sizeBytes hst, fun a ha => ?_, fun _ _ => rfl⟩
+  apply ByteMem.read8_store32_disjoint hst hnoWrap
+  by_cases hlt : a.toNat < ea.toNat
+  · exact Or.inl hlt
+  · by_cases hge : ea.toNat + 4 ≤ a.toNat
+    · exact Or.inr hge
+    · exfalso
+      have hk : a.toNat - ea.toNat < 4 := by omega
+      have heq : ea.toNat + (a.toNat - ea.toNat) = a.toNat := by omega
+      have hw := hW (a.toNat - ea.toNat) hk
+      rw [heq] at hw
+      exact ha hw
+
+theorem Modifies.store8 {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m m' : ByteMem} {stk1 stk2 : List UInt32}
+    {ea val : UInt32}
+    (hst : m.store8 ea val = some m')
+    (hW : W ea.toNat) :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m', stk2⟩ := by
+  refine ⟨ByteMem.store8_sizeBytes hst, fun a ha => ?_, fun _ _ => rfl⟩
+  apply ByteMem.read8_store8_disjoint hst
+  intro heq; subst heq; exact ha hW
+
+theorem Modifies.copyBytes {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m m' : ByteMem} {stk1 stk2 : List UInt32}
+    {dst src len : UInt32}
+    (hcp : m.copyBytes dst src len = some m')
+    (hW : ∀ a, dst.toNat ≤ a → a < dst.toNat + len.toNat → W a) :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m', stk2⟩ := by
+  refine ⟨ByteMem.copyBytes_sizeBytes hcp, fun a ha => ?_, fun _ _ => rfl⟩
+  apply ByteMem.read8_copyBytes_disjoint hcp
+  by_cases hlt : a.toNat < dst.toNat
+  · exact Or.inl hlt
+  · by_cases hge : dst.toNat + len.toNat ≤ a.toNat
+    · exact Or.inr hge
+    · exact False.elim (ha (hW a.toNat (by omega) (by omega)))
+
+theorem DependsOnly.preserve {RBytes W : ByteRegion} {RGlobals G : GlobalSet} {R : StatePred}
+    {st st' : ByteState}
+    (hdisjMem : Disjoint RBytes W)
+    (hdisjGlob : Disjoint RGlobals G)
+    (hdep : DependsOnly RBytes RGlobals R)
+    (hmod : Modifies W G st st')
+    (hR : R st) :
+    R st' :=
+  hdep st st' hmod.1.symm
+    (fun a ha => (hmod.2.1 a (hdisjMem a.toNat ha)).symm)
+    (fun g hg => (hmod.2.2 g (hdisjGlob g hg)).symm)
+    hR
+
+theorem DependsOnly.and {RB RG} {R1 R2 : StatePred}
+    (h1 : DependsOnly RB RG R1) (h2 : DependsOnly RB RG R2) :
+    DependsOnly RB RG (fun st => R1 st ∧ R2 st) :=
+  fun s1 s2 hs hm hg ⟨hr1, hr2⟩ => ⟨h1 s1 s2 hs hm hg hr1, h2 s1 s2 hs hm hg hr2⟩
+
+theorem DependsOnly.forall {α : Sort u} {RB RG} {R : α → StatePred}
+    (h : ∀ x, DependsOnly RB RG (R x)) :
+    DependsOnly RB RG (fun st => ∀ x, R x st) :=
+  fun s1 s2 hs hm hg hr x => h x s1 s2 hs hm hg (hr x)
+
+theorem DependsOnly.weaken {RB1 RB2 : ByteRegion} {RG1 RG2 : GlobalSet} {R : StatePred}
+    (hB : ∀ a, RB1 a → RB2 a) (hG : ∀ g, RG1 g → RG2 g)
+    (h : DependsOnly RB1 RG1 R) :
+    DependsOnly RB2 RG2 R :=
+  fun s1 s2 hs hm hg hr => h s1 s2 hs (fun a ha => hm a (hB a.toNat ha)) (fun g hg' => hg g (hG g hg')) hr
+
+theorem DependsOnly.read8 (addr : UInt32) (P : UInt8 → Prop) :
+    DependsOnly (fun a => a = addr.toNat) (fun _ => False) (fun st => P (st.mem.read8 addr)) := by
+  intro s1 s2 _ hm _ h
+  rw [← hm addr rfl]; exact h
+
+private theorem u32_add_small_toNat' {x : UInt32} {k : Nat}
+    (hk : x.toNat + k < 2 ^ 32) (hklt : k < 2 ^ 32) :
+    (x + UInt32.ofNat k).toNat = x.toNat + k := by
+  have hk' : (UInt32.ofNat k).toNat = k := by
+    change k % 2 ^ 32 = k
+    exact Nat.mod_eq_of_lt hklt
+  rw [UInt32.toNat_add, hk', Nat.mod_eq_of_lt hk]
+
+theorem DependsOnly.read32 (addr : UInt32) (hnoWrap : addr.toNat + 4 ≤ 2 ^ 32) (P : UInt32 → Prop) :
+    DependsOnly (fun a => addr.toNat ≤ a ∧ a < addr.toNat + 4) (fun _ => False)
+      (fun st => P (st.mem.read32 addr)) := by
+  intro s1 s2 _ hm _ h
+  have h1 : (addr + 1).toNat = addr.toNat + 1 := u32_add_small_toNat' (k := 1) (by omega) (by decide)
+  have h2 : (addr + 2).toNat = addr.toNat + 2 := u32_add_small_toNat' (k := 2) (by omega) (by decide)
+  have h3 : (addr + 3).toNat = addr.toNat + 3 := u32_add_small_toNat' (k := 3) (by omega) (by decide)
+  have heq : s2.mem.read32 addr = s1.mem.read32 addr :=
+    ByteMem.read32_eq_of_read8_eq
+      (hm addr (by omega)).symm
+      (hm (addr + 1) (by omega)).symm
+      (hm (addr + 2) (by omega)).symm
+      (hm (addr + 3) (by omega)).symm
+  rw [heq]; exact h
+
+theorem DependsOnly.global (idx : Nat) (P : UInt32 → Prop) :
+    DependsOnly (fun _ => False) (fun g => g = idx) (fun st => P (st.globals idx)) := by
+  intro s1 s2 _ _ hg h
+  rw [← hg idx rfl]; exact h
+
+theorem DependsOnly.sizeBytes (P : Nat → Prop) :
+    DependsOnly (fun _ => False) (fun _ => False) (fun st => P st.mem.sizeBytes) := by
+  intro s1 s2 hs _ _ h
+  rw [← hs]; exact h
+
+/--
+  **Region Frame Rule (`hoare_frame`)**:
+  If `instrs` satisfies a Hoare triple establishing `Q` AND only modifying bytes in `W`
+  and globals in `G`, then ANY frame invariant `R` depending only on a disjoint byte
+  region `RBytes` and disjoint global set `RGlobals` is preserved automatically!
+-/
+theorem hoare_frame
+    {env : ModuleEnv} {P : StatePred} {instrs : List Instr} {Q : CtrlPred}
+    {W RBytes : ByteRegion} {G RGlobals : GlobalSet} {R : StatePred}
+    (hdisjMem : Disjoint RBytes W)
+    (hdisjGlob : Disjoint RGlobals G)
+    (hdep : DependsOnly RBytes RGlobals R)
+    (htriple : ∀ st0, WasmTriple env (fun st => st = st0 ∧ P st) instrs
+      (fun c st' => Q c st' ∧ Modifies W G st0 st')) :
+    WasmTriple env (fun st => P st ∧ R st) instrs (fun c st' => Q c st' ∧ R st') := by
+  intro st ⟨hP, hR⟩
+  apply wp_conseq (htriple st st ⟨rfl, hP⟩)
+  intro c st' ⟨hQ, hmod⟩
+  exact ⟨hQ, DependsOnly.preserve hdisjMem hdisjGlob hdep hmod hR⟩
+
+/-- Special case of `hoare_frame` for read-only code (`W = ∅`, `G = ∅`):
+    preserves ANY memory/global invariant automatically! -/
+theorem hoare_frame_readonly
+    {env : ModuleEnv} {P : StatePred} {instrs : List Instr} {Q : CtrlPred} {R : StatePred}
+    (hdep : DependsOnly (fun _ => True) (fun _ => True) R)
+    (htriple : ∀ st0, WasmTriple env (fun st => st = st0 ∧ P st) instrs
+      (fun c st' => Q c st' ∧ Modifies (fun _ => False) (fun _ => False) st0 st')) :
+    WasmTriple env (fun st => P st ∧ R st) instrs (fun c st' => Q c st' ∧ R st') :=
+  hoare_frame (fun _ _ h => h) (fun _ _ h => h) hdep htriple
+
+end Wasm.Hoare
