@@ -350,6 +350,167 @@ is_def_eq_lit_str:
     ret
 
 # -----------------------------------------------------------------------------
+# Helper: list_materialize_nat(edi=major_w) -> eax (concrete List.cons LitNat... or 0)
+# Materializes a closed concrete List Nat (up to 4096 elems) for jit_try_listrec.
+# -----------------------------------------------------------------------------
+list_materialize_nat:
+    mov     r8, rdi
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0   # lbr == 0?
+    jne     .Llmn_ret0
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1   # has_fvar == 0?
+    jnz     .Llmn_ret0
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    rbp
+    sub     rsp, 32                                     # [rsp]=orig, [rsp+4]=cons_alpha, [rsp+8]=nil_expr, [rsp+12]=tl
+    mov     [rsp], edi                                  # orig major_w
+    mov     r12d, edi                                   # cur
+    mov     r13d, [rip + g_sp_b]                        # sp_b0
+    xor     r14d, r14d                                  # count = 0
+    xor     ebx, ebx                                    # dirty = 0
+.Llmn_loop:
+    xor     ebp, ebp                                    # tried_whnf = 0
+.Llmn_chk:
+    mov     r8, r12
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Llmn_need_whnf
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fn1
+    mov     r9, rax
+    shl     r9, 5
+    mov     ecx, [r15 + r9 + EXPR_ARENA]
+    cmp     ecx, EXPR_CONST
+    je      .Llmn_chk_nil
+    cmp     ecx, EXPR_APP
+    jne     .Llmn_need_whnf
+    # fn1 = App(fn2, hd), cur = App(fn1, tl)
+    mov     edx, [r15 + r9 + EXPR_ARENA + 4]            # fn2 = App(Const(List.cons), alpha)
+    mov     r10, rdx
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_APP
+    jne     .Llmn_need_whnf
+    mov     esi, [r15 + r10 + EXPR_ARENA + 4]           # fn3 = Const(List.cons)
+    mov     r11, rsi
+    shl     r11, 5
+    cmp     dword ptr [r15 + r11 + EXPR_ARENA], EXPR_CONST
+    jne     .Llmn_need_whnf
+    mov     ecx, [r15 + r11 + EXPR_ARENA + 4]
+    cmp     ecx, [rip + g_name_List_cons]
+    jne     .Llmn_need_whnf
+    # Matched List.cons! edx = cons_alpha, [r15+r9+EXPR_ARENA+8] = hd, [r15+r8+EXPR_ARENA+8] = tl
+    mov     [rsp + 4], edx
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    mov     [rsp + 12], eax                             # tl
+    cmp     r14d, 4096
+    jae     .Llmn_fail
+    mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # hd
+    mov     r10, rdi
+    shl     r10, 5
+    mov     ecx, [r15 + r10 + EXPR_ARENA]
+    cmp     ecx, EXPR_LIT_NAT
+    je      .Llmn_hd_lit
+    cmp     ecx, EXPR_CONST
+    jne     .Llmn_hd_whnf
+    mov     eax, [r15 + r10 + EXPR_ARENA + 4]
+    cmp     eax, [rip + g_name_Nat_zero]
+    je      .Llmn_hd_ok
+.Llmn_hd_whnf:
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA + 24], 0  # hd closed?
+    jne     .Llmn_fail
+    test    dword ptr [r15 + r10 + EXPR_ARENA + 28], 1
+    jnz     .Llmn_fail
+    call    whnf
+    mov     ebx, 1                                      # dirty = 1
+    mov     edi, eax
+    mov     r10, rdi
+    shl     r10, 5
+    mov     ecx, [r15 + r10 + EXPR_ARENA]
+    cmp     ecx, EXPR_LIT_NAT
+    je      .Llmn_hd_lit
+    cmp     ecx, EXPR_CONST
+    jne     .Llmn_fail
+    mov     eax, [r15 + r10 + EXPR_ARENA + 4]
+    cmp     eax, [rip + g_name_Nat_zero]
+    jne     .Llmn_fail
+    jmp     .Llmn_hd_ok
+.Llmn_hd_lit:
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA + 12], 0  # u64 inline only
+    jne     .Llmn_fail
+.Llmn_hd_ok:
+    mov     ecx, [rip + g_sp_b]
+    cmp     ecx, 0x3BFFFFF0
+    jae     .Llmn_fail
+    mov     [r15 + rcx], edi
+    add     ecx, 4
+    mov     [rip + g_sp_b], ecx
+    inc     r14d
+    mov     r12d, [rsp + 12]                            # cur = tl
+    jmp     .Llmn_loop
+.Llmn_chk_nil:
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     eax, [rip + g_name_List_nil]
+    jne     .Llmn_need_whnf
+    mov     [rsp + 8], r12d                             # nil_expr
+    jmp     .Llmn_done_walk
+.Llmn_need_whnf:
+    test    ebp, ebp
+    jnz     .Llmn_fail
+    mov     ebp, 1
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0   # cur closed?
+    jne     .Llmn_fail
+    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
+    jnz     .Llmn_fail
+    mov     edi, r12d
+    call    whnf
+    mov     r12d, eax
+    mov     ebx, 1                                      # dirty = 1
+    jmp     .Llmn_chk
+.Llmn_done_walk:
+    test    r14d, r14d
+    jz      .Llmn_fail
+    test    ebx, ebx
+    jnz     .Llmn_rebuild
+    mov     [rip + g_sp_b], r13d
+    mov     eax, [rsp]                                  # already concrete!
+    jmp     .Llmn_ret
+.Llmn_rebuild:
+    mov     r12d, [rsp + 8]                             # acc = nil_expr
+.Llmn_reb_lp:
+    mov     ecx, [rip + g_sp_b]
+    cmp     ecx, r13d
+    jbe     .Llmn_reb_done
+    sub     ecx, 4
+    mov     [rip + g_sp_b], ecx
+    mov     esi, [r15 + rcx]                            # hd_w
+    mov     edi, [rsp + 4]                              # cons_alpha
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, r12d
+    call    expr_mk_app
+    mov     r12d, eax
+    jmp     .Llmn_reb_lp
+.Llmn_reb_done:
+    mov     eax, r12d
+    jmp     .Llmn_ret
+.Llmn_fail:
+    mov     [rip + g_sp_b], r13d
+    xor     eax, eax
+.Llmn_ret:
+    add     rsp, 32
+    pop     rbp
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Llmn_ret0:
+    xor     eax, eax
+    ret
+
+# -----------------------------------------------------------------------------
 # Helper: expr_to_nat_lit(edi=e) -> eax (LitNat ExprId, or 0 if not a nat lit)
 # Recognizes LitNat, Nat.zero, Nat.succ(n)
 # -----------------------------------------------------------------------------
@@ -1043,6 +1204,107 @@ whnf_impl:
 .Lw_rec_normal:
     mov     [rbp - 60], edi                             # save original major for struct eta
     call    whnf
+    # Live JIT hook for List.rec (scalar 5-arg and higher-order foldl 6-arg)
+    cmp     dword ptr [rip + g_jit_disabled], 0
+    jne     .Lw_rec_no_listjit
+    mov     r8, r12
+    shl     r8, 5
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 4]            # head const name
+    cmp     ecx, [rip + g_name_List_rec_id]
+    jne     .Lw_rec_no_listjit
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_rec_no_listjit
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, [r15 + rdx - 8]                        # arg1 = motive
+    mov     r8, rcx
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lw_rec_no_listjit
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # motive.body
+    mov     r8, rcx
+    shl     r8, 5
+    mov     r9d, [r15 + r8 + EXPR_ARENA]                # motive.body.tag
+    cmp     r9d, EXPR_CONST
+    je      .Lw_rec_lj_chk5
+    cmp     r9d, EXPR_FORALL
+    jne     .Lw_rec_no_listjit
+    mov     ecx, [rip + g_sp_a]
+    sub     ecx, [rbp - 48]
+    shr     ecx, 2
+    cmp     ecx, 6
+    jb      .Lw_rec_no_listjit
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    mov     r10, rcx
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_rec_no_listjit
+    mov     ecx, [r15 + r10 + EXPR_ARENA + 4]
+    cmp     ecx, [rip + g_name_Nat]
+    jne     .Lw_rec_no_listjit
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # cod
+    mov     r10, rcx
+    shl     r10, 5
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_rec_no_listjit
+    mov     ecx, [r15 + r10 + EXPR_ARENA + 4]
+    cmp     ecx, [rip + g_name_Nat]
+    jne     .Lw_rec_no_listjit
+    mov     ebx, 6
+    jmp     .Lw_rec_lj_build
+.Lw_rec_lj_chk5:
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 4]
+    cmp     ecx, [rip + g_name_Nat]
+    jne     .Lw_rec_no_listjit
+    mov     ebx, 5
+.Lw_rec_lj_build:
+    sub     rsp, 16
+    mov     [rsp], eax                                  # save major_w
+    mov     edi, eax
+    call    list_materialize_nat
+    test    eax, eax
+    jz      .Lw_rec_lj_miss
+    mov     [rsp + 4], eax                              # materialized list_expr
+    mov     edx, [rip + g_sp_a]
+    mov     edi, r12d                                   # List.rec
+    mov     esi, [r15 + rdx - 4]                        # arg0 = alpha
+    call    expr_mk_app
+    mov     edx, [rip + g_sp_a]
+    mov     edi, eax
+    mov     esi, [r15 + rdx - 8]                        # arg1 = motive
+    call    expr_mk_app
+    mov     edx, [rip + g_sp_a]
+    mov     edi, eax
+    mov     esi, [r15 + rdx - 12]                       # arg2 = nil_case
+    call    expr_mk_app
+    mov     edx, [rip + g_sp_a]
+    mov     edi, eax
+    mov     esi, [r15 + rdx - 16]                       # arg3 = cons_case
+    call    expr_mk_app
+    mov     edi, eax
+    mov     esi, [rsp + 4]                              # arg4 = materialized list
+    call    expr_mk_app
+    cmp     ebx, 6
+    jne     .Lw_rec_lj_call
+    mov     edx, [rip + g_sp_a]
+    mov     edi, eax
+    mov     esi, [r15 + rdx - 24]                       # arg5 = init_acc
+    call    expr_mk_app
+.Lw_rec_lj_call:
+    mov     edi, eax
+    call    jit_try_listrec
+    test    eax, eax
+    jz      .Lw_rec_lj_miss
+    add     rsp, 16
+    shl     ebx, 2                                      # 20 or 24 bytes
+    sub     [rip + g_sp_a], ebx
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_rec_lj_miss:
+    mov     eax, [rsp]
+    add     rsp, 16
+.Lw_rec_no_listjit:
     # If major_w is LitStr, expand to String.ofList/String.mk and WHNF
     mov     r8, rax
     shl     r8, 5

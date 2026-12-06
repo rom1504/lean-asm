@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-X86_BIN = os.path.join(ROOT, "x86_64", "build", "lean-asm-x86")
+X86_BIN = os.environ.get("X86_BIN", os.path.join(ROOT, "x86_64", "build", "lean-asm-x86"))
 WASMTIME = os.path.join(ROOT, "corpora", "wasmtime")
 WASM_CWASM = os.path.join(ROOT, "build", "lean_kernel_wasi.cwasm")
 WASM_RAW = os.path.join(ROOT, "build", "lean_kernel_wasi.wasm")

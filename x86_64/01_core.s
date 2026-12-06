@@ -10,7 +10,7 @@
 .equ LEVEL_ARENA,       0x05000000
 .equ LEVEL_HT,          0x06000000
 .equ EXPR_ARENA,        0x06800000
-.equ EXPR_HT,           0x26800000
+.equ EXPR_HT,           0x44000000
 .equ SUBST_CACHE,       0x38000000
 .equ SUBST_CACHE_MASK,  0xFFFFE     # 1,048,575 entries (below canary)
 
@@ -1207,15 +1207,15 @@ expr_ht_grow:
     push    rbx
     push    r12
     mov     eax, [rip + g_expr_ht_mask]
-    cmp     eax, 0x1FFFFFF
+    cmp     eax, 0x3FFFFFF
     jae     .Lehg_done
     lea     ebx, [eax * 2 + 1]
     mov     [rip + g_expr_ht_mask], ebx
     mov     ecx, ebx
     inc     ecx
-    cmp     ecx, 0x1FFFFFF
+    cmp     ecx, 0x3FFFFFF
     jbe     .Lehg_z
-    mov     ecx, 0x1FFFFFF
+    mov     ecx, 0x3FFFFFF
 .Lehg_z:
     lea     rdi, [r15 + EXPR_HT]
     xor     eax, eax
@@ -1229,11 +1229,11 @@ expr_ht_grow:
     shl     rax, 5
     mov     r8d, [r15 + rax + EXPR_ARENA + 20]
     mov     r10d, r8d
-    and     r10d, 0xFF000000
-    or      r10d, edx                           # packed (fp8 | id)
+    and     r10d, 0xFE000000
+    or      r10d, edx                           # packed (fp7 | id25)
     and     r8d, ebx
 .Lehg_probe:
-    cmp     r8d, 0x1FFFFFE
+    cmp     r8d, 0x3FFFFFE
     jbe     .Lehg_p2
     xor     r8d, r8d
 .Lehg_p2:
@@ -1281,10 +1281,10 @@ expr_reclaim_fast:
     shl     r8, 5
     mov     ecx, [r15 + r8 + EXPR_ARENA + 20]   # hash(id)
     mov     r14d, ecx
-    and     r14d, 0xFF000000
-    or      r14d, ebx                           # target = (fp8 | id)
+    and     r14d, 0xFE000000
+    or      r14d, ebx                           # target = (fp7 | id25)
     and     ecx, r12d                           # i = hash & mask
-    cmp     ecx, 0x1FFFFFF
+    cmp     ecx, 0x3FFFFFF
     jne     .Lerf_find_lp
     xor     ecx, ecx
 .Lerf_find_lp:
@@ -1296,7 +1296,7 @@ expr_reclaim_fast:
     je      .Lerf_found
     inc     ecx
     and     ecx, r12d
-    cmp     ecx, 0x1FFFFFF
+    cmp     ecx, 0x3FFFFFF
     jne     .Lerf_find_lp
     xor     ecx, ecx
     jmp     .Lerf_find_lp
@@ -1305,7 +1305,7 @@ expr_reclaim_fast:
     mov     dword ptr [r15 + r9 + EXPR_HT], 0
     lea     r10d, [ecx + 1]                     # j = (i + 1) & mask
     and     r10d, r12d
-    cmp     r10d, 0x1FFFFFF
+    cmp     r10d, 0x3FFFFFF
     jne     .Lerf_shift_lp
     xor     r10d, r10d
 .Lerf_shift_lp:
@@ -1314,11 +1314,11 @@ expr_reclaim_fast:
     test    edx, edx
     jz      .Lerf_id_lp
     mov     r8d, edx
-    and     r8d, 0x00FFFFFF                     # d = raw & 0x00FFFFFF
+    and     r8d, 0x01FFFFFF                     # d = raw & 0x01FFFFFF
     shl     r8, 5
     mov     r13d, [r15 + r8 + EXPR_ARENA + 20]  # hash(d)
     and     r13d, r12d                          # k = home(d)
-    cmp     r13d, 0x1FFFFFF
+    cmp     r13d, 0x3FFFFFF
     jne     .Lerf_chk_shift
     xor     r13d, r13d
 .Lerf_chk_shift:
@@ -1344,7 +1344,7 @@ expr_reclaim_fast:
 .Lerf_next_j:
     inc     r10d
     and     r10d, r12d
-    cmp     r10d, 0x1FFFFFF
+    cmp     r10d, 0x3FFFFFF
     jne     .Lerf_shift_lp
     xor     r10d, r10d
     jmp     .Lerf_shift_lp
@@ -1411,7 +1411,7 @@ expr_intern_core:
     mov     ebx, r14d
     and     ebx, [rip + g_expr_ht_mask]
 .Leic_probe:
-    cmp     ebx, 0x1FFFFFE
+    cmp     ebx, 0x3FFFFFE
     jbe     .Leic_p2
     xor     ebx, ebx
 .Leic_p2:
@@ -1419,12 +1419,12 @@ expr_intern_core:
     mov     r12d, [r15 + r10 + EXPR_HT]
     test    r12d, r12d
     jz      .Leic_insert
-    # 8-bit hash fingerprint check BEFORE touching 512 MiB EXPR_ARENA!
+    # 7-bit hash fingerprint check BEFORE touching 704 MiB EXPR_ARENA!
     mov     eax, r12d
     xor     eax, r14d
-    test    eax, 0xFF000000
+    test    eax, 0xFE000000
     jnz     .Leic_next
-    and     r12d, 0x00FFFFFF
+    and     r12d, 0x01FFFFFF
     mov     r13, r12
     shl     r13, 5
     # Quick hash & tag check
@@ -1513,7 +1513,7 @@ expr_intern_core:
 
 .Leic_insert:
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 16777214
+    cmp     eax, 23068670
     jae     .Leic_oom
     lea     edx, [eax + 1]
     mov     [rip + g_expr_cnt], edx
@@ -1536,7 +1536,7 @@ expr_intern_core:
     mov     [r15 + r13 + EXPR_ARENA + 28], ecx
     lea     r10, [rbx * 4]
     mov     ecx, r14d
-    and     ecx, 0xFF000000
+    and     ecx, 0xFE000000
     or      ecx, eax
     mov     [r15 + r10 + EXPR_HT], ecx
     jmp     .Leic_ret

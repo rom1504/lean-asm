@@ -6,7 +6,7 @@
 
 .equ NAME_MAP,          0x3C000000
 .equ LEVEL_MAP,         0x3C800000
-.equ EXPR_MAP,          0x3CC00000
+.equ EXPR_MAP,          0x5C000000
 .equ STR_SCRATCH,       0x40C00000
 .equ ARR_SCRATCH,       0x40D00000      # temp u32 array scratch (for parsing arrays)
 .equ IND_TYPES_BUF,     0x40E00000      # temp IndRec array (up to 4096)

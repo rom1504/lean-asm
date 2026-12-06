@@ -77,7 +77,7 @@ g_child_pids:       .space 64       # up to 16 worker PIDs
 .globl g_name_Bool, g_name_Bool_true, g_name_Bool_false
 .globl g_name_String, g_name_String_ofList, g_name_String_mk, g_aux_lvl0
 .globl g_name_Char, g_name_Char_ofNat
-.globl g_name_List, g_name_List_nil, g_name_List_cons
+.globl g_name_List, g_name_List_nil, g_name_List_cons, g_name_List_rec_id
 .globl g_name_Quot, g_name_Quot_mk, g_name_Quot_lift, g_name_Quot_ind
 .globl g_name_Eq, g_name_rec
 
@@ -110,6 +110,7 @@ g_name_Char_ofNat:      .long 0
 g_name_List:            .long 0
 g_name_List_nil:        .long 0
 g_name_List_cons:       .long 0
+g_name_List_rec_id:     .long 0
 g_name_Quot:            .long 0
 g_name_Quot_mk:         .long 0
 g_name_Quot_lift:       .long 0
@@ -163,8 +164,6 @@ canary_offsets:
     .long 0x04FFFFFC
     .long 0x05FFFFFC
     .long 0x067FFFFC
-    .long 0x267FFFFC
-    .long 0x2E7FFFFC
     .long 0x327FFFFC
     .long 0x347FFFFC
     .long 0x34FFFFFC
@@ -173,7 +172,10 @@ canary_offsets:
     .long 0x3AFFFFFC
     .long 0x3BFFFFFC
     .long 0x41FFFFFC
-.equ NUM_CANARIES, 16
+    .long 0x53FFFFFC
+    .long 0x5BFFFFFC
+    .long 0x6BFFFFFC
+.equ NUM_CANARIES, 17
 
 .section .text
 
@@ -263,7 +265,7 @@ aux_alloc:
     mov     ecx, edi
     shl     ecx, 2
     lea     edx, [rax + rcx]
-    cmp     edx, 0x327FFFF0
+    cmp     edx, 0x5BFFFFF0
     ja      .Laa_oom
     mov     [rip + g_aux_ptr], edx
     ret
@@ -422,7 +424,7 @@ kernel_init:
     mov     dword ptr [rip + g_name_cnt],      1
     mov     dword ptr [rip + g_level_cnt],     1
     mov     dword ptr [rip + g_expr_cnt],      1
-    mov     dword ptr [rip + g_aux_ptr],       0x2E800000
+    mov     dword ptr [rip + g_aux_ptr],       0x54000000
     mov     dword ptr [rip + g_decl_cnt],      1
     mov     dword ptr [rip + g_lctx_sp],       0
     mov     dword ptr [rip + g_lctx_gen],      1
@@ -637,6 +639,12 @@ kernel_init:
     mov     edx, 4
     call    intern_name_lit
     mov     [rip + g_name_List_cons], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_rec]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_List_rec_id], eax
 
     # Quot, Quot.mk, Quot.lift, Quot.ind
     xor     edi, edi
