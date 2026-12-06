@@ -225,7 +225,7 @@
     (global.set $g_par_base_aux_ptr (global.get $g_aux_ptr))
     (global.set $g_decl_mark (global.get $g_expr_cnt))
     ;; Pre-size L3-resident Transient Expr HT to 1 MiB (262,144 slots) for ZERO rehashes
-    (global.set $g_trans_ht_mask (i32.const 0x3FFFF))
+    (global.set $g_trans_ht_mask (i32.const 0x7FFF))
   )
 
   ;; Iterative DAG-memoized check that every Const (tag 3), Proj (tag 10),
@@ -567,7 +567,7 @@
     (local.set $base_aux (global.get $g_par_base_aux_ptr))
     (if (i32.ne (local.get $base) (i32.const 0))
       (then
-        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 1048576)))
+        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 12288)))
         (if (i32.lt_u (local.get $base) (i32.const 0x015FFFF0))
           (then
             (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x015F0000))

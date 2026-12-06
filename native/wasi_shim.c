@@ -18,6 +18,9 @@
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #endif
+#if defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
 
 #include "wasm-rt.h"
 #include "wasm-rt-impl.h"
@@ -664,53 +667,59 @@ static inline void par_set_err_from_wasm(ParPass1* st) {
   }
 }
 
-/* Ultra-fast 4-digit SWAR parser for NDJSON IDs (< 10^9) */
+/* Ultra-fast 8-digit SSSE3 pmaddubsw+pmaddwd parser for NDJSON IDs (< 10^9) */
 static inline int fast_parse_id(const uint8_t** pp, const uint8_t* end, u32* out) {
   const uint8_t* p = *pp;
+#if defined(__SSSE3__)
+  if (__builtin_expect(p + 8 <= end, 1)) {
+    static const int8_t shuf_lut[9][16] __attribute__((aligned(16))) = {
+      {-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1,-1,-1,-1,-1,-1, 0, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1,-1,-1,-1,-1, 0, 1, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1,-1,-1,-1, 0, 1, 2, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1,-1,-1, 0, 1, 2, 3, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1,-1, 0, 1, 2, 3, 4, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1,-1, 0, 1, 2, 3, 4, 5, -1,-1,-1,-1,-1,-1,-1,-1},
+      {-1, 0, 1, 2, 3, 4, 5, 6, -1,-1,-1,-1,-1,-1,-1,-1},
+      { 0, 1, 2, 3, 4, 5, 6, 7, -1,-1,-1,-1,-1,-1,-1,-1}
+    };
+    __m128i v = _mm_loadl_epi64((const __m128i*)p);
+    __m128i d = _mm_sub_epi8(v, _mm_set1_epi8('0'));
+    __m128i nd = _mm_cmpgt_epi8(_mm_xor_si128(d, _mm_set1_epi8((char)0x80)),
+                                _mm_set1_epi8((char)(9 - 128)));
+    unsigned mask = (unsigned)_mm_movemask_epi8(nd) | 0x100u;
+    unsigned n = (unsigned)__builtin_ctz(mask);
+    if (__builtin_expect(n == 0u, 0)) return 0;
+    __m128i sh = _mm_load_si128((const __m128i*)shuf_lut[n]);
+    __m128i al = _mm_shuffle_epi8(d, sh);
+    __m128i w = _mm_maddubs_epi16(al, _mm_setr_epi8(10,1,10,1,10,1,10,1, 0,0,0,0,0,0,0,0));
+    __m128i q = _mm_madd_epi16(w, _mm_setr_epi16(100,1,100,1, 0,0,0,0));
+    uint64_t q64 = (uint64_t)_mm_cvtsi128_si64(q);
+    uint32_t acc = (uint32_t)q64 * 10000u + (uint32_t)(q64 >> 32);
+    p += n;
+    if (__builtin_expect(n == 8u && p < end && (uint32_t)(*p - '0') <= 9u, 0)) {
+      uint32_t c = (uint32_t)(*p - '0');
+      if (acc > 429496728u) return 0;
+      acc = acc * 10u + c;
+      p++;
+      if (p < end && (uint32_t)(*p - '0') <= 9u) return 0;
+    }
+    *pp = p;
+    *out = acc;
+    return 1;
+  }
+#endif
   if (p >= end) return 0;
   uint32_t d = (uint32_t)(p[0] - '0');
   if (d > 9u) return 0;
-  uint32_t acc;
-  if (p + 4 <= end) {
-    uint32_t w;
-    memcpy(&w, p, 4);
-    if ((((w - 0x30303030u) | (0x39393939u - w)) & 0x80808080u) == 0u) {
-      uint32_t v = w - 0x30303030u;
-      uint32_t v2 = ((v * 10u) + (v >> 8)) & 0x00FF00FFu;
-      acc = ((v2 * 100u) + (v2 >> 16)) & 0x0000FFFFu;
-      p += 4;
-      /* Most Mathlib IDs are 5..8 digits: unrolled tail */
-      uint32_t c;
-      if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-        acc = acc * 10u + c; p++;
-        if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-          acc = acc * 10u + c; p++;
-          if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-            acc = acc * 10u + c; p++;
-            if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-              acc = acc * 10u + c; p++;
-              if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-                if (acc > 429496728u) return 0;
-                acc = acc * 10u + c; p++;
-                if (p < end && (uint32_t)(*p - '0') <= 9u) return 0;
-              }
-            }
-          }
-        }
-      }
-      *pp = p;
-      *out = acc;
-      return 1;
-    }
-  }
-  acc = d;
+  uint32_t acc = d;
   p++;
-  uint32_t c;
-  if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-    acc = acc * 10u + c; p++;
-    if (p < end && (c = (uint32_t)(*p - '0')) <= 9u) {
-      acc = acc * 10u + c; p++;
-    }
+  while (p < end) {
+    uint32_t c = (uint32_t)(*p - '0');
+    if (c > 9u) break;
+    if (acc > 429496728u) return 0;
+    acc = acc * 10u + c;
+    p++;
   }
   *pp = p;
   *out = acc;
@@ -803,6 +812,11 @@ static inline u32 app_hash_c(u32 fn, u32 arg) {
 }
 
 typedef struct {
+  u32 h;
+  u32 id;
+} HtEntry;
+
+typedef struct {
   uint8_t* mem;
   u32* expr_map;
   u32* name_map;
@@ -814,7 +828,9 @@ typedef struct {
   uint8_t* lp_bits;
   const uint8_t* lvl_has_lp;
   uint8_t* meta;
-  u32* hashes;
+  HtEntry* non_app;
+  size_t non_app_len;
+  size_t non_app_cap;
   u32 meta_synced_cnt;
   u32* stats_misses;
   u32 expr_cnt;
@@ -845,11 +861,23 @@ static inline u32 c_alloc_expr_id(ParPass1* st, CExprState* cs) {
   return id;
 }
 
+static inline void c_push_non_app(CExprState* cs, u32 h, u32 id) {
+  if (__builtin_expect(cs->non_app_len == cs->non_app_cap, 0)) {
+    size_t ncap = cs->non_app_cap ? (cs->non_app_cap * 2u) : 65536u;
+    HtEntry* nb = (HtEntry*)realloc(cs->non_app, ncap * sizeof(HtEntry));
+    if (!nb) return;
+    cs->non_app = nb;
+    cs->non_app_cap = ncap;
+  }
+  cs->non_app[cs->non_app_len].h = h;
+  cs->non_app[cs->non_app_len].id = id;
+  cs->non_app_len++;
+}
+
 static inline void c_sync_meta(CExprState* cs) {
   u32 cnt = cs->expr_cnt;
   u32 i = cs->meta_synced_cnt;
   uint8_t* meta = cs->meta;
-  u32* hashes = cs->hashes;
   const uint8_t* arena = cs->expr_arena;
   const uint8_t* lp = cs->lp_bits;
   while (i < cnt) {
@@ -863,7 +891,7 @@ static inline void c_sync_meta(CExprState* cs) {
     if ((lp[i >> 3] >> (i & 7)) & 1u) m |= 0x40u;
     if (node[7] & 1u) m |= 0x80u;
     meta[i] = m;
-    if (hashes) hashes[i] = node[5];
+    if (node[0] != 4u) c_push_non_app(cs, node[5], i);
     i++;
   }
   cs->meta_synced_cnt = cnt;
@@ -1270,7 +1298,6 @@ static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_
   u32 lbr = (l1 >= l2) ? l1 : l2;
   uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
   cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
-  cs->hashes[res] = h;
   u32 flags = (u32)(mor >> 7);
   u32* dst = (u32*)(arena + (size_t)res * 32u);
   dst[0] = 4u;
@@ -1324,7 +1351,7 @@ static inline int c_alloc_binder_noht(
   u32 lbr = (l1 >= l2) ? l1 : l2;
   uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
   cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
-  cs->hashes[res] = h;
+  c_push_non_app(cs, h, res);
   u32 flags = (u32)(mor >> 7);
   u32* dst = (u32*)(arena + (size_t)res * 32u);
   dst[0] = tag;
@@ -1357,7 +1384,7 @@ static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 
   u32 h = hash_mix_c(0x103u, name);
   h = hash_mix_c(h, 0u);
   cs->meta[res] = 0u;
-  cs->hashes[res] = h;
+  c_push_non_app(cs, h, res);
   u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
   dst[0] = 3u;
   dst[1] = name;
@@ -1409,7 +1436,7 @@ static inline int c_alloc_const_us_noht(
   }
   cs->aux_ptr = next_aux;
   cs->meta[res] = has_p ? 0x40u : 0u;
-  cs->hashes[res] = h;
+  c_push_non_app(cs, h, res);
   u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
   dst[0] = 3u;
   dst[1] = name;
@@ -1618,20 +1645,15 @@ static int mt_merge_chunk(ParPass1* st, CExprState* cs, const MtChunkSlot* sl) {
 
 /* Stage 2b: Parallel 4t Lock-Free Sharded Expr HT Build */
 typedef struct {
-  u32 h;
-  u32 id;
-} HtOverflow;
-
-typedef struct {
   u32* ht;
-  const u32* hashes;
-  u32 expr_cnt;
+  const HtEntry* entries;
+  size_t entry_cnt;
   u32 ht_mask;
   u32 shard_id;
   u32 shard_shift;
   u32 shard_start;
   u32 shard_end;
-  HtOverflow* ovf;
+  HtEntry* ovf;
   size_t ovf_len;
   size_t ovf_cap;
   int oom;
@@ -1640,7 +1662,7 @@ typedef struct {
 static inline void ht_shard_push_ovf(HtShardArg* a, u32 h, u32 id) {
   if (__builtin_expect(a->ovf_len == a->ovf_cap, 0)) {
     size_t ncap = a->ovf_cap ? (a->ovf_cap * 2u) : 256u;
-    HtOverflow* nbuf = (HtOverflow*)realloc(a->ovf, ncap * sizeof(HtOverflow));
+    HtEntry* nbuf = (HtEntry*)realloc(a->ovf, ncap * sizeof(HtEntry));
     if (!nbuf) {
       a->oom = 1;
       return;
@@ -1656,8 +1678,8 @@ static inline void ht_shard_push_ovf(HtShardArg* a, u32 h, u32 id) {
 static void* mt_ht_shard_worker(void* arg) {
   HtShardArg* a = (HtShardArg*)arg;
   u32* ht = a->ht;
-  const u32* hashes = a->hashes;
-  const u32 cnt = a->expr_cnt;
+  const HtEntry* entries = a->entries;
+  const size_t cnt = a->entry_cnt;
   const u32 mask = a->ht_mask;
   const u32 sid = a->shard_id;
   const u32 sshift = a->shard_shift;
@@ -1666,23 +1688,19 @@ static void* mt_ht_shard_worker(void* arg) {
   /* Parallel clear of this shard's HT range (preserves canary at 0x3FFFFFF) */
   memset(ht + a->shard_start, 0, (size_t)(send - a->shard_start) * sizeof(u32));
 
-  /* 16-deep prefetch ring for shard-matching entries */
-  u32 pf_h[16];
-  u32 pf_id[16];
+  /* Batched 8-way prefetcht0 ring (Lab 4 Exp B) for shard-matching non-App entries */
+  u32 pf_h[8];
+  u32 pf_id[8];
   u32 pf_cnt = 0u;
 
-  for (u32 id = 1u; id < cnt; ++id) {
-    if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
-      id = EXPR_SEG1_BASE;
-      if (id >= cnt) break;
-    }
-    u32 h = hashes[id];
+  for (size_t i = 0; i < cnt; ++i) {
+    u32 h = entries[i].h;
     u32 slot = h & mask;
     if ((slot >> sshift) != sid) continue;
 
-    __builtin_prefetch(ht + slot, 1, 1);
-    u32 idx = pf_cnt & 15u;
-    if (pf_cnt >= 16u) {
+    __builtin_prefetch(ht + slot, 1, 3);
+    u32 idx = pf_cnt & 7u;
+    if (pf_cnt >= 8u) {
       u32 oh = pf_h[idx];
       u32 oid = pf_id[idx];
       u32 oslot = oh & mask;
@@ -1699,14 +1717,14 @@ static void* mt_ht_shard_worker(void* arg) {
       }
     }
     pf_h[idx] = h;
-    pf_id[idx] = id;
+    pf_id[idx] = entries[i].id;
     pf_cnt++;
   }
 
   /* Drain remaining entries in prefetch ring */
-  u32 start = (pf_cnt >= 16u) ? (pf_cnt - 16u) : 0u;
+  u32 start = (pf_cnt >= 8u) ? (pf_cnt - 8u) : 0u;
   for (u32 k = start; k < pf_cnt; ++k) {
-    u32 idx = k & 15u;
+    u32 idx = k & 7u;
     u32 oh = pf_h[idx];
     u32 oid = pf_id[idx];
     u32 oslot = oh & mask;
@@ -1726,12 +1744,11 @@ static void* mt_ht_shard_worker(void* arg) {
 }
 
 static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
-  u32 cnt = cs->expr_cnt;
-  if (cnt <= 1u) return 1;
+  size_t n_ent = cs->non_app_len;
+  if (n_ent == 0u) return 1;
 
-  u32 live_cnt = c_expr_live_count(cnt);
   u32 mask = 0x3FFFFu;
-  while (mask < 0x3FFFFFFu && (mask - (mask >> 2)) <= live_cnt) {
+  while (mask < 0x3FFFFFFu && (size_t)(mask - (mask >> 2)) <= n_ent) {
     mask = (mask << 1) | 1u;
   }
   w2c_lean__kernel__wasi_par_set_expr_ht_mask(st->inst, mask);
@@ -1748,8 +1765,8 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
 
   for (int s = 0; s < n_shards; ++s) {
     args[s].ht = cs->expr_ht;
-    args[s].hashes = cs->hashes;
-    args[s].expr_cnt = cnt;
+    args[s].entries = cs->non_app;
+    args[s].entry_cnt = n_ent;
     args[s].ht_mask = mask;
     args[s].shard_id = (u32)s;
     args[s].shard_shift = shard_shift;
@@ -1820,15 +1837,11 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   cs.lp_bits = cs.mem + LP_BITS_BASE;
   cs.lvl_has_lp = cs.mem + 0x37400000u;
   cs.meta = (uint8_t*)malloc((size_t)EXPR_SEG1_MAX);
-  cs.hashes = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
-  if (!cs.meta || !cs.hashes) {
-    free(cs.meta);
-    free(cs.hashes);
+  if (!cs.meta) {
     st->err_code = 1u;
     return 0;
   }
   cs.meta[0] = 0u;
-  cs.hashes[0] = 0u;
   cs.meta_synced_cnt = 1u;
   cs.stats_misses = (u32*)(cs.mem + 0x14u);
   c_reload_state(st, &cs);
@@ -1838,7 +1851,6 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   MtByteSlice* slices = (MtByteSlice*)malloc(max_slices * sizeof(MtByteSlice));
   if (!slices) {
     free(cs.meta);
-    free(cs.hashes);
     st->err_code = 1u;
     return 0;
   }
@@ -1859,7 +1871,6 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
       if (!ns) {
         free(slices);
         free(cs.meta);
-        free(cs.hashes);
         st->err_code = 1u;
         return 0;
       }
@@ -1969,7 +1980,7 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   }
 
   free(cs.meta);
-  free(cs.hashes);
+  free(cs.non_app);
   return ok;
 }
 
