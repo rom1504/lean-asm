@@ -56,12 +56,12 @@ $(BUILD_DIR)/lean_kernel_wasi.c $(BUILD_DIR)/lean_kernel_wasi.h: $(BUILD_DIR)/le
 	$(WASMTIME) run --dir=. $(BUILD_DIR)/wasm2c_bigstack.wasm $< -o $(BUILD_DIR)/lean_kernel_wasi.c
 
 $(BUILD_DIR)/lean-asm-wasm2c: $(BUILD_DIR)/lean_kernel_wasi.c $(BUILD_DIR)/lean_kernel_wasi.h native/wasi_shim.c
-	$(CC) $(NATIVE_CFLAGS) -I$(WASM2C_INC) -I$(WASM2C_RT) -I$(BUILD_DIR) \
+	$(CC) $(NATIVE_CFLAGS) -Inative -I$(WASM2C_INC) -I$(WASM2C_RT) -I$(BUILD_DIR) \
 	  $(BUILD_DIR)/lean_kernel_wasi.c \
 	  native/wasi_shim.c \
 	  $(WASM2C_RT)/wasm-rt-impl.c \
 	  $(WASM2C_RT)/wasm-rt-mem-impl.c \
-	  -o $@ -lm
+	  -o $@ -lm -lpthread
 
 native: $(BUILD_DIR)/lean-asm-wasm2c
 

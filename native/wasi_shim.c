@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -575,6 +576,7 @@ typedef struct {
   int prof;
   uint64_t ns_reg;
   uint64_t ns_batch;
+  uint64_t ns_ht_build;
   size_t cnt_def;
   size_t cnt_thm;
   size_t cnt_opaque;
@@ -805,9 +807,12 @@ typedef struct {
   u32* expr_map;
   u32* name_map;
   u32* expr_ht;
+  u32* name_ht;
+  uint8_t* name_arena;
   uint8_t* expr_arena;
   uint8_t* lp_bits;
   uint8_t* meta;
+  u32* hashes;
   u32 meta_synced_cnt;
   u32* stats_hits;
   u32* stats_misses;
@@ -818,6 +823,9 @@ typedef struct {
   u32 ht_mask;
   u32 ht_rehash_lim;
   u32 max_ie;
+  u32 str_ptr;
+  u32 name_cnt;
+  u32 name_ht_mask;
   int dirty;
 } CExprState;
 
@@ -825,6 +833,7 @@ static inline void c_sync_meta(CExprState* cs) {
   u32 cnt = cs->expr_cnt;
   u32 i = cs->meta_synced_cnt;
   uint8_t* meta = cs->meta;
+  u32* hashes = cs->hashes;
   const uint8_t* arena = cs->expr_arena;
   const uint8_t* lp = cs->lp_bits;
   while (i < cnt) {
@@ -834,6 +843,7 @@ static inline void c_sync_meta(CExprState* cs) {
     if ((lp[i >> 3] >> (i & 7)) & 1u) m |= 0x40u;
     if (node[7] & 1u) m |= 0x80u;
     meta[i] = m;
+    if (hashes) hashes[i] = node[5];
     i++;
   }
   cs->meta_synced_cnt = cnt;
@@ -845,6 +855,9 @@ static inline void c_reload_state(ParPass1* st, CExprState* cs) {
   cs->expr_cnt = hdr[0];
   cs->ht_mask = hdr[1];
   cs->max_ie = hdr[2];
+  cs->str_ptr = hdr[3];
+  cs->name_cnt = hdr[4];
+  cs->name_ht_mask = hdr[5];
   cs->ht_rehash_lim = (cs->ht_mask < 0x3FFFFFFu) ? (cs->ht_mask - (cs->ht_mask >> 2)) : 0xFFFFFFFFu;
   cs->dirty = 0;
   if (cs->meta_synced_cnt < cs->expr_cnt) {
@@ -858,6 +871,9 @@ static inline void c_sync_state(ParPass1* st, CExprState* cs) {
   hdr[0] = cs->expr_cnt;
   hdr[1] = cs->ht_mask;
   hdr[2] = cs->max_ie;
+  hdr[3] = cs->str_ptr;
+  hdr[4] = cs->name_cnt;
+  hdr[5] = cs->name_ht_mask;
   w2c_lean__kernel__wasi_par_set_c_state(st->inst, C_STATE_HDR_BASE);
   cs->dirty = 0;
 }
@@ -1482,6 +1498,8 @@ static int par_pass1_direct(ParPass1* st) {
   cs.expr_map = (u32*)(cs.mem + 0x54000000u);
   cs.name_map = (u32*)(cs.mem + 0x3C000000u);
   cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
+  cs.name_ht = (u32*)(cs.mem + 0x04000000u);
+  cs.name_arena = cs.mem + 0x02000000u;
   cs.expr_arena = cs.mem + 0x06800000u;
   cs.lp_bits = cs.mem + 0x37800000u;
   cs.meta = (uint8_t*)malloc(20971520u);
@@ -1560,6 +1578,1006 @@ static int par_pass1_direct(ParPass1* st) {
   }
   free(cs.meta);
   return 1;
+}
+
+/* ========================================================================= */
+/* Multi-Threaded SSE2 Phase 1 NDJSON Pre-Parser + Direct Arena Populate     */
+/* + Parallel 4t Lock-Free Sharded Expr HT Build (Wave 16 Experiment A)      */
+/* ========================================================================= */
+
+#define MT_CHUNK_BYTES (4u * 1024u * 1024u)
+#define MT_RING_SIZE   16u
+
+enum {
+  REC_APP      = 0u,
+  REC_LAM      = 1u,
+  REC_FORALL   = 2u,
+  REC_CONST0   = 3u,
+  REC_IN_STR   = 4u,
+  REC_IN_NUM   = 5u,
+  REC_CONST_US = 6u,
+  REC_DECL     = 7u,
+  REC_FALLBACK = 8u
+};
+
+typedef struct {
+  u32 w0;
+  u32 w1;
+  u32 w2;
+  u32 w3;
+} MtChunkRec;
+
+typedef struct {
+  size_t start;
+  size_t end;
+} MtByteSlice;
+
+typedef struct {
+  MtChunkRec* recs;
+  size_t len;
+  size_t cap;
+  u32* extra;
+  size_t extra_len;
+  size_t extra_cap;
+  ParsedSimpleDecl* decls;
+  size_t decls_len;
+  size_t decls_cap;
+  const uint8_t* chunk_base;
+  size_t chunk_id;
+  int ready;
+  int oom;
+} MtChunkSlot;
+
+typedef struct {
+  const uint8_t* file_base;
+  const MtByteSlice* slices;
+  size_t num_chunks;
+  MtChunkSlot ring[MT_RING_SIZE];
+  pthread_mutex_t mu;
+  pthread_cond_t cv_free;
+  pthread_cond_t cv_ready;
+  size_t next_chunk;
+  size_t consumed_chunk;
+  int abort_flag;
+} MtPipeline;
+
+static inline int mt_slot_push_rec(MtChunkSlot* sl, u32 w0, u32 w1, u32 w2, u32 w3) {
+  if (__builtin_expect(sl->len == sl->cap, 0)) {
+    size_t ncap = sl->cap ? (sl->cap * 2u) : 131072u;
+    MtChunkRec* nbuf = (MtChunkRec*)realloc(sl->recs, ncap * sizeof(MtChunkRec));
+    if (!nbuf) {
+      sl->oom = 1;
+      return 0;
+    }
+    sl->recs = nbuf;
+    sl->cap = ncap;
+  }
+  MtChunkRec* r = &sl->recs[sl->len++];
+  r->w0 = w0;
+  r->w1 = w1;
+  r->w2 = w2;
+  r->w3 = w3;
+  return 1;
+}
+
+static inline int mt_slot_reserve_extra(MtChunkSlot* sl, size_t need) {
+  if (__builtin_expect(sl->extra_len + need > sl->extra_cap, 0)) {
+    size_t ncap = sl->extra_cap ? (sl->extra_cap * 2u) : 4096u;
+    while (ncap < sl->extra_len + need) ncap *= 2u;
+    u32* nbuf = (u32*)realloc(sl->extra, ncap * sizeof(u32));
+    if (!nbuf) {
+      sl->oom = 1;
+      return 0;
+    }
+    sl->extra = nbuf;
+    sl->extra_cap = ncap;
+  }
+  return 1;
+}
+
+static inline int mt_slot_push_decl(MtChunkSlot* sl, const ParsedSimpleDecl* d, u32* out_idx) {
+  if (__builtin_expect(sl->decls_len == sl->decls_cap, 0)) {
+    size_t ncap = sl->decls_cap ? (sl->decls_cap * 2u) : 2048u;
+    ParsedSimpleDecl* nbuf = (ParsedSimpleDecl*)realloc(sl->decls, ncap * sizeof(ParsedSimpleDecl));
+    if (!nbuf) {
+      sl->oom = 1;
+      return 0;
+    }
+    sl->decls = nbuf;
+    sl->decls_cap = ncap;
+  }
+  u32 idx = (u32)sl->decls_len++;
+  sl->decls[idx] = *d;
+  *out_idx = idx;
+  return 1;
+}
+
+/* Lock-free per-worker SSE2/SWAR NDJSON chunk pre-parser */
+static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
+  sl->len = 0;
+  sl->extra_len = 0;
+  sl->decls_len = 0;
+  sl->chunk_base = buf;
+  sl->oom = 0;
+
+  const uint8_t* endp = buf + len;
+  size_t pos = 0;
+
+  while (pos < len) {
+    const uint8_t* p = buf + pos;
+    size_t rem = len - pos;
+
+    /* Fast Path 1 (~78%): {"app":{"arg":<A>,"fn":<F>},"ie":<I>}\n */
+    if (rem >= 32u && p[0] == '{' && p[1] == '"' && p[2] == 'a' && memcmp(p, "{\"app\":{\"arg\":", 14) == 0) {
+      const uint8_t* q = p + 14;
+      u32 arg_ie, fn_ie, ie;
+      if (fast_parse_id(&q, endp, &arg_ie) &&
+          q + 6 <= endp && memcmp(q, ",\"fn\":", 6) == 0) {
+        q += 6;
+        if (fast_parse_id(&q, endp, &fn_ie) &&
+            q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
+          q += 7;
+          if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
+              q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+            if (!mt_slot_push_rec(sl, (REC_APP << 28) | ie, fn_ie, arg_ie, 0u)) return;
+            pos = (size_t)(q + 2 - buf);
+            continue;
+          }
+        }
+      }
+    } else if (rem >= 28u && p[0] == '{' && p[1] == '"') {
+      uint8_t c2 = p[2];
+      if (c2 == 'i') {
+        if (p[3] == 'e' && rem >= 64u && p[4] == '"' && p[5] == ':') {
+          /* Fast Path 2 (~9.6%): {"ie":<I>,"lam":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>}}\n */
+          const uint8_t* q = p + 6;
+          u32 ie;
+          if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
+              q + 22 <= endp && memcmp(q, ",\"lam\":{\"binderInfo\":\"", 22) == 0) {
+            q += 22;
+            u32 binfo, body_ie, name_in, type_ie;
+            if (fast_parse_binfo(&q, endp, &binfo) &&
+                q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &body_ie) &&
+                  q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
+                q += 8;
+                if (fast_parse_id(&q, endp, &name_in) && name_in < 0x20000000u &&
+                    q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
+                  q += 8;
+                  if (fast_parse_id(&q, endp, &type_ie) &&
+                      q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+                    if (!mt_slot_push_rec(sl, (REC_LAM << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
+                    pos = (size_t)(q + 3 - buf);
+                    continue;
+                  }
+                }
+              }
+            }
+          }
+        } else if (p[3] == 'n' && p[4] == '"' && p[5] == ':') {
+          /* Fast Path 4 (~5.9%): {"in":<I>,"str":...} or {"in":<I>,"num":...} */
+          const uint8_t* q = p + 6;
+          u32 in_id;
+          if (fast_parse_id(&q, endp, &in_id) && in_id < 0x10000000u) {
+            if (q + 14 <= endp && memcmp(q, ",\"str\":{\"pre\":", 14) == 0) {
+              q += 14;
+              u32 pre_in;
+              if (fast_parse_id(&q, endp, &pre_in) &&
+                  q + 8 <= endp && memcmp(q, ",\"str\":\"", 8) == 0) {
+                q += 8;
+                const uint8_t* sstart = q;
+                const uint8_t* send = fast_scan_plain_str(sstart, endp);
+                if (send && send + 4 <= endp && send[1] == '}' && send[2] == '}' && send[3] == '\n') {
+                  size_t slen = (size_t)(send - sstart);
+                  if (slen <= 65536u) {
+                    if (!mt_slot_push_rec(sl, (REC_IN_STR << 28) | in_id, pre_in, (u32)(sstart - buf), (u32)slen)) return;
+                    pos = (size_t)(send + 4 - buf);
+                    continue;
+                  }
+                }
+              }
+            } else if (q + 12 <= endp && memcmp(q, ",\"num\":{\"i\":", 12) == 0) {
+              q += 12;
+              u32 num, pre_in;
+              if (fast_parse_u32(&q, endp, &num) &&
+                  q + 7 <= endp && memcmp(q, ",\"pre\":", 7) == 0) {
+                q += 7;
+                if (fast_parse_id(&q, endp, &pre_in) &&
+                    q + 3 <= endp && q[0] == '}' && q[1] == '}' && q[2] == '\n') {
+                  if (!mt_slot_push_rec(sl, (REC_IN_NUM << 28) | in_id, pre_in, num, 0u)) return;
+                  pos = (size_t)(q + 3 - buf);
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      } else if (c2 == 'f' && rem >= 64u && memcmp(p, "{\"forallE\":{\"binderInfo\":\"", 26) == 0) {
+        /* Fast Path 3 (~5.4%): {"forallE":{"binderInfo":"<bi>","body":<B>,"name":<N>,"type":<T>},"ie":<I>}\n */
+        const uint8_t* q = p + 26;
+        u32 binfo, body_ie, name_in, type_ie, ie;
+        if (fast_parse_binfo(&q, endp, &binfo) &&
+            q + 8 <= endp && memcmp(q, ",\"body\":", 8) == 0) {
+          q += 8;
+          if (fast_parse_id(&q, endp, &body_ie) &&
+              q + 8 <= endp && memcmp(q, ",\"name\":", 8) == 0) {
+            q += 8;
+            if (fast_parse_id(&q, endp, &name_in) && name_in < 0x20000000u &&
+                q + 8 <= endp && memcmp(q, ",\"type\":", 8) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &type_ie) &&
+                  q + 7 <= endp && memcmp(q, "},\"ie\":", 7) == 0) {
+                q += 7;
+                if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
+                    q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+                  if (!mt_slot_push_rec(sl, (REC_FORALL << 28) | ie, (binfo << 29) | name_in, type_ie, body_ie)) return;
+                  pos = (size_t)(q + 2 - buf);
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      } else if (c2 == 'c' && rem >= 32u && memcmp(p, "{\"const\":{\"name\":", 17) == 0) {
+        /* Fast Path 5 (~1.0%): {"const":{"name":<N>,"us":[...]},"ie":<I>}\n */
+        const uint8_t* q = p + 17;
+        u32 name_in, ie;
+        if (fast_parse_id(&q, endp, &name_in) &&
+            q + 7 <= endp && memcmp(q, ",\"us\":[", 7) == 0) {
+          q += 7;
+          if (q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
+            q += 8;
+            if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
+                q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+              if (!mt_slot_push_rec(sl, (REC_CONST0 << 28) | ie, name_in, 0u, 0u)) return;
+              pos = (size_t)(q + 2 - buf);
+              continue;
+            }
+          } else {
+            u32 tmp_us[MAX_LPARAMS];
+            u32 us_len = 0u;
+            int ok_us = 1;
+            for (;;) {
+              u32 lv;
+              if (us_len >= MAX_LPARAMS || !fast_parse_id(&q, endp, &lv)) {
+                ok_us = 0;
+                break;
+              }
+              tmp_us[us_len++] = lv;
+              if (q >= endp) {
+                ok_us = 0;
+                break;
+              }
+              if (*q == ',') {
+                q++;
+                continue;
+              }
+              if (*q == ']') break;
+              ok_us = 0;
+              break;
+            }
+            if (ok_us && q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
+              q += 8;
+              if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
+                  q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+                if (!mt_slot_reserve_extra(sl, us_len)) return;
+                u32 aux_off = (u32)sl->extra_len;
+                memcpy(sl->extra + aux_off, tmp_us, (size_t)us_len * sizeof(u32));
+                sl->extra_len += us_len;
+                if (!mt_slot_push_rec(sl, (REC_CONST_US << 28) | ie, name_in, aux_off, us_len)) return;
+                pos = (size_t)(q + 2 - buf);
+                continue;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    /* Remaining lines (~1.5%): find '\n', parse def/thm/opaque in parallel or record fallback slice */
+    const uint8_t* nl = (const uint8_t*)memchr(p, '\n', rem);
+    size_t line_len = nl ? (size_t)(nl - p) : rem;
+    size_t raw_len = nl ? (line_len + 1u) : rem;
+    ParsedSimpleDecl decl;
+    if (is_maybe_decl_line(p, line_len) && try_extract_simple_decl(p, line_len, &decl)) {
+      u32 idx = 0u;
+      if (!mt_slot_push_decl(sl, &decl, &idx)) return;
+      if (!mt_slot_push_rec(sl, (REC_DECL << 28) | (idx & 0x0FFFFFFFu), 0u, 0u, 0u)) return;
+    } else {
+      if (!mt_slot_push_rec(sl, (REC_FALLBACK << 28), (u32)pos, (u32)raw_len, 0u)) return;
+    }
+    pos += raw_len;
+  }
+}
+
+static void* mt_parse_worker(void* arg) {
+  MtPipeline* pl = (MtPipeline*)arg;
+  for (;;) {
+    pthread_mutex_lock(&pl->mu);
+    while (!pl->abort_flag &&
+           pl->next_chunk < pl->num_chunks &&
+           (pl->next_chunk - pl->consumed_chunk) >= MT_RING_SIZE) {
+      pthread_cond_wait(&pl->cv_free, &pl->mu);
+    }
+    if (pl->abort_flag || pl->next_chunk >= pl->num_chunks) {
+      pthread_mutex_unlock(&pl->mu);
+      return NULL;
+    }
+    size_t c = pl->next_chunk++;
+    MtChunkSlot* sl = &pl->ring[c % MT_RING_SIZE];
+    pthread_mutex_unlock(&pl->mu);
+
+    const MtByteSlice s = pl->slices[c];
+    mt_parse_chunk(sl, pl->file_base + s.start, s.end - s.start);
+
+    pthread_mutex_lock(&pl->mu);
+    sl->chunk_id = c;
+    sl->ready = 1;
+    if (c == pl->consumed_chunk) {
+      pthread_cond_signal(&pl->cv_ready);
+    }
+    pthread_mutex_unlock(&pl->mu);
+  }
+}
+
+/* Direct Arena Populate helpers (Stage 2a: ZERO Expr HT probes/misses!) */
+static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
+  if (__builtin_expect(fn_ie >= 33554431u || arg_ie >= 33554431u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 fn = cs->expr_map[fn_ie];
+  u32 arg = cs->expr_map[arg_ie];
+  if (__builtin_expect(fn == 0u || arg == 0u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+    st->err_code = 1u;
+    return 0;
+  }
+  u32 res = cs->expr_cnt++;
+  cs->meta_synced_cnt = cs->expr_cnt;
+  u32 h = app_hash_c(fn, arg);
+  uint8_t m1 = cs->meta[fn];
+  uint8_t m2 = cs->meta[arg];
+  u32 l1 = m1 & 63u;
+  u32 l2 = m2 & 63u;
+  uint8_t* arena = cs->expr_arena;
+  if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
+    l1 = ((const u32*)(arena + (size_t)fn * 32u))[6];
+    l2 = ((const u32*)(arena + (size_t)arg * 32u))[6];
+  }
+  u32 lbr = (l1 >= l2) ? l1 : l2;
+  uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
+  cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
+  cs->hashes[res] = h;
+  u32 flags = (u32)(mor >> 7);
+  u32* dst = (u32*)(arena + (size_t)res * 32u);
+  dst[0] = 4u;
+  dst[1] = fn;
+  dst[2] = arg;
+  dst[3] = 0u;
+  dst[4] = 0u;
+  dst[5] = h;
+  dst[6] = lbr;
+  dst[7] = flags;
+  if (mor & 0x40u) {
+    cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
+  }
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_alloc_binder_noht(
+    ParPass1* st, CExprState* cs, u32 tag, u32 ie, u32 name_in, u32 dom_ie, u32 body_ie, u32 binfo) {
+  if (__builtin_expect(name_in >= 2097152u || dom_ie >= 33554431u || body_ie >= 33554431u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
+    if (!c_flush_cmds(st, cs)) return 0;
+  }
+  u32 name = cs->name_map[name_in];
+  u32 dom = cs->expr_map[dom_ie];
+  u32 body = cs->expr_map[body_ie];
+  if (__builtin_expect(dom == 0u || body == 0u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+    st->err_code = 1u;
+    return 0;
+  }
+  u32 res = cs->expr_cnt++;
+  cs->meta_synced_cnt = cs->expr_cnt;
+  u32 h = hash_mix_c(0x100u + tag, name);
+  h = hash_mix_c(h, dom);
+  h = hash_mix_c(h, body);
+  h = hash_mix_c(h, binfo);
+  uint8_t m1 = cs->meta[dom];
+  uint8_t m2 = cs->meta[body];
+  u32 l1 = m1 & 63u;
+  u32 l2 = m2 & 63u;
+  uint8_t* arena = cs->expr_arena;
+  if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
+    l1 = ((const u32*)(arena + (size_t)dom * 32u))[6];
+    l2 = ((const u32*)(arena + (size_t)body * 32u))[6];
+  }
+  if (l2) l2--;
+  u32 lbr = (l1 >= l2) ? l1 : l2;
+  uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
+  cs->meta[res] = (uint8_t)((lbr < 63u ? lbr : 63u) | mor);
+  cs->hashes[res] = h;
+  u32 flags = (u32)(mor >> 7);
+  u32* dst = (u32*)(arena + (size_t)res * 32u);
+  dst[0] = tag;
+  dst[1] = name;
+  dst[2] = dom;
+  dst[3] = body;
+  dst[4] = binfo;
+  dst[5] = h;
+  dst[6] = lbr;
+  dst[7] = flags;
+  if (mor & 0x40u) {
+    cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
+  }
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 name_in) {
+  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  if (cs->cmd_cnt > 0u && name_in != 0u && cs->name_map[name_in] == 0u) {
+    if (!c_flush_cmds(st, cs)) return 0;
+  }
+  if (__builtin_expect(cs->expr_cnt >= 20971518u, 0)) {
+    st->err_code = 1u;
+    return 0;
+  }
+  u32 name = cs->name_map[name_in];
+  u32 h = hash_mix_c(0x103u, name);
+  h = hash_mix_c(h, 0u);
+  u32 res = cs->expr_cnt++;
+  cs->meta_synced_cnt = cs->expr_cnt;
+  cs->meta[res] = 0u;
+  cs->hashes[res] = h;
+  u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
+  dst[0] = 3u;
+  dst[1] = name;
+  dst[2] = 0u;
+  dst[3] = 0u;
+  dst[4] = 0u;
+  dst[5] = h;
+  dst[6] = 0u;
+  dst[7] = 0u;
+  cs->expr_map[ie] = res;
+  if (ie > cs->max_ie) cs->max_ie = ie;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline u32 c_str_hash_bytes(const uint8_t* s, u32 len) {
+  u32 h = (0x811C9DC5u ^ len) * 0x01000193u;
+  for (u32 i = 0; i < len; ++i) {
+    h = (h ^ (u32)s[i]) * 0x01000193u;
+  }
+  return h;
+}
+
+static inline int c_intern_name_str(
+    ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, const uint8_t* s, u32 slen) {
+  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 parent = cs->name_map[pre_in];
+  u32 sh = c_str_hash_bytes(s, slen);
+  u32 h = hash_mix_c(hash_mix_c(1u, parent), sh);
+  u32 mask = cs->name_ht_mask;
+  u32 slot = h & mask;
+  if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
+
+  u32* ht = cs->name_ht;
+  uint8_t* narena = cs->name_arena;
+  uint8_t* mem = cs->mem;
+  u32 res;
+  for (;;) {
+    u32 cur = ht[slot];
+    if (cur == 0u) {
+      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      u32 ptr = cs->str_ptr;
+      u32 aligned = (slen + 3u) & ~3u;
+      u32 next = ptr + 4u + aligned;
+      if (__builtin_expect(next > 0x01FFFFF0u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      write_u32_le(mem + ptr, slen);
+      memcpy(mem + ptr + 4u, s, slen);
+      cs->str_ptr = next;
+
+      res = cs->name_cnt++;
+      u32* ndst = (u32*)(narena + (size_t)res * 16u);
+      ndst[0] = 1u;
+      ndst[1] = parent;
+      ndst[2] = ptr;
+      ndst[3] = h;
+      if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
+        cs->dirty = 1;
+        c_sync_state(st, cs);
+        w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
+        c_reload_state(st, cs);
+      } else {
+        ht[slot] = res;
+      }
+      break;
+    }
+    const u32* node = (const u32*)(narena + (size_t)cur * 16u);
+    if (node[0] == 1u && node[1] == parent) {
+      u32 soff = node[2];
+      if (read_u32_le(mem + soff) == slen && memcmp(mem + soff + 4u, s, slen) == 0) {
+        res = cur;
+        break;
+      }
+    }
+    slot = (slot + 1u) & mask;
+    if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
+  }
+  cs->name_map[in_id] = res;
+  cs->dirty = 1;
+  return 1;
+}
+
+static inline int c_intern_name_num(
+    ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, u32 num) {
+  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) {
+    st->err_code = 12u;
+    return 0;
+  }
+  u32 parent = cs->name_map[pre_in];
+  u32 h = hash_mix_c(hash_mix_c(2u, parent), num);
+  u32 mask = cs->name_ht_mask;
+  u32 slot = h & mask;
+  if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
+
+  u32* ht = cs->name_ht;
+  uint8_t* narena = cs->name_arena;
+  u32 res;
+  for (;;) {
+    u32 cur = ht[slot];
+    if (cur == 0u) {
+      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) {
+        st->err_code = 1u;
+        return 0;
+      }
+      res = cs->name_cnt++;
+      u32* ndst = (u32*)(narena + (size_t)res * 16u);
+      ndst[0] = 2u;
+      ndst[1] = parent;
+      ndst[2] = num;
+      ndst[3] = h;
+      if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
+        cs->dirty = 1;
+        c_sync_state(st, cs);
+        w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
+        c_reload_state(st, cs);
+      } else {
+        ht[slot] = res;
+      }
+      break;
+    }
+    const u32* node = (const u32*)(narena + (size_t)cur * 16u);
+    if (node[0] == 2u && node[1] == parent && node[2] == num) {
+      res = cur;
+      break;
+    }
+    slot = (slot + 1u) & mask;
+    if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
+  }
+  cs->name_map[in_id] = res;
+  cs->dirty = 1;
+  return 1;
+}
+
+static int mt_merge_chunk(ParPass1* st, CExprState* cs, const MtChunkSlot* sl) {
+  if (sl->oom) {
+    st->err_code = 1u;
+    return 0;
+  }
+  const MtChunkRec* recs = sl->recs;
+  const size_t n = sl->len;
+  const uint8_t* chunk_base = sl->chunk_base;
+  uint8_t* wbuf = cs->mem + LINE_BUF_BASE;
+  u32* emap = cs->expr_map;
+
+  for (size_t i = 0; i < n; ++i) {
+    if (i + 8u < n) {
+      const MtChunkRec* pf = &recs[i + 8u];
+      if ((pf->w0 >> 28) == REC_APP) {
+        if (pf->w1 < 33554431u) __builtin_prefetch(emap + pf->w1, 0, 1);
+        if (pf->w2 < 33554431u) __builtin_prefetch(emap + pf->w2, 0, 1);
+      }
+    }
+    const MtChunkRec r = recs[i];
+    u32 tag = r.w0 >> 28;
+    u32 id = r.w0 & 0x0FFFFFFFu;
+
+    if (__builtin_expect(tag == REC_APP, 1)) {
+      if (!c_alloc_app_noht(st, cs, id, r.w1, r.w2)) return 0;
+    } else if (tag == REC_LAM) {
+      if (!c_alloc_binder_noht(st, cs, 5u, id, r.w1 & 0x1FFFFFFFu, r.w2, r.w3, r.w1 >> 29)) return 0;
+    } else if (tag == REC_FORALL) {
+      if (!c_alloc_binder_noht(st, cs, 6u, id, r.w1 & 0x1FFFFFFFu, r.w2, r.w3, r.w1 >> 29)) return 0;
+    } else if (tag == REC_CONST0) {
+      if (!c_alloc_const0_noht(st, cs, id, r.w1)) return 0;
+    } else if (tag == REC_IN_STR) {
+      if (!c_intern_name_str(st, cs, id, r.w1, chunk_base + r.w2, r.w3)) return 0;
+    } else if (tag == REC_IN_NUM) {
+      if (!c_intern_name_num(st, cs, id, r.w1, r.w2)) return 0;
+    } else if (tag == REC_CONST_US) {
+      u32 name_in = r.w1;
+      c_sync_state(st, cs);
+      u32 us_len = r.w3;
+      uint8_t* dst = cs->mem + LP_SCRATCH_BASE;
+      const u32* src = sl->extra + r.w2;
+      for (u32 k = 0; k < us_len; ++k) {
+        write_u32_le(dst + (size_t)k * 4u, src[k]);
+      }
+      if (!w2c_lean__kernel__wasi_par_ndj_const(st->inst, id, name_in, LP_SCRATCH_BASE, us_len)) {
+        par_set_err_from_wasm(st);
+        return 0;
+      }
+      c_reload_state(st, cs);
+    } else if (tag == REC_DECL) {
+      c_sync_state(st, cs);
+      if (!par_register_parsed(st, &sl->decls[id])) return 0;
+    } else {
+      /* REC_FALLBACK */
+      c_sync_state(st, cs);
+      const uint8_t* raw = chunk_base + r.w1;
+      u32 raw_len = r.w2;
+      if (raw_len == 0u) continue;
+      if (raw_len + 1u > READ_BUF_CAP) {
+        st->err_code = 1u;
+        return 0;
+      }
+      memcpy(wbuf, raw, raw_len);
+      if (wbuf[raw_len - 1u] != '\n') {
+        wbuf[raw_len++] = '\n';
+      }
+      if (!par_flush_inplace(st, 0u, raw_len)) return 0;
+      c_reload_state(st, cs);
+    }
+  }
+  return 1;
+}
+
+/* Stage 2b: Parallel 4t Lock-Free Sharded Expr HT Build */
+typedef struct {
+  u32 h;
+  u32 id;
+} HtOverflow;
+
+typedef struct {
+  u32* ht;
+  const u32* hashes;
+  u32 expr_cnt;
+  u32 ht_mask;
+  u32 shard_id;
+  u32 shard_shift;
+  u32 shard_start;
+  u32 shard_end;
+  HtOverflow* ovf;
+  size_t ovf_len;
+  size_t ovf_cap;
+  int oom;
+} HtShardArg;
+
+static inline void ht_shard_push_ovf(HtShardArg* a, u32 h, u32 id) {
+  if (__builtin_expect(a->ovf_len == a->ovf_cap, 0)) {
+    size_t ncap = a->ovf_cap ? (a->ovf_cap * 2u) : 256u;
+    HtOverflow* nbuf = (HtOverflow*)realloc(a->ovf, ncap * sizeof(HtOverflow));
+    if (!nbuf) {
+      a->oom = 1;
+      return;
+    }
+    a->ovf = nbuf;
+    a->ovf_cap = ncap;
+  }
+  a->ovf[a->ovf_len].h = h;
+  a->ovf[a->ovf_len].id = id;
+  a->ovf_len++;
+}
+
+static void* mt_ht_shard_worker(void* arg) {
+  HtShardArg* a = (HtShardArg*)arg;
+  u32* ht = a->ht;
+  const u32* hashes = a->hashes;
+  const u32 cnt = a->expr_cnt;
+  const u32 mask = a->ht_mask;
+  const u32 sid = a->shard_id;
+  const u32 sshift = a->shard_shift;
+  const u32 send = a->shard_end;
+
+  /* Parallel clear of this shard's HT range (preserves canary at 0x3FFFFFF) */
+  memset(ht + a->shard_start, 0, (size_t)(send - a->shard_start) * sizeof(u32));
+
+  /* 16-deep prefetch ring for shard-matching entries */
+  u32 pf_h[16];
+  u32 pf_id[16];
+  u32 pf_cnt = 0u;
+
+  for (u32 id = 1u; id < cnt; ++id) {
+    u32 h = hashes[id];
+    u32 slot = h & mask;
+    if ((slot >> sshift) != sid) continue;
+
+    __builtin_prefetch(ht + slot, 1, 1);
+    u32 idx = pf_cnt & 15u;
+    if (pf_cnt >= 16u) {
+      u32 oh = pf_h[idx];
+      u32 oid = pf_id[idx];
+      u32 oslot = oh & mask;
+      if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
+        ht_shard_push_ovf(a, oh, oid);
+      } else {
+        u32 htag = oh & 0xFE000000u;
+        while (oslot < send && ht[oslot] != 0u) oslot++;
+        if (__builtin_expect(oslot < send, 1)) {
+          ht[oslot] = htag | oid;
+        } else {
+          ht_shard_push_ovf(a, oh, oid);
+        }
+      }
+    }
+    pf_h[idx] = h;
+    pf_id[idx] = id;
+    pf_cnt++;
+  }
+
+  /* Drain remaining entries in prefetch ring */
+  u32 start = (pf_cnt >= 16u) ? (pf_cnt - 16u) : 0u;
+  for (u32 k = start; k < pf_cnt; ++k) {
+    u32 idx = k & 15u;
+    u32 oh = pf_h[idx];
+    u32 oid = pf_id[idx];
+    u32 oslot = oh & mask;
+    if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
+      ht_shard_push_ovf(a, oh, oid);
+    } else {
+      u32 htag = oh & 0xFE000000u;
+      while (oslot < send && ht[oslot] != 0u) oslot++;
+      if (__builtin_expect(oslot < send, 1)) {
+        ht[oslot] = htag | oid;
+      } else {
+        ht_shard_push_ovf(a, oh, oid);
+      }
+    }
+  }
+  return NULL;
+}
+
+static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
+  u32 cnt = cs->expr_cnt;
+  if (cnt <= 1u) return 1;
+
+  u32 mask = 0x3FFFFu;
+  while (mask < 0x3FFFFFFu && (mask - (mask >> 2)) <= cnt) {
+    mask = (mask << 1) | 1u;
+  }
+  w2c_lean__kernel__wasi_par_set_expr_ht_mask(st->inst, mask);
+  cs->ht_mask = mask;
+
+  int n_shards = (jobs >= 4) ? 4 : 2;
+  u32 total_slots = mask + 1u;
+  u32 shard_slots = total_slots / (u32)n_shards;
+  u32 shard_shift = (u32)__builtin_ctz(shard_slots);
+
+  HtShardArg args[4];
+  pthread_t tids[4];
+  memset(args, 0, sizeof(args));
+
+  for (int s = 0; s < n_shards; ++s) {
+    args[s].ht = cs->expr_ht;
+    args[s].hashes = cs->hashes;
+    args[s].expr_cnt = cnt;
+    args[s].ht_mask = mask;
+    args[s].shard_id = (u32)s;
+    args[s].shard_shift = shard_shift;
+    args[s].shard_start = (u32)s * shard_slots;
+    args[s].shard_end = (s == n_shards - 1 && mask == 0x3FFFFFFu)
+                            ? 0x3FFFFFFu
+                            : ((u32)(s + 1) * shard_slots);
+  }
+
+  for (int s = 1; s < n_shards; ++s) {
+    pthread_create(&tids[s], NULL, mt_ht_shard_worker, &args[s]);
+  }
+  mt_ht_shard_worker(&args[0]);
+  for (int s = 1; s < n_shards; ++s) {
+    pthread_join(tids[s], NULL);
+  }
+
+  /* Insert tiny shard-boundary overflow lists with standard global wrap */
+  u32* ht = cs->expr_ht;
+  int ok = 1;
+  for (int s = 0; s < n_shards; ++s) {
+    if (args[s].oom) ok = 0;
+    for (size_t k = 0; k < args[s].ovf_len; ++k) {
+      u32 h = args[s].ovf[k].h;
+      u32 id = args[s].ovf[k].id;
+      u32 slot = h & mask;
+      if (slot == 0x3FFFFFFu) slot = 0u;
+      u32 htag = h & 0xFE000000u;
+      while (ht[slot] != 0u) {
+        slot = (slot + 1u) & mask;
+        if (slot == 0x3FFFFFFu) slot = 0u;
+      }
+      ht[slot] = htag | id;
+    }
+    free(args[s].ovf);
+  }
+  if (!ok) {
+    st->err_code = 1u;
+    return 0;
+  }
+  return 1;
+}
+
+static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int jobs) {
+  if (file_size == 0u) return 1;
+
+  CExprState cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.mem = st->mem->data;
+  cs.expr_map = (u32*)(cs.mem + 0x54000000u);
+  cs.name_map = (u32*)(cs.mem + 0x3C000000u);
+  cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
+  cs.name_ht = (u32*)(cs.mem + 0x04000000u);
+  cs.name_arena = cs.mem + 0x02000000u;
+  cs.expr_arena = cs.mem + 0x06800000u;
+  cs.lp_bits = cs.mem + 0x37800000u;
+  cs.meta = (uint8_t*)malloc(20971520u);
+  cs.hashes = (u32*)malloc(20971520u * sizeof(u32));
+  if (!cs.meta || !cs.hashes) {
+    free(cs.meta);
+    free(cs.hashes);
+    st->err_code = 1u;
+    return 0;
+  }
+  cs.meta[0] = 0u;
+  cs.hashes[0] = 0u;
+  cs.meta_synced_cnt = 1u;
+  cs.stats_hits = (u32*)(cs.mem + 0x10u);
+  cs.stats_misses = (u32*)(cs.mem + 0x14u);
+  cs.cmds = (u32*)(cs.mem + BATCH_CMD_BASE);
+  c_reload_state(st, &cs);
+
+  /* Split mmap'd file into ~4 MiB newline-aligned slices */
+  size_t max_slices = (file_size / MT_CHUNK_BYTES) + 4u;
+  MtByteSlice* slices = (MtByteSlice*)malloc(max_slices * sizeof(MtByteSlice));
+  if (!slices) {
+    free(cs.meta);
+    free(cs.hashes);
+    st->err_code = 1u;
+    return 0;
+  }
+  size_t num_chunks = 0;
+  size_t off = 0;
+  while (off < file_size) {
+    size_t target = off + MT_CHUNK_BYTES;
+    size_t end;
+    if (target >= file_size) {
+      end = file_size;
+    } else {
+      const uint8_t* nl = (const uint8_t*)memchr(data + target, '\n', file_size - target);
+      end = nl ? (size_t)(nl - data) + 1u : file_size;
+    }
+    if (num_chunks == max_slices) {
+      max_slices *= 2u;
+      MtByteSlice* ns = (MtByteSlice*)realloc(slices, max_slices * sizeof(MtByteSlice));
+      if (!ns) {
+        free(slices);
+        free(cs.meta);
+        free(cs.hashes);
+        st->err_code = 1u;
+        return 0;
+      }
+      slices = ns;
+    }
+    slices[num_chunks].start = off;
+    slices[num_chunks].end = end;
+    num_chunks++;
+    off = end;
+  }
+
+  MtPipeline pl;
+  memset(&pl, 0, sizeof(pl));
+  pl.file_base = data;
+  pl.slices = slices;
+  pl.num_chunks = num_chunks;
+  pthread_mutex_init(&pl.mu, NULL);
+  pthread_cond_init(&pl.cv_free, NULL);
+  pthread_cond_init(&pl.cv_ready, NULL);
+
+  int n_parse = (jobs > 1) ? (jobs - 1) : 1;
+  if (n_parse > 3) n_parse = 3;
+  if ((size_t)n_parse > num_chunks) n_parse = (int)num_chunks;
+
+  pthread_t tids[MAX_JOBS];
+  for (int i = 0; i < n_parse; ++i) {
+    pthread_create(&tids[i], NULL, mt_parse_worker, &pl);
+  }
+
+  int ok = 1;
+  for (size_t c = 0; c < num_chunks; ++c) {
+    MtChunkSlot* sl = &pl.ring[c % MT_RING_SIZE];
+    pthread_mutex_lock(&pl.mu);
+    while (!sl->ready) {
+      pthread_cond_wait(&pl.cv_ready, &pl.mu);
+    }
+    pthread_mutex_unlock(&pl.mu);
+
+    if (!mt_merge_chunk(st, &cs, sl)) {
+      ok = 0;
+      pthread_mutex_lock(&pl.mu);
+      pl.abort_flag = 1;
+      pthread_cond_broadcast(&pl.cv_free);
+      pthread_mutex_unlock(&pl.mu);
+      break;
+    }
+
+    pthread_mutex_lock(&pl.mu);
+    sl->ready = 0;
+    pl.consumed_chunk = c + 1u;
+    pthread_cond_broadcast(&pl.cv_free);
+    pthread_mutex_unlock(&pl.mu);
+  }
+
+  for (int i = 0; i < n_parse; ++i) {
+    pthread_join(tids[i], NULL);
+  }
+  for (size_t i = 0; i < MT_RING_SIZE; ++i) {
+    free(pl.ring[i].recs);
+    free(pl.ring[i].extra);
+    free(pl.ring[i].decls);
+  }
+  pthread_cond_destroy(&pl.cv_ready);
+  pthread_cond_destroy(&pl.cv_free);
+  pthread_mutex_destroy(&pl.mu);
+  free(slices);
+
+  if (ok) {
+    if (!c_flush_cmds(st, &cs)) {
+      ok = 0;
+    } else {
+      c_sync_state(st, &cs);
+      c_reload_state(st, &cs);
+      uint64_t ht_t0 = st->prof ? monotonic_ns() : 0u;
+      if (!mt_build_expr_ht_sharded(st, &cs, jobs)) {
+        ok = 0;
+      }
+      if (st->prof) {
+        st->ns_ht_build = monotonic_ns() - ht_t0;
+      }
+    }
+  }
+
+  free(cs.meta);
+  free(cs.hashes);
+  return ok;
 }
 
 static inline size_t claim_guided_chunk(
@@ -1700,21 +2718,42 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
   w2c_lean__kernel__wasi_kernel_init(inst);
   w2c_lean__kernel__wasi_ndj_stream_init(inst);
 
-  /* Pre-size Expr/Name HTs from stdin file size to eliminate Phase 1 rehashes */
+  /* Pre-size Expr/Name HTs from stdin file size & detect mmap-eligible regular files */
+  void* mapped_file = NULL;
+  size_t mapped_len = 0;
+  size_t mapped_off = 0;
   {
+    const char* force_mt = getenv("LEAN_PAR_MT_P1");
+    int force_mt_on = (force_mt != NULL && force_mt[0] != '\0' && force_mt[0] != '0');
     struct stat sb;
-    if (fstat(STDIN_FILENO, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 16 * 1024 * 1024) {
-      uint64_t est_exprs = (uint64_t)sb.st_size / 50ULL;
-      u32 expr_mask = 0x3FFFFu;
-      while (expr_mask < 0x3FFFFFFu && (uint64_t)(expr_mask - (expr_mask >> 2)) <= est_exprs) {
-        expr_mask = (expr_mask << 1) | 1u;
+    if (fstat(STDIN_FILENO, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_size > 0) {
+      if (sb.st_size > 16 * 1024 * 1024) {
+        uint64_t est_exprs = (uint64_t)sb.st_size / 50ULL;
+        u32 expr_mask = 0x3FFFFu;
+        while (expr_mask < 0x3FFFFFFu && (uint64_t)(expr_mask - (expr_mask >> 2)) <= est_exprs) {
+          expr_mask = (expr_mask << 1) | 1u;
+        }
+        uint64_t est_names = (uint64_t)sb.st_size / 500ULL;
+        u32 name_mask = 0xFFFFu;
+        while (name_mask < 0x3FFFFFu && (uint64_t)(name_mask >> 1) <= est_names) {
+          name_mask = (name_mask << 1) | 1u;
+        }
+        w2c_lean__kernel__wasi_par_presize_hts(inst, expr_mask, name_mask);
       }
-      uint64_t est_names = (uint64_t)sb.st_size / 500ULL;
-      u32 name_mask = 0xFFFFu;
-      while (name_mask < 0x3FFFFFu && (uint64_t)(name_mask >> 1) <= est_names) {
-        name_mask = (name_mask << 1) | 1u;
+      if (sb.st_size > 16 * 1024 * 1024 || force_mt_on) {
+        off_t cur = lseek(STDIN_FILENO, 0, SEEK_CUR);
+        if (cur >= 0 && cur <= sb.st_size) {
+          void* m = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_PRIVATE, STDIN_FILENO, 0);
+          if (m != MAP_FAILED) {
+#if defined(MADV_SEQUENTIAL)
+            (void)madvise(m, (size_t)sb.st_size, MADV_SEQUENTIAL);
+#endif
+            mapped_file = m;
+            mapped_len = (size_t)sb.st_size;
+            mapped_off = (size_t)cur;
+          }
+        }
       }
-      w2c_lean__kernel__wasi_par_presize_hts(inst, expr_mask, name_mask);
     }
   }
 
@@ -1724,8 +2763,14 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
   st.mem = mem;
   st.prof = prof;
 
-  /* Pass 1: zero-copy in-place read directly into Wasm LINE_BUF_BASE */
-  int ok = par_pass1_direct(&st);
+  /* Pass 1: pipelined multi-threaded SSE2 mmap ingestion (>16 MiB) or streaming direct-C read() */
+  int ok;
+  if (mapped_file) {
+    ok = par_pass1_mt(&st, (const uint8_t*)mapped_file + mapped_off, mapped_len - mapped_off, jobs);
+    munmap(mapped_file, mapped_len);
+  } else {
+    ok = par_pass1_direct(&st);
+  }
 
   if (!ok) {
     fprintf(stderr, "ERR %u\n", st.err_code ? st.err_code : 1u);
@@ -1830,10 +2875,11 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
     uint64_t p1_ms = (p1_end_ns - start_ns) / 1000000ULL;
     uint64_t p2_ms = (end_ns - p1_end_ns) / 1000000ULL;
     fprintf(stderr,
-            "PROF total=%ums p1=%llums (batch=%llums reg=%llums [def=%zu thm=%zu opaque=%zu] p1_exprs=%u p1_aux=0x%x) p2=%llums\n",
+            "PROF total=%ums p1=%llums (batch=%llums reg=%llums ht=%llums [def=%zu thm=%zu opaque=%zu] p1_exprs=%u p1_aux=0x%x) p2=%llums\n",
             elapsed_ms, (unsigned long long)p1_ms,
             (unsigned long long)(st.ns_batch / 1000000ULL),
             (unsigned long long)(st.ns_reg / 1000000ULL),
+            (unsigned long long)(st.ns_ht_build / 1000000ULL),
             st.cnt_def, st.cnt_thm, st.cnt_opaque, p1_exprs, p1_aux,
             (unsigned long long)p2_ms);
   }

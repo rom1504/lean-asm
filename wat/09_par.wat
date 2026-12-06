@@ -44,15 +44,31 @@
     (i32.store (local.get $hdr) (global.get $g_expr_cnt))
     (i32.store offset=4 (local.get $hdr) (global.get $g_expr_ht_mask))
     (i32.store offset=8 (local.get $hdr) (global.get $g_ndj_max_ie))
+    (i32.store offset=12 (local.get $hdr) (global.get $g_str_ptr))
+    (i32.store offset=16 (local.get $hdr) (global.get $g_name_cnt))
+    (i32.store offset=20 (local.get $hdr) (global.get $g_name_ht_mask))
   )
 
   (func $par_set_c_state (export "par_set_c_state") (param $hdr i32)
     (global.set $g_expr_cnt (i32.load (local.get $hdr)))
     (global.set $g_ndj_max_ie (i32.load offset=8 (local.get $hdr)))
+    (global.set $g_str_ptr (i32.load offset=12 (local.get $hdr)))
+    (global.set $g_name_cnt (i32.load offset=16 (local.get $hdr)))
   )
 
   (func $par_rehash_expr_ht (export "par_rehash_expr_ht")
     (call $rehash_expr_ht)
+  )
+
+  (func $par_rehash_name_ht (export "par_rehash_name_ht")
+    (call $rehash_name_ht)
+  )
+
+  (func $par_set_expr_ht_mask (export "par_set_expr_ht_mask") (param $mask i32)
+    (if (i32.gt_u (local.get $mask) (i32.const 0x3FFFFFF))
+      (then (local.set $mask (i32.const 0x3FFFFFF)))
+    )
+    (global.set $g_expr_ht_mask (local.get $mask))
   )
 
   ;; Batched direct-C Phase 1 NDJSON executor (16B/cmd at $ptr, $cnt commands).
