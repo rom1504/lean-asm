@@ -65,6 +65,7 @@ BIG_CORPORA_BENCHMARKS: List[Tuple[str, Path]] = [
     ("Std.Data.HashMap", CORPORA_DIR / "Std.Data.HashMap.ndjson"),
     ("Mathlib.Algebra.Group.Defs", CORPORA_DIR / "Mathlib.Algebra.Group.Defs.ndjson"),
     ("Mathlib.CategoryTheory.Category.Basic", CORPORA_DIR / "Mathlib.CategoryTheory.Category.Basic.ndjson"),
+    ("Mathlib.Topology.MetricSpace.Basic", CORPORA_DIR / "Mathlib.Topology.MetricSpace.Basic.ndjson"),
 ]
 
 INIT_BENCHMARK: Tuple[str, Path] = ("Init", CORPORA_DIR / "Init.ndjson")
@@ -1318,8 +1319,8 @@ def main(argv: Optional[List[str]] = None) -> int:
       "--big-only",
       action="store_true",
       help=(
-          "Run only the Wave 11 stress & massive corpora: ComputeBenchHard, Init, Std.Data.HashMap, "
-          "Mathlib.Algebra.Group.Defs, and Mathlib.CategoryTheory.Category.Basic."
+          "Run only the Wave 12 stress & massive corpora: ComputeBenchHard, Init, Std.Data.HashMap, "
+          "Mathlib.Algebra.Group.Defs, Mathlib.CategoryTheory.Category.Basic, and Mathlib.Topology.MetricSpace.Basic."
       ),
   )
   parser.add_argument(
