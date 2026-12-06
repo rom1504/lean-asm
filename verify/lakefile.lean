@@ -1,0 +1,21 @@
+import Lake
+open Lake DSL
+
+package verify where
+  -- Zero external dependencies (no Mathlib) for fast, minimal-TCB builds.
+
+@[default_target]
+lean_lib Verify where
+  roots := #[`Verify]
+
+lean_lib Wasm where
+  globs := #[.submodules `Wasm]
+
+lean_lib Generated where
+  globs := #[.submodules `Generated]
+
+lean_lib Kernel where
+  roots := #[`Kernel]
+
+lean_lib Proofs where
+  globs := #[.submodules `Proofs]

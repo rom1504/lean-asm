@@ -1,0 +1,57 @@
+/-!
+  `Wasm.Syntax` — Minimal Wasm32 instruction AST for the `lean-asm` kernel subset.
+-/
+
+namespace Wasm
+
+/-- Wasm32 structured block result type. -/
+inductive BlockType where
+  | empty
+  | i32
+  deriving Repr, DecidableEq
+
+/-- Wasm32 instruction subset used by `lean-asm` kernel functions. -/
+inductive Instr where
+  | nop
+  | unreachable
+  | drop
+  | select
+  | ret
+  | br (depth : Nat)
+  | brIf (depth : Nat)
+  | call (funcIdx : Nat)
+  | localGet (idx : Nat)
+  | localSet (idx : Nat)
+  | localTee (idx : Nat)
+  | globalGet (idx : Nat)
+  | globalSet (idx : Nat)
+  | i32Load (align : Nat) (offset : UInt32)
+  | i32Store (align : Nat) (offset : UInt32)
+  | i32Const (val : UInt32)
+  | i32Eqz
+  | i32Eq
+  | i32Ne
+  | i32LtU
+  | i32GtU
+  | i32LeU
+  | i32GeU
+  | i32Add
+  | i32Sub
+  | i32Mul
+  | i32And
+  | i32Or
+  | i32Xor
+  | i32Shl
+  | i32ShrU
+  | block (bt : BlockType) (body : List Instr)
+  | loop (bt : BlockType) (body : List Instr)
+  | ifElse (bt : BlockType) (thenBody : List Instr) (elseBody : List Instr)
+  deriving Repr
+
+/-- Decoded Wasm32 function body: local i32 count + structured instruction list. -/
+structure FuncBody where
+  numLocals : Nat
+  instrs    : List Instr
+  deriving Repr
+
+end Wasm

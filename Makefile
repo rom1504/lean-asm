@@ -71,3 +71,20 @@ test-wasi: aot
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+LAKE ?= $(shell which lake 2>/dev/null || echo $$HOME/.elan/bin/lake)
+
+.PHONY: verify
+verify:
+	@echo "=== [1/4] Checking build/lean_kernel_wasi.wasm drift against verify/Generated/KernelBytes.lean ==="
+	python3 verify/extract_wasm.py --check
+	@echo "=== [2/4] Building Lean 4 formal verification proofs (verify/) ==="
+	cd verify && $(LAKE) build
+	@echo "=== [3/4] Checking for zero sorry and standard axioms only ==="
+	@if grep -rn '\bsorry\b' verify/Wasm verify/Kernel.lean verify/Proofs verify/Verify.lean; then \
+	  echo "ERROR: found 'sorry' in verify/!" >&2; exit 1; \
+	fi
+	cd verify && $(LAKE) env lean CheckAxioms.lean
+	@echo "=== [4/4] Verification coverage & TCB summary ==="
+	python3 verify/extract_wasm.py --stats
+	@echo "TCB: extract_wasm.py, Wasm32 semantics (4B-aligned word memory), caller preconditions (aux count_u32<0x33000000, lctx_sp<1048570), 360 unverified funcs, wasm2c/gcc/wasmtime."
