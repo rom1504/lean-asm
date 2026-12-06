@@ -1,0 +1,299 @@
+import Spec.TypeTheory
+
+/-!
+  `Spec.SpecTests` — Semantic Regression Tests & Metatheoretic Sanity Lemmas
+  for `Spec.TypeTheory`.
+
+  Guards against specification bugs (such as swapped argument order in
+  `VExpr.instantiate1`, binder depth errors in `liftBVars`/`abstract1At`,
+  or malformed typing/definitional-equality rules).
+-/
+
+namespace Spec.SpecTests
+
+open Spec
+
+-- =============================================================================
+-- 1. Metatheoretic Sanity Lemmas
+-- =============================================================================
+
+/-- Lifting by `0` is the identity on all expressions. -/
+theorem liftBVars_zero_delta (start : Nat) : ∀ e : VExpr, e.liftBVars start 0 = e
+  | .bvar idx => by simp [VExpr.liftBVars]
+  | .fvar _ | .sort _ | .const _ _ | .litNat _ _ _ | .litStr _ => rfl
+  | .app fn arg => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start fn, liftBVars_zero_delta start arg]
+  | .lam _ d b _ => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start d, liftBVars_zero_delta (start + 1) b]
+  | .forallE _ d b _ => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start d, liftBVars_zero_delta (start + 1) b]
+  | .letE _ ty v b => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start ty, liftBVars_zero_delta start v,
+      liftBVars_zero_delta (start + 1) b]
+  | .proj _ _ inner => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start inner]
+  | .mdata inner => by
+    simp [VExpr.liftBVars, liftBVars_zero_delta start inner]
+
+/-- Substituting `val` for `bvar 0` yields `val` (guards against swapped `instantiate1` args). -/
+theorem instantiate1_bvar0 (val : VExpr) :
+    (VExpr.bvar 0).instantiate1 val = val := by
+  simp [VExpr.instantiate1, VExpr.instantiate1At, liftBVars_zero_delta]
+
+/-- Substituting `val` for `bvar (k + 1)` shifts it down to `bvar k`. -/
+theorem instantiate1_bvar_succ (k : Nat) (val : VExpr) :
+    (VExpr.bvar (k + 1)).instantiate1 val = .bvar k := by
+  simp [VExpr.instantiate1, VExpr.instantiate1At]
+
+/-- Substituting into a term with no loose BVars (`looseBVarRange = 0`) leaves it unchanged. -/
+theorem instantiate1_closed {e : VExpr} (h : e.looseBVarRange = 0) (val : VExpr) :
+    e.instantiate1 val = e :=
+  VExpr.instantiate1At_of_lbr_le val e 0 (by omega)
+
+/-- Abstracting `fvar fid` at `depth` then instantiating back with `fvar fid` is the identity
+    whenever `e.looseBVarRange ≤ depth`. -/
+theorem abstract1At_instantiate1At_roundtrip (fid : VName) :
+    ∀ (e : VExpr) (depth : Nat), e.looseBVarRange ≤ depth →
+      VExpr.instantiate1At (.fvar fid) depth (e.abstract1At fid depth) = e
+  | .bvar idx, depth, h => by
+    simp only [VExpr.looseBVarRange] at h
+    have hlt : idx < depth := by omega
+    simp [VExpr.abstract1At, VExpr.instantiate1At, hlt]
+  | .fvar id, depth, _ => by
+    by_cases heq : id = fid
+    · subst heq
+      simp [VExpr.abstract1At, VExpr.instantiate1At, VExpr.liftBVars]
+    · simp [VExpr.abstract1At, VExpr.instantiate1At, heq]
+  | .sort _, _, _ | .const _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
+  | .app fn arg, depth, h => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid fn depth h.1,
+      abstract1At_instantiate1At_roundtrip fid arg depth h.2]
+  | .lam _ d b _, depth, h => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid d depth h.1,
+      abstract1At_instantiate1At_roundtrip fid b (depth + 1) (by omega)]
+  | .forallE _ d b _, depth, h => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid d depth h.1,
+      abstract1At_instantiate1At_roundtrip fid b (depth + 1) (by omega)]
+  | .letE _ ty v b, depth, h => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid ty depth h.1.1,
+      abstract1At_instantiate1At_roundtrip fid v depth h.1.2,
+      abstract1At_instantiate1At_roundtrip fid b (depth + 1) (by omega)]
+  | .proj _ _ inner, depth, h => by
+    simp only [VExpr.looseBVarRange] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid inner depth h]
+  | .mdata inner, depth, h => by
+    simp only [VExpr.looseBVarRange] at h
+    simp [VExpr.abstract1At, VExpr.instantiate1At,
+      abstract1At_instantiate1At_roundtrip fid inner depth h]
+
+/-- Top-level `abstract1` / `instantiate1` roundtrip on terms with no loose BVars. -/
+theorem abstract1_instantiate1_roundtrip (fid : VName) {e : VExpr} (h : e.looseBVarRange = 0) :
+    (e.abstract1 fid).instantiate1 (.fvar fid) = e :=
+  abstract1At_instantiate1At_roundtrip fid e 0 (by omega)
+
+/-- Predicate: `fvar fid` does not occur anywhere in `e`. -/
+def notOccursFVar (fid : VName) : VExpr → Prop
+  | .bvar _          => True
+  | .fvar id         => id ≠ fid
+  | .sort _          => True
+  | .const _ _       => True
+  | .app fn arg      => notOccursFVar fid fn ∧ notOccursFVar fid arg
+  | .lam _ d b _     => notOccursFVar fid d ∧ notOccursFVar fid b
+  | .forallE _ d b _ => notOccursFVar fid d ∧ notOccursFVar fid b
+  | .letE _ ty v b   => notOccursFVar fid ty ∧ notOccursFVar fid v ∧ notOccursFVar fid b
+  | .litNat _ _ _    => True
+  | .litStr _        => True
+  | .proj _ _ inner  => notOccursFVar fid inner
+  | .mdata inner     => notOccursFVar fid inner
+
+/-- Instantiating `bvar depth` with `fvar fid` (when `fid` does not occur in `e`) then abstracting
+    `fvar fid` at `depth` recovers `e` when `e.looseBVarRange ≤ depth + 1`. -/
+theorem instantiate1At_abstract1At_roundtrip (fid : VName) :
+    ∀ (e : VExpr) (depth : Nat), e.looseBVarRange ≤ depth + 1 → notOccursFVar fid e →
+      (VExpr.instantiate1At (.fvar fid) depth e).abstract1At fid depth = e
+  | .bvar idx, depth, h, _ => by
+    simp only [VExpr.looseBVarRange] at h
+    by_cases hlt : idx < depth
+    · simp [VExpr.instantiate1At, VExpr.abstract1At, hlt]
+    · have heq : idx = depth := by omega
+      subst heq
+      simp [VExpr.instantiate1At, VExpr.abstract1At, VExpr.liftBVars]
+  | .fvar id, depth, _, hne => by
+    simp only [notOccursFVar] at hne
+    simp [VExpr.instantiate1At, VExpr.abstract1At, hne]
+  | .sort _, _, _, _ | .const _ _, _, _, _ | .litNat _ _ _, _, _, _ | .litStr _, _, _, _ => rfl
+  | .app fn arg, depth, h, hno => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid fn depth h.1 hno.1,
+      instantiate1At_abstract1At_roundtrip fid arg depth h.2 hno.2]
+  | .lam _ d b _, depth, h, hno => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid d depth h.1 hno.1,
+      instantiate1At_abstract1At_roundtrip fid b (depth + 1) (by omega) hno.2]
+  | .forallE _ d b _, depth, h, hno => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid d depth h.1 hno.1,
+      instantiate1At_abstract1At_roundtrip fid b (depth + 1) (by omega) hno.2]
+  | .letE _ ty v b, depth, h, hno => by
+    simp only [VExpr.looseBVarRange, Nat.max_le] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid ty depth h.1.1 hno.1,
+      instantiate1At_abstract1At_roundtrip fid v depth h.1.2 hno.2.1,
+      instantiate1At_abstract1At_roundtrip fid b (depth + 1) (by omega) hno.2.2]
+  | .proj _ _ inner, depth, h, hno => by
+    simp only [VExpr.looseBVarRange] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid inner depth h hno]
+  | .mdata inner, depth, h, hno => by
+    simp only [VExpr.looseBVarRange] at h
+    simp only [notOccursFVar] at hno
+    simp [VExpr.instantiate1At, VExpr.abstract1At,
+      instantiate1At_abstract1At_roundtrip fid inner depth h hno]
+
+-- =============================================================================
+-- 2. Concrete Nested Open-Term Substitution / Lifting / Abstraction Tests
+-- =============================================================================
+
+/-- `(bvar 0)[0 := sort 0] = sort 0`. -/
+example : (VExpr.bvar 0).instantiate1 (.sort .zero) = .sort .zero := rfl
+
+/-- `(bvar 1)[0 := sort 0] = bvar 0`. -/
+example : (VExpr.bvar 1).instantiate1 (.sort .zero) = .bvar 0 := rfl
+
+/-- `(λ _ : Prop, bvar 1)[0 := bvar 0] = λ _ : Prop, bvar 1` (lifting under binder!). -/
+example :
+    (VExpr.lam 1 (.sort .zero) (.bvar 1) 0).instantiate1 (.bvar 0) =
+    VExpr.lam 1 (.sort .zero) (.bvar 1) 0 := rfl
+
+/-- `(λ _ : Prop, bvar 0)[0 := sort 0] = λ _ : Prop, bvar 0` (bound var 0 is shielded). -/
+example :
+    (VExpr.lam 1 (.sort .zero) (.bvar 0) 0).instantiate1 (.sort .zero) =
+    VExpr.lam 1 (.sort .zero) (.bvar 0) 0 := rfl
+
+/-- `(λ _ : Prop, app (bvar 1) (bvar 0))[0 := fvar 7] = λ _ : Prop, app (fvar 7) (bvar 0)`. -/
+example :
+    (VExpr.lam 1 (.sort .zero) (.app (.bvar 1) (.bvar 0)) 0).instantiate1 (.fvar 7) =
+    VExpr.lam 1 (.sort .zero) (.app (.fvar 7) (.bvar 0)) 0 := rfl
+
+/-- Lifting `bvar 0` at start 0 by delta 2 gives `bvar 2`; under a `lam` binder, `bvar 0` stays `0`
+    while `bvar 1` becomes `bvar 3`. -/
+example :
+    (VExpr.lam 1 (.bvar 0) (.app (.bvar 1) (.bvar 0)) 0).liftBVars 0 2 =
+    VExpr.lam 1 (.bvar 2) (.app (.bvar 3) (.bvar 0)) 0 := rfl
+
+/-- Abstracting `fvar 5` inside `λ _ : fvar 5, app (fvar 5) (bvar 0)` gives
+    `λ _ : bvar 0, app (bvar 1) (bvar 0)`. -/
+example :
+    (VExpr.lam 1 (.fvar 5) (.app (.fvar 5) (.bvar 0)) 0).abstract1 5 =
+    VExpr.lam 1 (.bvar 0) (.app (.bvar 1) (.bvar 0)) 0 := rfl
+
+-- =============================================================================
+-- 3. Concrete Semantic Regression Tests for `IsDefEq`, `HasType`, `ValidDecl`
+-- =============================================================================
+
+/-- `(λ x : A, x) a ≡ a` via `IsDefEq.beta`. -/
+theorem test_beta_id (env : VEnv) (lctx : VLctx) (A a : VExpr) :
+    IsDefEq env lctx (.app (.lam 1 A (.bvar 0) 0) a) a := by
+  have h := IsDefEq.beta (env := env) (lctx := lctx) 1 A (.bvar 0) a 0
+  rwa [instantiate1_bvar0] at h
+
+/-- `(λ x : A, b) a ≡ b` when `b` does not mention `x` (`b.looseBVarRange = 0`). -/
+theorem test_beta_const (env : VEnv) (lctx : VLctx) (A b a : VExpr)
+    (hb : b.looseBVarRange = 0) :
+    IsDefEq env lctx (.app (.lam 1 A b 0) a) b := by
+  have h := IsDefEq.beta (env := env) (lctx := lctx) 1 A b a 0
+  rwa [instantiate1_closed hb] at h
+
+/-- Dependent function application typing:
+    if `f : Π (x : A), B x` and `a : A`, then `f a : B[0 := a]`. -/
+theorem test_dep_app_typing (env : VEnv) (lctx : VLctx) (f a A B : VExpr)
+    (hf : HasType env lctx f (.forallE 1 A B 0))
+    (ha : HasType env lctx a A) :
+    HasType env lctx (.app f a) (B.instantiate1 a) :=
+  HasType.app hf ha
+
+/-- Concrete dependent application: applying `f : Π (x : Type 0), x` to `Prop` has type `Prop`. -/
+theorem test_dep_app_concrete (env : VEnv) (lctx : VLctx) (f : VExpr)
+    (hf : HasType env lctx f (.forallE 1 (.sort (.succ .zero)) (.bvar 0) 0)) :
+    HasType env lctx (.app f (.sort .zero)) (.sort .zero) := by
+  have ha : HasType env lctx (.sort .zero) (.sort (.succ .zero)) := HasType.sort .zero
+  have h := HasType.app hf ha
+  rwa [instantiate1_bvar0] at h
+
+/-- `let x : A := v in b` zeta-reduces to `b[0 := v]`. -/
+theorem test_zeta_reduce (env : VEnv) (lctx : VLctx) (A v b : VExpr) :
+    IsDefEq env lctx (.letE 1 A v b) (b.instantiate1 v) :=
+  IsDefEq.zeta 1 A v b
+
+/-- Concrete `let x : Type 0 := Prop in x` zeta-reduces to `Prop` and has type `Type 0`. -/
+theorem test_let_concrete_zeta :
+    IsDefEq [] [] (.letE 1 (.sort (.succ .zero)) (.sort .zero) (.bvar 0)) (.sort .zero) := by
+  have h := IsDefEq.zeta (env := []) (lctx := []) 1 (.sort (.succ .zero)) (.sort .zero) (.bvar 0)
+  rwa [instantiate1_bvar0] at h
+
+theorem test_let_concrete_typing :
+    HasType [] [] (.letE 1 (.sort (.succ .zero)) (.sort .zero) (.bvar 0)) (.sort (.succ .zero)) := by
+  have hty : HasType [] [] (.sort (.succ .zero)) (.sort (.succ (.succ .zero))) := HasType.sort _
+  have hval : HasType [] [] (.sort .zero) (.sort (.succ .zero)) := HasType.sort _
+  have hfresh : VLctx.find? [] 1 = none := rfl
+  have hbd : HasType [] [{ fvarId := 1, type := .sort (.succ .zero), val? := some (.sort .zero) }]
+      ((VExpr.bvar 0).instantiate1 (.fvar 1))
+      ((VExpr.sort (.succ .zero)).instantiate1 (.fvar 1)) := by
+    rw [instantiate1_bvar0, instantiate1_closed rfl]
+    exact HasType.fvar (d := { fvarId := 1, type := .sort (.succ .zero), val? := some (.sort .zero) }) rfl
+  have h := HasType.letE (n := 1) hty hval hfresh hbd
+  rwa [instantiate1_closed rfl] at h
+
+/-- Concrete valid environment:
+    1. `axiom MyProp : Prop`
+    2. `def idType.{u} : Sort u → Sort u := λ (x : Sort u), x`
+    Tests `ValidEnv`, `ValidDecl`, `HasType.forallE`, `HasType.lam`, `HasType.sort`, `HasType.fvar`. -/
+theorem test_valid_env_polymorphic_id :
+    ValidEnv [
+      .defn 2 [10]
+        (.forallE 1 (.sort (.param 10)) (.sort (.param 10)) 0)
+        (.lam 1 (.sort (.param 10)) (.bvar 0) 0)
+        0,
+      .axiom 1 [] (.sort .zero)
+    ] := by
+  -- Step 1: `axiom 1 [] Prop` in `[]`
+  have hEnv1 : ValidEnv [.axiom 1 [] (.sort .zero)] :=
+    ValidEnv.cons ValidEnv.nil
+      ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, trivial, ⟨.succ .zero, HasType.sort .zero⟩⟩
+  -- Step 2: `defn 2 [10] (Sort u → Sort u) (λ x : Sort u, x)` in `[axiom 1]`
+  refine ValidEnv.cons hEnv1 ?_
+  refine ⟨rfl, by simp, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩,
+    ⟨by simp [VExpr.lparamsOk, VLevel.paramsOk], by simp [VExpr.lparamsOk, VLevel.paramsOk]⟩,
+    ⟨by simp [VExpr.lparamsOk, VLevel.paramsOk], trivial⟩, ?_, ?_⟩
+  · -- Type `Sort u → Sort u` has type `Sort (imax (u+1) (u+1))`
+    refine ⟨.imax (.succ (.param 10)) (.succ (.param 10)), ?_⟩
+    exact HasType.forallE (fid := 1)
+      (HasType.sort (.param 10))
+      rfl
+      (by rw [instantiate1_closed rfl]; exact HasType.sort (.param 10))
+  · -- Value `λ x : Sort u, x` has type `Sort u → Sort u`
+    exact HasType.lam (fid := 1)
+      (HasType.sort (.param 10))
+      rfl
+      (by
+        rw [instantiate1_bvar0, instantiate1_closed rfl]
+        exact HasType.fvar (d := { fvarId := 1, type := .sort (.param 10), val? := none }) rfl)
+
+end Spec.SpecTests

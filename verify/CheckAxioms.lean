@@ -66,3 +66,13 @@ import Verify
 #print axioms VerticalSoundness.pi_formation_f1_sound
 #print axioms VerticalSoundness.axiom_decl_f1_sound
 #print axioms VerticalSoundness.axiom_env_f1_sound
+#print axioms Spec.SpecTests.instantiate1_bvar0
+#print axioms Spec.SpecTests.abstract1_instantiate1_roundtrip
+#print axioms Spec.SpecTests.test_beta_id
+#print axioms Spec.SpecTests.test_dep_app_concrete
+#print axioms Spec.SpecTests.test_let_concrete_typing
+#print axioms Spec.SpecTests.test_valid_env_polymorphic_id
+#print axioms Proofs.InitValid.initMem_arenaValid
+#print axioms Proofs.InitValid.postKernelInit_arenaValid
+#print axioms Proofs.ArenaAlloc.level_intern_miss_sound
+#print axioms Proofs.ArenaAlloc.level_mk_succ_miss_sound
