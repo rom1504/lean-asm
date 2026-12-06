@@ -520,6 +520,19 @@ jit_intern_child:
     mov     esi, eax
     jmp     name_mk_str
 
+.macro INTERN_CHILD parent, str_sym, len, dst
+    mov     edi, \parent
+    lea     rsi, [rip + \str_sym]
+    mov     edx, \len
+    call    jit_intern_child
+    mov     [rip + \dst], eax
+.endm
+
+.macro CMP_GNAME reg, gname, lbl
+    cmp     \reg, [rip + \gname]
+    je      \lbl
+.endm
+
 # Helper: resolve cached JIT names lazily
 jit_ensure_names:
     push    rbx
@@ -541,26 +554,13 @@ jit_ensure_names:
     mov     esi, ebx
     call    name_mk_str
     mov     [rip + g_name_List_rec], eax
-    mov     edi, [rip + g_name_Nat]
-    lea     rsi, [rip + s_jit_pred]
-    mov     edx, 4
-    call    jit_intern_child
-    mov     [rip + g_name_Nat_pred], eax
-    xor     edi, edi
-    lea     rsi, [rip + s_jit_Prod]
-    mov     edx, 4
-    call    jit_intern_child
-    mov     [rip + g_name_Prod], eax
-    mov     edi, eax
-    lea     rsi, [rip + s_jit_mk]
-    mov     edx, 2
-    call    jit_intern_child
-    mov     [rip + g_name_Prod_mk], eax
-    xor     edi, edi
+    INTERN_CHILD [rip + g_name_Nat], s_jit_pred, 4, g_name_Nat_pred
+    INTERN_CHILD 0, s_jit_Prod, 4, g_name_Prod
+    INTERN_CHILD eax, s_jit_mk, 2, g_name_Prod_mk
+    mov     edi, 0
     lea     rsi, [rip + s_jit_Decidable]
     mov     edx, 9
     call    jit_intern_child
-    mov     [rip + g_name_Decidable_rec], eax   # temp hold Decidable in rbx
     mov     ecx, eax
     mov     edi, ecx
     mov     esi, ebx
@@ -568,16 +568,8 @@ jit_ensure_names:
     call    name_mk_str
     mov     [rip + g_name_Decidable_rec], eax
     pop     rbx
-    mov     edi, ebx
-    lea     rsi, [rip + s_jit_isFalse]
-    mov     edx, 7
-    call    jit_intern_child
-    mov     [rip + g_name_Decidable_isFalse], eax
-    mov     edi, ebx
-    lea     rsi, [rip + s_jit_isTrue]
-    mov     edx, 6
-    call    jit_intern_child
-    mov     [rip + g_name_Decidable_isTrue], eax
+    INTERN_CHILD ebx, s_jit_isFalse, 7, g_name_Decidable_isFalse
+    INTERN_CHILD ebx, s_jit_isTrue, 6, g_name_Decidable_isTrue
 .Ljen_done:
     pop     rbx
     ret
@@ -775,56 +767,37 @@ jit_emit_barrett_div:
     pop     rbx
     ret
 
-# Helper: jit_is_zero_or_false(edi = expr) -> eax (1 if LitNat(0) / Nat.zero / Bool.false, else 0)
-jit_is_zero_or_false:
+# Helper: jit_is_bit_const(edi = expr, esi = 0|1) -> eax (1 if LitNat(esi) / Bool.(false|true) / Nat.zero)
+jit_is_bit_const:
     mov     rax, rdi
     shl     rax, 5
     mov     ecx, [r15 + rax + EXPR_ARENA_J]
     cmp     ecx, EXPR_LIT_NAT_J
-    je      .Lizf_lit
+    je      .Libc_lit
     cmp     ecx, EXPR_CONST_J
-    jne     .Lizf_no
+    jne     .Libc_no
     mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    test    esi, esi
+    jnz     .Libc_c1
     cmp     edx, [rip + g_name_Nat_zero]
-    je      .Lizf_yes
+    je      .Libc_yes
     cmp     edx, [rip + g_name_Bool_false]
-    je      .Lizf_yes
-.Lizf_no:
-    xor     eax, eax
-    ret
-.Lizf_lit:
-    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0
-    jne     .Lizf_no
-    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
-    or      edx, [r15 + rax + EXPR_ARENA_J + 8]
-    jnz     .Lizf_no
-.Lizf_yes:
-    mov     eax, 1
-    ret
-
-# Helper: jit_is_one_or_true(edi = expr) -> eax (1 if LitNat(1) / Bool.true, else 0)
-jit_is_one_or_true:
-    mov     rax, rdi
-    shl     rax, 5
-    mov     ecx, [r15 + rax + EXPR_ARENA_J]
-    cmp     ecx, EXPR_LIT_NAT_J
-    je      .Liot_lit
-    cmp     ecx, EXPR_CONST_J
-    jne     .Liot_no
-    mov     edx, [r15 + rax + EXPR_ARENA_J + 4]
+    je      .Libc_yes
+    jmp     .Libc_no
+.Libc_c1:
     cmp     edx, [rip + g_name_Bool_true]
-    je      .Liot_yes
-.Liot_no:
+    je      .Libc_yes
+.Libc_no:
     xor     eax, eax
     ret
-.Liot_lit:
+.Libc_lit:
     cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 12], 0
-    jne     .Liot_no
+    jne     .Libc_no
     cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 8], 0
-    jne     .Liot_no
-    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 4], 1
-    jne     .Liot_no
-.Liot_yes:
+    jne     .Libc_no
+    cmp     [r15 + rax + EXPR_ARENA_J + 4], esi
+    jne     .Libc_no
+.Libc_yes:
     mov     eax, 1
     ret
 
@@ -882,68 +855,31 @@ jit_is_branchless_expr:
     cmp     r13d, 1
     jne     .Libe_chk_bin
     cmp     r14d, [rip + g_name_Nat_succ]
-    je      .Libe_chk_1arg
+    je      .Libe_chk_args0
     cmp     r14d, [rip + g_name_Nat_pred]
-    je      .Libe_chk_1arg
+    je      .Libe_chk_args0
     jmp     .Libe_chk_def
-.Libe_chk_1arg:
-    mov     edi, [rsp]
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    jmp     .Libe_ret
 .Libe_chk_bin:
     cmp     r13d, 2
     jne     .Libe_chk_boolrec
-    cmp     r14d, [rip + g_name_Decidable_isFalse]
-    je      .Libe_yes
-    cmp     r14d, [rip + g_name_Decidable_isTrue]
-    je      .Libe_yes
-    cmp     r14d, [rip + g_name_Nat_add]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_sub]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_mul]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_land]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_lor]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_xor]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_beq]
-    je      .Libe_chk_2args
-    cmp     r14d, [rip + g_name_Nat_ble]
-    je      .Libe_chk_2args
+    CMP_GNAME r14d, g_name_Decidable_isFalse, .Libe_yes
+    CMP_GNAME r14d, g_name_Decidable_isTrue,  .Libe_yes
+    CMP_GNAME r14d, g_name_Nat_add,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_sub,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_mul,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_land, .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_lor,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_xor,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_beq,  .Libe_chk_args0
+    CMP_GNAME r14d, g_name_Nat_ble,  .Libe_chk_args0
     jmp     .Libe_chk_def
-.Libe_chk_2args:
-    mov     edi, [rsp]
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    test    eax, eax
-    jz      .Libe_no
-    mov     edi, [rsp + 4]
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    jmp     .Libe_ret
 .Libe_chk_boolrec:
     cmp     r13d, 4
     jne     .Libe_chk_def
     cmp     r14d, [rip + g_name_Bool_rec]
     jne     .Libe_chk_def
-    mov     edi, [rsp + 4]              # f_case
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    test    eax, eax
-    jz      .Libe_no
-    mov     edi, [rsp + 8]              # t_case
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    test    eax, eax
-    jz      .Libe_no
-    mov     edi, [rsp + 12]             # cond
-    lea     esi, [r12d + 1]
-    call    jit_is_branchless_expr
-    jmp     .Libe_ret
+    mov     ebx, 1                      # skip motive arg[0], check args[1..3]
+    jmp     .Libe_arg_lp
 .Libe_chk_def:
     cmp     r12d, 4
     ja      .Libe_no
@@ -959,26 +895,19 @@ jit_is_branchless_expr:
     jne     .Libe_no
     cmp     dword ptr [r15 + rcx + DECL_ARENA_J + 12], 0    # lparams_len == 0
     jne     .Libe_no
-    mov     eax, [r15 + rcx + DECL_ARENA_J + 20]            # value
+    mov     edi, [r15 + rcx + DECL_ARENA_J + 20]            # value
+    test    edi, edi
+    jz      .Libe_no
+    mov     esi, r13d
+    call    jit_peel_lams
     test    eax, eax
     jz      .Libe_no
-    mov     ecx, r13d
-.Libe_peel:
-    test    ecx, ecx
-    jz      .Libe_peel_ok
-    mov     rdx, rax
-    shl     rdx, 5
-    cmp     dword ptr [r15 + rdx + EXPR_ARENA_J], EXPR_LAM_J
-    jne     .Libe_no
-    mov     eax, [r15 + rdx + EXPR_ARENA_J + 12]
-    dec     ecx
-    jmp     .Libe_peel
-.Libe_peel_ok:
     mov     edi, eax
     lea     esi, [r12d + 1]
     call    jit_is_branchless_expr
     test    eax, eax
     jz      .Libe_no
+.Libe_chk_args0:
     xor     ebx, ebx
 .Libe_arg_lp:
     cmp     ebx, r13d
@@ -1116,11 +1045,14 @@ jit_uses_bvar:
 .Liub_chk_app:
     cmp     ecx, EXPR_APP_J
     jne     .Liub_chk_lam
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 4]             # fn
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]             # arg
+    xor     ecx, ecx                                        # depth_delta = 0
+.Liub_2child:
     push    rbx
     push    r12
-    mov     ebx, [r15 + rax + EXPR_ARENA_J + 8]             # arg
-    mov     r12d, esi
-    mov     edi, [r15 + rax + EXPR_ARENA_J + 4]             # fn
+    mov     ebx, edx
+    lea     r12d, [esi + ecx]
     call    jit_uses_bvar
     test    eax, eax
     jnz     .Liub_ret1
@@ -1142,20 +1074,10 @@ jit_uses_bvar:
     je      .Liub_binder
     cmp     ecx, EXPR_LET_J
     jne     .Liub_no0
-    push    rbx
-    push    r12
-    mov     ebx, [r15 + rax + EXPR_ARENA_J + 16]            # body
-    mov     r12d, esi
     mov     edi, [r15 + rax + EXPR_ARENA_J + 12]            # val
-    call    jit_uses_bvar
-    test    eax, eax
-    jnz     .Liub_ret1
-    mov     edi, ebx
-    lea     esi, [r12d + 1]
-    call    jit_uses_bvar
-    pop     r12
-    pop     rbx
-    ret
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 16]            # body
+    mov     ecx, 1                                          # depth_delta = 1
+    jmp     .Liub_2child
 .Liub_binder:
     mov     edi, [r15 + rax + EXPR_ARENA_J + 12]            # body
     inc     esi
@@ -1292,6 +1214,77 @@ jit_emit_setcc:
     jmp     jit_emit24p
 
 # =============================================================================
+.macro EMIT24 v
+    mov     edi, \v
+    call    jit_emit24p
+.endm
+
+.macro ENV_PUSH kind, v1=0, v2=0
+    mov     edi, \kind
+    mov     esi, \v1
+    mov     edx, \v2
+    call    jit_env_push
+.endm
+
+# Helper: jit_slot_alloc(edi = size_bytes, esi = max_start) -> eax = slot_off (or 0 on OOM)
+jit_slot_alloc:
+    mov     eax, [rip + g_jit_next_slot]
+    cmp     eax, esi
+    ja      .Ljsa_oom
+    add     [rip + g_jit_next_slot], edi
+    ret
+.Ljsa_oom:
+    xor     eax, eax
+    ret
+
+# Helper: jit_match_app_bvar1(edi = expr) -> eax = arg (or 0 if not App(BVar 1, arg))
+jit_match_app_bvar1:
+    mov     rax, rdi
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljmab1_no
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]
+    shl     rcx, 5
+    cmp     dword ptr [r15 + rcx + EXPR_ARENA_J], EXPR_BVAR_J
+    jne     .Ljmab1_no
+    cmp     dword ptr [r15 + rcx + EXPR_ARENA_J + 4], 1
+    jne     .Ljmab1_no
+    mov     eax, edx
+    ret
+.Ljmab1_no:
+    xor     eax, eax
+    ret
+
+# Helper: jit_match_nat_add_bvar0_imm(edi = expr) -> eax=1, edx=imm32 (or eax=0)
+jit_match_nat_add_bvar0_imm:
+    mov     rax, rdi
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljmna_no
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 8]
+    shl     rcx, 5
+    cmp     dword ptr [r15 + rcx + EXPR_ARENA_J], EXPR_APP_J
+    jne     .Ljmna_no
+    mov     r8d, [r15 + rcx + EXPR_ARENA_J + 4]
+    mov     r9d, [r15 + rcx + EXPR_ARENA_J + 8]
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_CONST_J
+    jne     .Ljmna_no
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 4]
+    cmp     eax, [rip + g_name_Nat_add]
+    jne     .Ljmna_no
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
+    jne     .Ljmna_no
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
+    jne     .Ljmna_no
+    jmp     jit_is_small_nat
+.Ljmna_no:
+    xor     eax, eax
+    ret
+
 # RECURSIVE EXPRESSION COMPILER
 # jit_compile_expr(edi = expr_id) -> compiles expression to leave result in rax
 # (Sets g_jit_err = 1 if expression is unsupported or buffer full)
@@ -1405,26 +1398,22 @@ jit_compile_expr:
     # General scalar LetE: eval val -> stack slot
     mov     edi, r13d
     call    jit_compile_expr
-    mov     r12d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 8
-    cmp     r12d, 280
-    ja      .Ljce_fail
+    mov     edi, 8
+    mov     esi, 280
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Ljce_fail
+    mov     r12d, eax
     mov     edi, r12d
     call    jit_emit_store_slot
-    mov     edi, ENV_STACK
-    mov     esi, r12d
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_STACK, r12d
     mov     edi, r14d
     call    jit_compile_expr
     call    jit_env_pop
     sub     dword ptr [rip + g_jit_next_slot], 8
     jmp     .Ljce_done
 .Ljce_let_lam:
-    mov     edi, ENV_LAM
-    mov     esi, r13d
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_LAM, r13d
     mov     edi, r14d
     call    jit_compile_expr
     call    jit_env_pop
@@ -1434,19 +1423,21 @@ jit_compile_expr:
     mov     [rbp - 284], r9d
     mov     edi, r8d
     call    jit_compile_expr
-    mov     r12d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 16
-    cmp     r12d, 272
-    ja      .Ljce_fail
+    mov     edi, 16
+    mov     esi, 272
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Ljce_fail
+    mov     r12d, eax
     mov     edi, r12d
     call    jit_emit_store_slot
     mov     edi, [rbp - 284]
     call    jit_compile_expr
     lea     edi, [r12d + 8]
     call    jit_emit_store_slot
+    lea     edx, [r12d + 8]
     mov     edi, ENV_PAIR_STACK
     mov     esi, r12d
-    lea     edx, [r12d + 8]
     call    jit_env_push
     mov     edi, r14d
     call    jit_compile_expr
@@ -1724,57 +1715,43 @@ jit_compile_expr:
     call    jit_emit_ovf_check
     jmp     .Ljce_done
 
-    # --- Nat.div (2 args, div-by-0 -> 0) ---
+    # --- Nat.div / Nat.mod (2 args, Barrett strength-reduction for const divisor) ---
 .Ljce_app_div:
+    xor     r13d, r13d                  # 0 = div, 1 = mod
     cmp     r12d, [rip + g_name_Nat_div]
-    jne     .Ljce_app_mod
+    je      .Ljce_divmod
+    mov     r13d, 1
+    cmp     r12d, [rip + g_name_Nat_mod]
+    jne     .Ljce_app_land
+.Ljce_divmod:
     cmp     r14d, 2
     jne     .Ljce_fail
     mov     edi, [rbp - 268]
     call    jit_is_u64_nat
     test    eax, eax
-    jz      .Ljce_div_gen
+    jz      .Ljce_dm_gen
     test    rdx, rdx
-    jz      .Ljce_div_gen
+    jz      .Ljce_dm_gen
     mov     [rbp - 288], rdx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
     mov     rdi, [rbp - 288]
+    test    r13d, r13d
+    jnz     .Ljce_dm_bmod
     call    jit_emit_barrett_div
     jmp     .Ljce_done
-.Ljce_div_gen:
+.Ljce_dm_bmod:
+    call    jit_emit_barrett_mod
+    jmp     .Ljce_done
+.Ljce_dm_gen:
     mov     edi, [rbp - 272]
     mov     esi, [rbp - 268]
     xor     edx, edx
     call    jit_compile_binop_args
     lea     rsi, [rip + .Lb_div]
-    call    jit_emit_blob
-    jmp     .Ljce_done
-
-    # --- Nat.mod (2 args, mod-by-0 -> a) ---
-.Ljce_app_mod:
-    cmp     r12d, [rip + g_name_Nat_mod]
-    jne     .Ljce_app_land
-    cmp     r14d, 2
-    jne     .Ljce_fail
-    mov     edi, [rbp - 268]
-    call    jit_is_u64_nat
-    test    eax, eax
-    jz      .Ljce_mod_gen
-    test    rdx, rdx
-    jz      .Ljce_mod_gen
-    mov     [rbp - 288], rdx
-    mov     edi, [rbp - 272]
-    call    jit_compile_expr
-    mov     rdi, [rbp - 288]
-    call    jit_emit_barrett_mod
-    jmp     .Ljce_done
-.Ljce_mod_gen:
-    mov     edi, [rbp - 272]
-    mov     esi, [rbp - 268]
-    xor     edx, edx
-    call    jit_compile_binop_args
-    lea     rsi, [rip + .Lb_mod]
+    lea     rax, [rip + .Lb_mod]
+    test    r13d, r13d
+    cmovnz  rsi, rax
     call    jit_emit_blob
     jmp     .Ljce_done
 
@@ -1886,33 +1863,29 @@ jit_compile_expr:
     call    jit_is_branchless_expr
     test    eax, eax
     jz      .Ljce_br_branching
-    # Branchless fast-path A: f_case is 0 / Bool.false
+    # Branchless fast-path A: f_case is 0 / Bool.false; B: t_case is 1 / Bool.true
     mov     edi, [rbp - 268]
-    call    jit_is_zero_or_false
+    xor     esi, esi
+    call    jit_is_bit_const
+    lea     r13, [rip + .Lb_br_f0]
+    mov     r14d, [rbp - 264]
     test    eax, eax
-    jz      .Ljce_br_chk_t1
-    mov     edi, [rbp - 260]
-    call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    jnz     .Ljce_br_1case
     mov     edi, [rbp - 264]
-    call    jit_compile_expr
-    lea     rsi, [rip + .Lb_br_f0]
-    call    jit_emit_blob
-    jmp     .Ljce_done
-.Ljce_br_chk_t1:
-    # Branchless fast-path B: t_case is 1 / Bool.true
-    mov     edi, [rbp - 264]
-    call    jit_is_one_or_true
+    mov     esi, 1
+    call    jit_is_bit_const
+    lea     r13, [rip + .Lb_br_t1]
+    mov     r14d, [rbp - 268]
     test    eax, eax
     jz      .Ljce_br_cmov_gen
+.Ljce_br_1case:
     mov     edi, [rbp - 260]
     call    jit_compile_expr
     mov     edi, 0x50
     call    jit_emit8
-    mov     edi, [rbp - 268]
+    mov     edi, r14d
     call    jit_compile_expr
-    lea     rsi, [rip + .Lb_br_t1]
+    mov     rsi, r13
     call    jit_emit_blob
     jmp     .Ljce_done
 .Ljce_br_cmov_gen:
@@ -1990,10 +1963,7 @@ jit_compile_expr:
     call    jit_compile_expr
     mov     edi, 0x50
     call    jit_emit8
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_FORBIDDEN
     mov     edi, [rbp - 280]
     call    jit_compile_expr
     mov     edi, 0x50
@@ -2105,10 +2075,12 @@ jit_compile_expr:
     call    jit_compile_expr
     cmp     dword ptr [rip + g_jit_err], 0
     jne     .Ljce_di_arg_rewind
-    mov     r13d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 8
-    cmp     r13d, 280
-    ja      .Ljce_di_slot_oom
+    mov     edi, 8
+    mov     esi, 280
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Ljce_di_slot_oom
+    mov     r13d, eax
     mov     edi, r13d
     call    jit_emit_store_slot
     mov     dword ptr [rbp - 240 + rbx * 8], ENV_STACK
@@ -2194,34 +2166,10 @@ jit_compile_expr:
     shl     rax, 5
     mov     r12d, [r15 + rax + EXPR_ARENA_J + 12]           # lam.body
     # Peephole: is lam.body == Nat.add (BVar 0) (small LitNat k)?
-    # If so, compile arg -> rax and emit `add rax, k` directly (zero stack spill!).
     mov     edi, r12d
-    lea     rsi, [rbp - 208]            # temp small spine buf (only need 2 args)
-    mov     edx, 4
-    call    jit_get_spine
-    cmp     ecx, 2
-    jne     .Ljce_beta_gen
-    mov     rcx, rax
-    shl     rcx, 5
-    cmp     dword ptr [r15 + rcx + EXPR_ARENA_J], EXPR_CONST_J
-    jne     .Ljce_beta_gen
-    mov     edx, [r15 + rcx + EXPR_ARENA_J + 4]
-    cmp     edx, [rip + g_name_Nat_add]
-    jne     .Ljce_beta_gen
-    # Check arg0 == BVar 0
-    mov     r8d, [rbp - 208]
-    mov     r9, r8
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Ljce_beta_gen
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
-    jne     .Ljce_beta_gen
-    # Check arg1 == small LitNat
-    mov     edi, [rbp - 204]
-    call    jit_is_small_nat
+    call    jit_match_nat_add_bvar0_imm
     test    eax, eax
     jz      .Ljce_beta_gen
-    # Fast-path beta-inline: compile outer arg -> rax, then add rax, k!
     mov     [rbp - 280], edx
     mov     edi, [rbp - 272]
     call    jit_compile_expr
@@ -2241,45 +2189,18 @@ jit_compile_expr:
     cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljce_bt_fold_done
     mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]             # inner_fn
-    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]             # next_arg
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 8]             # next_arg
     mov     r8, rcx
     shl     r8, 5
     cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_LAM_J
     jne     .Ljce_bt_fold_done
     cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 24], 0     # closed?
     jne     .Ljce_bt_fold_done
-    # Check next_arg == App(App(Const(Nat.add), BVar 0), small_nat)
-    mov     r9, rdx
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Ljce_bt_fold_done
-    mov     r10d, [r15 + r9 + EXPR_ARENA_J + 4]             # App(Nat.add, BVar 0)
-    mov     edi, [r15 + r9 + EXPR_ARENA_J + 8]              # k_expr
-    mov     r11, r10
-    shl     r11, 5
-    cmp     dword ptr [r15 + r11 + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Ljce_bt_fold_done
-    mov     eax, [r15 + r11 + EXPR_ARENA_J + 4]             # head
-    mov     esi, [r15 + r11 + EXPR_ARENA_J + 8]             # arg0
-    mov     r9, rax
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_CONST_J
-    jne     .Ljce_bt_fold_done
-    mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
-    cmp     eax, [rip + g_name_Nat_add]
-    jne     .Ljce_bt_fold_done
-    mov     r9, rsi
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Ljce_bt_fold_done
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
-    jne     .Ljce_bt_fold_done
     push    r8
-    call    jit_is_small_nat
+    call    jit_match_nat_add_bvar0_imm
     pop     r8
     test    eax, eax
     jz      .Ljce_bt_fold_done
-    # Accumulate edx into r14 (abort fold if > 0x7FFFFFFF)
     mov     eax, edx
     add     rax, r14
     cmp     rax, 0x7FFFFFFF
@@ -2301,14 +2222,13 @@ jit_compile_expr:
     cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 4], 0
     je      .Ljce_done
 .Ljce_bt_spill:
-    mov     r13d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 8
-    cmp     r13d, 280
-    ja      .Ljce_beta_slot_oom
-    mov     edi, ENV_STACK
-    mov     esi, r13d
-    xor     edx, edx
-    call    jit_env_push
+    mov     edi, 8
+    mov     esi, 280
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Ljce_fail
+    mov     r13d, eax
+    ENV_PUSH ENV_STACK, r13d
 .Ljce_beta_tail_lp:
     cmp     dword ptr [rip + g_jit_err], 0
     jne     .Ljce_beta_tail_done
@@ -2339,9 +2259,6 @@ jit_compile_expr:
     call    jit_env_pop
     sub     dword ptr [rip + g_jit_next_slot], 8
     jmp     .Ljce_done
-.Ljce_beta_slot_oom:
-    sub     dword ptr [rip + g_jit_next_slot], 8
-    jmp     .Ljce_fail
 
 .Ljce_fail:
     mov     dword ptr [rip + g_jit_err], 1
@@ -2403,8 +2320,7 @@ jit_compile_natrec_scalar:
     # Compile zero_case -> mov r13, rax
     mov     edi, [rbp - 40]
     call    jit_compile_expr
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
 
     # Check if step_body matches `Nat.mul (BVar 0) factor` -> 256-bit mul loop!
     mov     edi, r12d
@@ -2417,14 +2333,8 @@ jit_compile_natrec_scalar:
     mov     rbx, rax                    # patch_done
     mov     r13, [rip + g_jit_ptr]      # loop_top
 
-    mov     edi, ENV_REG
-    xor     esi, esi                    # 0 = rbx
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 2                      # 2 = r13
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 0
+    ENV_PUSH ENV_REG, 2
 
     mov     edi, r12d
     call    jit_compile_expr
@@ -2432,13 +2342,11 @@ jit_compile_natrec_scalar:
     mov     edi, 2
     call    jit_env_pop_n
 
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
     mov     rdi, r13
     mov     rsi, rbx
     call    jit_emit_loop_end
-    mov     edi, 0xE8894C               # mov rax, r13
-    call    jit_emit24p
+    EMIT24  0xE8894C                    # mov rax, r13
     jmp     .Lnrs_done
 
 .Lnrs_mul128:
@@ -2482,14 +2390,8 @@ jit_compile_natrec_scalar:
     # Dynamic factor / MAC: save r8, r9 across jit_compile_expr
     mov     edi, 0x51415041             # push r8; push r9
     call    jit_emit32
-    mov     edi, ENV_REG
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 0
+    ENV_PUSH ENV_FORBIDDEN
 
     mov     edi, [rbp - 52]
     call    jit_compile_expr
@@ -2522,8 +2424,7 @@ jit_compile_natrec_scalar:
     mov     edi, 0x00D28348             # adc rdx, 0
     call    jit_emit32
 .Lnrs_m256_l0_store:
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
     mov     edi, 0xD18948               # mov rcx, rdx
     call    jit_emit24p
 
@@ -2534,8 +2435,7 @@ jit_compile_natrec_scalar:
     mov     rdi, r13
     mov     rsi, rbx
     call    jit_emit_loop_end
-    mov     edi, 0xE8894C               # mov rax, r13
-    call    jit_emit24p
+    EMIT24  0xE8894C                    # mov rax, r13
     mov     edi, 0xF2894C               # mov rdx, r14
     call    jit_emit24p
     jmp     .Lnrs_done
@@ -2620,25 +2520,17 @@ jit_compile_natrec_pair_core:
 
     mov     edi, [rbp - 56]
     call    jit_compile_expr
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
     mov     edi, [rbp - 60]
     call    jit_compile_expr
-    mov     edi, 0xC68949               # mov r14, rax
-    call    jit_emit24p
+    EMIT24  0xC68949                    # mov r14, rax
 
     call    jit_emit_loop_hdr
     mov     rbx, rax                    # patch_done
     mov     r13, [rip + g_jit_ptr]      # loop_top
 
-    mov     edi, ENV_REG
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_PAIR_REG
-    mov     esi, 2
-    mov     edx, 3
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 0
+    ENV_PUSH ENV_PAIR_REG, 2, 3
 
     mov     edi, [rbp - 64]
     call    jit_compile_expr
@@ -2646,8 +2538,7 @@ jit_compile_natrec_pair_core:
     call    jit_emit8
     mov     edi, [rbp - 68]
     call    jit_compile_expr
-    mov     edi, 0xC68949               # mov r14, rax
-    call    jit_emit24p
+    EMIT24  0xC68949                    # mov r14, rax
     mov     edi, 0x5D41                 # pop r13
     call    jit_emit16
 
@@ -2710,31 +2601,20 @@ jit_compile_natrec_ho:
     mov     [rbp - 60], r12d
 
     # Check Pattern 2 (tail-recursive accumulator): s_body == App(BVar 1, new_acc)
-    mov     rax, r12
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Lnrho_pat1
-    mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]
-    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]
-    mov     r8, rcx
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Lnrho_pat1
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 4], 1
-    jne     .Lnrho_pat1
-    mov     [rbp - 64], edx
+    mov     edi, r12d
+    call    jit_match_app_bvar1
+    test    eax, eax
+    jz      .Lnrho_pat1
+    mov     [rbp - 64], eax
 
     # --- Pattern 2: descending loop k = n-1 .. 0, r13 = acc ---
     mov     edi, [rbp - 48]
     call    jit_compile_expr
-    mov     edi, 0xC38948               # mov rbx, rax
-    call    jit_emit24p
+    EMIT24  0xC38948                    # mov rbx, rax
     mov     edi, [rbp - 52]
     call    jit_compile_expr
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
-    mov     edi, 0xDB8548               # test rbx, rbx
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
+    EMIT24  0xDB8548                    # test rbx, rbx
     mov     edi, 0x840F                 # jz done
     call    jit_emit16
     mov     rbx, [rip + g_jit_ptr]
@@ -2742,20 +2622,10 @@ jit_compile_natrec_ho:
     call    jit_emit32
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
-    mov     edi, 0xCBFF48               # dec rbx
-    call    jit_emit24p
-    mov     edi, ENV_REG
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 2
-    xor     edx, edx
-    call    jit_env_push
+    EMIT24  0xCBFF48                    # dec rbx
+    ENV_PUSH ENV_REG, 0
+    ENV_PUSH ENV_FORBIDDEN
+    ENV_PUSH ENV_REG, 2
 
     mov     edi, [rbp - 64]
     call    jit_compile_expr
@@ -2763,10 +2633,8 @@ jit_compile_natrec_ho:
     mov     edi, 3
     call    jit_env_pop_n
 
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
-    mov     edi, 0xDB8548               # test rbx, rbx
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
+    EMIT24  0xDB8548                    # test rbx, rbx
     mov     edi, 0x850F                 # jnz loop_top
     call    jit_emit16
     mov     rdi, r13
@@ -2774,10 +2642,7 @@ jit_compile_natrec_ho:
     mov     rdi, rbx
     call    jit_patch_rel32
 
-    mov     edi, ENV_REG
-    mov     esi, 2
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 2
     mov     edi, [rbp - 56]
     call    jit_compile_expr
     call    jit_env_pop
@@ -2787,12 +2652,10 @@ jit_compile_natrec_ho:
     # --- Pattern 1: direct bottom-up loop i = 0 .. n-1, r14 = init_acc, r13 = ih(x) ---
     mov     edi, [rbp - 48]
     call    jit_compile_expr
-    mov     edi, 0xC48949               # mov r12, rax
-    call    jit_emit24p
+    EMIT24  0xC48949                    # mov r12, rax
     mov     edi, [rbp - 52]
     call    jit_compile_expr
-    mov     edi, 0xC68949               # mov r14, rax
-    call    jit_emit24p
+    EMIT24  0xC68949                    # mov r14, rax
     mov     edi, ENV_REG
     mov     esi, 3                      # r14
     xor     edx, edx
@@ -2800,8 +2663,7 @@ jit_compile_natrec_ho:
     mov     edi, [rbp - 56]
     call    jit_compile_expr
     call    jit_env_pop
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
 
     call    jit_emit_loop_hdr
     mov     rbx, rax                    # patch_done
@@ -2816,10 +2678,7 @@ jit_compile_natrec_ho:
     mov     edi, ENV_IH_FN
     mov     esi, 2
     call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 3
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 3
 
     mov     edi, [rbp - 60]
     call    jit_compile_expr
@@ -2827,13 +2686,11 @@ jit_compile_natrec_ho:
     mov     edi, 3
     call    jit_env_pop_n
 
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
     mov     rdi, r13
     mov     rsi, rbx
     call    jit_emit_loop_end
-    mov     edi, 0xE8894C               # mov rax, r13
-    call    jit_emit24p
+    EMIT24  0xE8894C                    # mov rax, r13
     jmp     .Lnrho_done
 
 .Lnrho_fail:
@@ -2985,8 +2842,7 @@ jit_compile_listrec_scalar:
 
     mov     edi, [rbp - 40]
     call    jit_compile_expr
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
 
     cmp     dword ptr [rbp - 52], 0
     je      .Llrs_ret_r13
@@ -2996,34 +2852,25 @@ jit_compile_listrec_scalar:
 
     mov     edi, [rbp - 52]
     call    jit_emit_mov_rax_imm64
-    mov     edi, 0xC38948               # mov rbx, rax
-    call    jit_emit24p
+    EMIT24  0xC38948                    # mov rbx, rax
 
-    mov     r12d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 8
-    cmp     r12d, 280
-    ja      .Llrs_slot_fail
+    mov     edi, 8
+    mov     esi, 280
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Llrs_fail
+    mov     r12d, eax
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
-    mov     edi, 0xCBFF48               # dec rbx
-    call    jit_emit24p
+    EMIT24  0xCBFF48                    # dec rbx
     mov     edi, 0xDE048B49             # mov rax, [r14 + rbx*8]
     call    jit_emit32
     mov     edi, r12d
     call    jit_emit_store_slot
 
-    mov     edi, ENV_STACK
-    mov     esi, r12d
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 2
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_STACK, r12d
+    ENV_PUSH ENV_FORBIDDEN
+    ENV_PUSH ENV_REG, 2
 
     mov     edi, [rbp - 56]
     call    jit_compile_expr
@@ -3032,21 +2879,16 @@ jit_compile_listrec_scalar:
     call    jit_env_pop_n
     sub     dword ptr [rip + g_jit_next_slot], 8
 
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
-    mov     edi, 0xDB8548               # test rbx, rbx
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
+    EMIT24  0xDB8548                    # test rbx, rbx
     mov     edi, 0x850F                 # jnz loop_top
     call    jit_emit16
     mov     rdi, r13
     call    jit_emit_rel32_back
 
 .Llrs_ret_r13:
-    mov     edi, 0xE8894C               # mov rax, r13
-    call    jit_emit24p
+    EMIT24  0xE8894C                    # mov rax, r13
     jmp     .Llrs_done
-.Llrs_slot_fail:
-    sub     dword ptr [rip + g_jit_next_slot], 8
 .Llrs_fail:
     mov     dword ptr [rip + g_jit_err], 1
 .Llrs_done:
@@ -3098,23 +2940,15 @@ jit_compile_listrec_ho:
     call    jit_peel_lams
     test    eax, eax
     jz      .Llrh_fail
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Llrh_fail
-    mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]
-    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]
-    mov     r8, rcx
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J], EXPR_BVAR_J
-    jne     .Llrh_fail
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 4], 1
-    jne     .Llrh_fail
-    mov     [rbp - 64], edx             # new_acc
+    mov     edi, eax
+    call    jit_match_app_bvar1
+    test    eax, eax
+    jz      .Llrh_fail
+    mov     [rbp - 64], eax             # new_acc
 
     mov     edi, [rbp - 52]
     call    jit_compile_expr
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
 
     cmp     dword ptr [rbp - 56], 0
     je      .Llrh_finish
@@ -3124,15 +2958,16 @@ jit_compile_listrec_ho:
 
     mov     edi, [rbp - 56]
     call    jit_emit_mov_rax_imm64
-    mov     edi, 0xC48949               # mov r12, rax
-    call    jit_emit24p
+    EMIT24  0xC48949                    # mov r12, rax
     mov     edi, 0xDB31                 # xor ebx, ebx
     call    jit_emit16
 
-    mov     r12d, [rip + g_jit_next_slot]
-    add     dword ptr [rip + g_jit_next_slot], 8
-    cmp     r12d, 280
-    ja      .Llrh_slot_fail
+    mov     edi, 8
+    mov     esi, 280
+    call    jit_slot_alloc
+    test    eax, eax
+    jz      .Llrh_fail
+    mov     r12d, eax
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
     mov     edi, 0xDE048B49             # mov rax, [r14 + rbx*8]
@@ -3140,22 +2975,10 @@ jit_compile_listrec_ho:
     mov     edi, r12d
     call    jit_emit_store_slot
 
-    mov     edi, ENV_STACK
-    mov     esi, r12d
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_FORBIDDEN
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_env_push
-    mov     edi, ENV_REG
-    mov     esi, 2
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_STACK, r12d
+    ENV_PUSH ENV_FORBIDDEN
+    ENV_PUSH ENV_FORBIDDEN
+    ENV_PUSH ENV_REG, 2
 
     mov     edi, [rbp - 64]
     call    jit_compile_expr
@@ -3164,8 +2987,7 @@ jit_compile_listrec_ho:
     call    jit_env_pop_n
     sub     dword ptr [rip + g_jit_next_slot], 8
 
-    mov     edi, 0xC58949               # mov r13, rax
-    call    jit_emit24p
+    EMIT24  0xC58949                    # mov r13, rax
     mov     edi, 0xC3FF48               # inc rbx
     call    jit_emit24p
     mov     edi, 0xE3394C               # cmp rbx, r12
@@ -3176,16 +2998,11 @@ jit_compile_listrec_ho:
     call    jit_emit_rel32_back
 
 .Llrh_finish:
-    mov     edi, ENV_REG
-    mov     esi, 2
-    xor     edx, edx
-    call    jit_env_push
+    ENV_PUSH ENV_REG, 2
     mov     edi, [rbp - 60]
     call    jit_compile_expr
     call    jit_env_pop
     jmp     .Llrh_done
-.Llrh_slot_fail:
-    sub     dword ptr [rip + g_jit_next_slot], 8
 .Llrh_fail:
     mov     dword ptr [rip + g_jit_err], 1
 .Llrh_done:
@@ -3559,6 +3376,22 @@ jit_cache_exec:
     pop     rbx
     ret
 
+# Helper: jit_cache_store_exec(edi=kind, esi=k1, edx=k2, rcx=code_ptr, r8=arg0) -> eax (LitNat or 0)
+jit_cache_store_exec:
+    push    rbx
+    push    r12
+    mov     rbx, rcx
+    mov     r12, r8
+    mov     r8d, [rip + g_jit_last_size]
+    call    jit_cache_store
+    mov     rdi, rbx
+    mov     rsi, r12
+    xor     edx, edx
+    call    jit_cache_exec
+    pop     r12
+    pop     rbx
+    ret
+
 # Helper: jit_run_live(edi=expr_id) -> eax (LitNat ExprId or 0)
 jit_run_live:
     push    rbx
@@ -3641,17 +3474,12 @@ jit_try_natrec:
     call    jit_compile_natrec_scalar_param
     test    rax, rax
     jz      .Ljtn_fail
-    mov     rbx, rax
+    mov     rcx, rax
     mov     edi, 1
     mov     esi, r14d
     mov     edx, ebp
-    mov     rcx, rbx
-    mov     r8d, [rip + g_jit_last_size]
-    call    jit_cache_store
-    mov     rdi, rbx
-    mov     rsi, r12
-    xor     edx, edx
-    call    jit_cache_exec
+    mov     r8, r12
+    call    jit_cache_store_exec
     jmp     .Ljtn_ret
 .Ljtn_fail:
     xor     eax, eax
@@ -3794,17 +3622,12 @@ jit_try_proj:
     call    jit_compile_natrec_pair_param
     test    rax, rax
     jz      .Ljtp_fail
-    mov     rbx, rax
+    mov     rcx, rax
     lea     edi, [r13d + 2]
     mov     esi, r14d
     mov     edx, ebp
-    mov     rcx, rbx
-    mov     r8d, [rip + g_jit_last_size]
-    call    jit_cache_store
-    mov     rdi, rbx
-    mov     rsi, r12
-    xor     edx, edx
-    call    jit_cache_exec
+    mov     r8, r12
+    call    jit_cache_store_exec
     jmp     .Ljtp_ret
 .Ljtp_fail:
     xor     eax, eax
@@ -3850,30 +3673,18 @@ jit_is_nat_body:
     cmp     eax, EXPR_CONST_J
     jne     .Ljinb_no
     mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
-    cmp     eax, [rip + g_name_Nat_succ]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_pred]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_add]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_sub]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_mul]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_div]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_mod]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_land]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_lor]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_xor]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_shiftLeft]
-    je      .Ljinb_yes
-    cmp     eax, [rip + g_name_Nat_shiftRight]
-    je      .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_succ,       .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_pred,       .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_add,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_sub,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_mul,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_div,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_mod,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_land,       .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_lor,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_xor,        .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_shiftLeft,  .Ljinb_yes
+    CMP_GNAME eax, g_name_Nat_shiftRight, .Ljinb_yes
     jmp     .Ljinb_no
 .Ljinb_lam:
     # Inner Lam must have domain Nat; follow its body!
@@ -3907,21 +3718,19 @@ jit_is_nat_body:
 jit_try_beta:
     cmp     dword ptr [rip + g_jit_disabled], 0
     jne     .Ljtb_no0
-    # Quick filter: lam_e must be closed, lam.dom == Const(g_name_Nat), arg_e must be closed
+    # Quick filter: lam_e & arg_e closed, lam.dom == Const(g_name_Nat)
+    call    jit_is_closed
+    test    eax, eax
+    jz      .Ljtb_no0
+    mov     r9d, edi
+    mov     edi, esi
+    call    jit_is_closed
+    mov     edi, r9d
+    test    eax, eax
+    jz      .Ljtb_no0
     mov     r8d, edi
     shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA_J + 24], 0
-    jne     .Ljtb_no0
-    test    dword ptr [r15 + r8 + EXPR_ARENA_J + 28], 1
-    jnz     .Ljtb_no0
-    mov     r9d, esi
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 24], 0
-    jne     .Ljtb_no0
-    test    dword ptr [r15 + r9 + EXPR_ARENA_J + 28], 1
-    jnz     .Ljtb_no0
-    mov     eax, [r15 + r8 + EXPR_ARENA_J + 8]              # lam.dom
-    mov     r10, rax
+    mov     r10d, [r15 + r8 + EXPR_ARENA_J + 8]             # lam.dom
     shl     r10, 5
     cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
     jne     .Ljtb_no0
@@ -3938,9 +3747,8 @@ jit_try_beta:
     cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljtb_chk_patB
     mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_LAM_J
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_LAM_J
     jne     .Ljtb_chk_patB
     mov     ecx, [r15 + r9 + EXPR_ARENA_J + 8]
     inc     edx
@@ -3960,11 +3768,10 @@ jit_try_beta:
     cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljtb_chk_patC
     mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_LAM_J
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_LAM_J
     jne     .Ljtb_chk_patC
-    mov     ecx, [r15 + r10 + EXPR_ARENA_J + 12]            # inner_lam.body
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 12]            # inner_lam.body
     inc     edx
     cmp     edx, 8
     jb      .Ljtb_patB
@@ -3972,41 +3779,27 @@ jit_try_beta:
 
     # Pattern C: arg_e == App(Nat.rec motive z s n, init_acc) with n >= 8 (betaIter_500/5000!)
 .Ljtb_chk_patC:
-    mov     r9d, esi
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Ljtb_no0
-    # Unwind 5-arg spine of arg_e: head = Const(Nat.rec), arg[3] = LitNat >= 8
-    mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]              # fn4 = Nat.rec m z s n
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_APP_J
+    mov     eax, esi
+    xor     ecx, ecx
+    xor     edx, edx
+.Ljtb_patC_lp:
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljtb_chk_patD
-    mov     edx, [r15 + r10 + EXPR_ARENA_J + 8]             # n (arg[3])
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]             # fn3 = Nat.rec m z s
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_APP_J
+    cmp     ecx, 1
+    jne     .Ljtb_patC_n
+    mov     edx, [r15 + rax + EXPR_ARENA_J + 8]             # n (arg[3])
+.Ljtb_patC_n:
+    mov     eax, [r15 + rax + EXPR_ARENA_J + 4]
+    inc     ecx
+    cmp     ecx, 5
+    jb      .Ljtb_patC_lp
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_CONST_J
     jne     .Ljtb_chk_patD
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]             # fn2 = Nat.rec m z
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Ljtb_chk_patD
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]             # fn1 = Nat.rec m
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_APP_J
-    jne     .Ljtb_chk_patD
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]             # head
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
-    jne     .Ljtb_chk_patD
-    mov     ecx, [r15 + r10 + EXPR_ARENA_J + 4]
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 4]
     cmp     ecx, [rip + g_name_Nat_rec]
     jne     .Ljtb_chk_patD
-    # Check n (edx) is LitNat in [8, 10_000_000]
     push    rdi
     push    rsi
     mov     edi, edx
@@ -4017,16 +3810,15 @@ jit_try_beta:
     test    eax, eax
     jnz     .Ljtb_matched
 
-    # Pattern D: lam_e = fun x => x and arg_e is depth >= 16 left-nested Nat.add chain (sumAcc_5000 at n=0!)
+    # Pattern D: lam_e = fun x => x and arg_e is depth >= 16 left-nested Nat.add chain
 .Ljtb_chk_patD:
     mov     r8d, edi
     shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA_J + 12]             # lam.body
-    mov     r9, rax
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_BVAR_J
+    mov     eax, [r15 + r8 + EXPR_ARENA_J + 12]
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_BVAR_J
     jne     .Ljtb_no0
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA_J + 4], 0
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J + 4], 0
     jne     .Ljtb_no0
     mov     ecx, esi
     xor     edx, edx
@@ -4035,18 +3827,16 @@ jit_try_beta:
     shl     r9, 5
     cmp     dword ptr [r15 + r9 + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljtb_no0
-    mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]              # App(Nat.add, lhs)
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_APP_J
+    mov     eax, [r15 + r9 + EXPR_ARENA_J + 4]
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_APP_J
     jne     .Ljtb_no0
-    mov     ecx, [r15 + r10 + EXPR_ARENA_J + 8]             # lhs
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]             # head
-    mov     r10, rax
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA_J], EXPR_CONST_J
+    mov     ecx, [r15 + rax + EXPR_ARENA_J + 8]
+    mov     eax, [r15 + rax + EXPR_ARENA_J + 4]
+    shl     rax, 5
+    cmp     dword ptr [r15 + rax + EXPR_ARENA_J], EXPR_CONST_J
     jne     .Ljtb_no0
-    mov     eax, [r15 + r10 + EXPR_ARENA_J + 4]
+    mov     eax, [r15 + rax + EXPR_ARENA_J + 4]
     cmp     eax, [rip + g_name_Nat_add]
     jne     .Ljtb_no0
     inc     edx
@@ -4090,17 +3880,12 @@ jit_try_beta:
     call    jit_compile
     test    rax, rax
     jz      .Ljtb_fail_pop
-    mov     rbx, rax
+    mov     rcx, rax
     mov     edi, 4
     mov     esi, r12d
     mov     edx, r13d
-    mov     rcx, rbx
-    mov     r8d, [rip + g_jit_last_size]
-    call    jit_cache_store
-    mov     rdi, rbx
-    xor     esi, esi
-    xor     edx, edx
-    call    jit_cache_exec
+    xor     r8d, r8d
+    call    jit_cache_store_exec
     jmp     .Ljtb_ret_pop
 .Ljtb_fail_pop:
     xor     eax, eax

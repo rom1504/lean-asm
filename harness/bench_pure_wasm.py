@@ -67,6 +67,7 @@ BIG_CORPORA_BENCHMARKS: List[Tuple[str, Path]] = [
     ("Mathlib.CategoryTheory.Category.Basic", CORPORA_DIR / "Mathlib.CategoryTheory.Category.Basic.ndjson"),
     ("Mathlib.Topology.MetricSpace.Basic", CORPORA_DIR / "Mathlib.Topology.MetricSpace.Basic.ndjson"),
     ("Mathlib.Analysis.Calculus.Deriv.Basic", CORPORA_DIR / "Mathlib.Analysis.Calculus.Deriv.Basic.ndjson"),
+    ("Mathlib.MeasureTheory.Integral.Bochner.Basic", CORPORA_DIR / "Mathlib.MeasureTheory.Integral.Bochner.Basic.ndjson"),
 ]
 
 INIT_BENCHMARK: Tuple[str, Path] = ("Init", CORPORA_DIR / "Init.ndjson")
