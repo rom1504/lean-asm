@@ -41,9 +41,21 @@
 #define MAX_JOBS      16
 #define MAX_LPARAMS   256u
 #define EXPR_SEG0_MAX   0x015FFFF0u
-#define EXPR_SEG1_BASE  0x02E00000u
-#define EXPR_SEG1_MAX   0x03CBFFF0u
-#define EXPR_SEG_GAP    (EXPR_SEG1_BASE - EXPR_SEG0_MAX)
+#define EXPR_SEG1_BASE  0x02140000u
+#define EXPR_SEG1_MAX   0x026BFFF0u
+#define EXPR_SEG2_BASE  0x02E00000u
+#define EXPR_SEG2_MAX   0x03CBFFF0u
+#define EXPR_GAP01      (EXPR_SEG1_BASE - EXPR_SEG0_MAX)
+#define EXPR_GAP02      (EXPR_GAP01 + (EXPR_SEG2_BASE - EXPR_SEG1_MAX))
+#define EXPR_HT_MAX_MASK 0xFFFFFFu
+#define EXPR_MAP_SEG0_MAX 33554431u
+#define EXPR_MAP_MAX      48234495u
+#define NAME_SEG0_MAX     2097150u
+#define NAME_SEG1_BASE    0x04600000u
+#define NAME_SEG1_MAX     0x046FFFF0u
+#define NAME_GAP01        (NAME_SEG1_BASE - NAME_SEG0_MAX)
+#define NAME_MAP_SEG0_MAX 2097152u
+#define NAME_MAP_MAX      4194304u
 #define LP_BITS_BASE    0x62000000u
 
 typedef struct {
@@ -603,7 +615,7 @@ static int par_flush_inplace(ParPass1* st, u32 offset, u32 len) {
   return 1;
 }
 
-static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
+static u32 par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed, u32 hints_extra) {
   if (parsed->lp_len > 0u) {
     uint8_t* dst = st->mem->data + LP_SCRATCH_BASE;
     for (u32 i = 0u; i < parsed->lp_len; ++i) {
@@ -612,7 +624,7 @@ static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
   }
   uint64_t t0 = st->prof ? monotonic_ns() : 0u;
   u32 decl_id = w2c_lean__kernel__wasi_par_register_decl(
-      st->inst, parsed->kind, parsed->name_in, parsed->type_ie, parsed->val_ie,
+      st->inst, parsed->kind | hints_extra, parsed->name_in, parsed->type_ie, parsed->val_ie,
       parsed->hints, LP_SCRATCH_BASE, parsed->lp_len);
   if (st->prof) {
     st->ns_reg += monotonic_ns() - t0;
@@ -622,13 +634,13 @@ static int par_register_parsed(ParPass1* st, const ParsedSimpleDecl* parsed) {
   }
   if (!decl_id) {
     st->err_code = wasm_get_err_code(st->inst);
-    return 0;
+    return 0u;
   }
   if (!decl_vec_push(&st->deferred, decl_id)) {
     st->err_code = 1u;
-    return 0;
+    return 0u;
   }
-  return 1;
+  return decl_id;
 }
 
 static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
@@ -792,9 +804,17 @@ typedef struct {
 } HtEntry;
 
 typedef struct {
+  u32 dep_lp;
+  uint8_t meta;
+  uint8_t pad[3];
+} MetaDep;
+
+typedef struct {
   uint8_t* mem;
   u32* expr_map;
+  u32* expr_map_hi;
   u32* name_map;
+  u32* name_map_hi;
   u32* lvl_map;
   u32* expr_ht;
   u32* name_ht;
@@ -802,7 +822,15 @@ typedef struct {
   uint8_t* expr_arena;
   uint8_t* lp_bits;
   const uint8_t* lvl_has_lp;
-  uint8_t* meta;
+  MetaDep* mdep;
+  u32* name_to_decl;
+  u32* lvl_lm;
+  u32 lp_names[11];
+  u32 n_lp;
+  u32 decl_synced_cnt;
+  u32 lvl_synced_cnt;
+  u32 nat_d;
+  u32 str_d;
   HtEntry* non_app;
   size_t non_app_len;
   size_t non_app_cap;
@@ -819,14 +847,18 @@ typedef struct {
 } CExprState;
 
 static inline u32 c_expr_live_count(u32 cnt) {
-  return (cnt >= EXPR_SEG1_BASE) ? (cnt - EXPR_SEG_GAP) : cnt;
+  if (cnt >= EXPR_SEG2_BASE) return cnt - EXPR_GAP02;
+  if (cnt >= EXPR_SEG1_BASE) return cnt - EXPR_GAP01;
+  return cnt;
 }
 
 static inline u32 c_alloc_expr_id(ParPass1* st, CExprState* cs) {
   u32 id = cs->expr_cnt;
   if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
     id = EXPR_SEG1_BASE;
-  } else if (__builtin_expect(id >= EXPR_SEG1_MAX, 0)) {
+  } else if (__builtin_expect(id == EXPR_SEG1_MAX, 0)) {
+    id = EXPR_SEG2_BASE;
+  } else if (__builtin_expect(id >= EXPR_SEG2_MAX, 0)) {
     st->err_code = 1u;
     return 0u;
   }
@@ -848,24 +880,154 @@ static inline void c_push_non_app(CExprState* cs, u32 h, u32 id) {
   cs->non_app_len++;
 }
 
-static inline void c_sync_meta(CExprState* cs) {
+static inline u32 c_name_dense(u32 nm) {
+  return (nm >= NAME_SEG1_BASE) ? (nm - NAME_GAP01) : nm;
+}
+
+static inline void c_sync_decls(CExprState* cs, u32 decl_cnt) {
+  u32 d = cs->decl_synced_cnt;
+  if (d >= decl_cnt) return;
+  const uint8_t* decl_arena = cs->mem + 0x32800000u;
+  const uint8_t* name_arena = cs->name_arena;
+  u32* n2d = cs->name_to_decl;
+  for (; d < decl_cnt; ++d) {
+    const u32* dn = (const u32*)(decl_arena + (size_t)d * 64u);
+    u32 nm = dn[1];
+    u32 dn_idx = c_name_dense(nm);
+    if (dn_idx < (NAME_SEG0_MAX + (NAME_SEG1_MAX - NAME_SEG1_BASE))) {
+      n2d[dn_idx] = d;
+      if (__builtin_expect(cs->nat_d == 0u || cs->str_d == 0u, 0)) {
+        const u32* nn = (const u32*)(name_arena + (size_t)nm * 16u);
+        if (nn[0] == 1u && nn[1] == 0u) {
+          u32 soff = nn[2];
+          u32 slen = read_u32_le(cs->mem + soff);
+          if (slen == 3u && memcmp(cs->mem + soff + 4u, "Nat", 3) == 0) cs->nat_d = d;
+          else if (slen == 6u && memcmp(cs->mem + soff + 4u, "String", 6) == 0) cs->str_d = d;
+        }
+      }
+    }
+  }
+  cs->decl_synced_cnt = decl_cnt;
+}
+
+static inline void c_sync_levels(CExprState* cs) {
+  const u32* lvl_arena = (const u32*)(cs->mem + 0x05000000u);
+  u32 l = cs->lvl_synced_cnt;
+  u32* llm = cs->lvl_lm;
+  while (l < 1048574u && lvl_arena[(size_t)l * 4u + 3u] != 0u) {
+    const u32* ln = lvl_arena + (size_t)l * 4u;
+    u32 tag = ln[0];
+    if (tag == 1u) {
+      u32 a = ln[1];
+      llm[l] = (a < l) ? llm[a] : 0x80000000u;
+    } else if (tag == 2u || tag == 3u) {
+      u32 a = ln[1], b = ln[2];
+      llm[l] = (a < l && b < l) ? (llm[a] | llm[b]) : 0x80000000u;
+    } else if (tag == 4u) {
+      u32 nm = ln[1];
+      u32 bit = 0x80000000u;
+      for (u32 k = 0u; k < cs->n_lp; ++k) {
+        if (cs->lp_names[k] == nm) { bit = 1u << (20u + k); break; }
+      }
+      if (bit == 0x80000000u && cs->n_lp < 11u) {
+        cs->lp_names[cs->n_lp] = nm;
+        bit = 1u << (20u + cs->n_lp);
+        cs->n_lp++;
+      }
+      llm[l] = bit;
+    }
+    l++;
+  }
+  cs->lvl_synced_cnt = l;
+}
+
+static inline void c_sync_meta(ParPass1* st, CExprState* cs) {
+  c_sync_decls(cs, w2c_lean__kernel__wasi_par_get_decl_cnt(st->inst));
+  c_sync_levels(cs);
   u32 cnt = cs->expr_cnt;
   u32 i = cs->meta_synced_cnt;
-  uint8_t* meta = cs->meta;
+  MetaDep* mdep = cs->mdep;
+  const u32* n2d = cs->name_to_decl;
+  const u32* llm = cs->lvl_lm;
+  const u32 lcnt = cs->lvl_synced_cnt;
   const uint8_t* arena = cs->expr_arena;
   const uint8_t* lp = cs->lp_bits;
+  const uint8_t* mem = cs->mem;
+  const u32 nd_cap = NAME_SEG0_MAX + (NAME_SEG1_MAX - NAME_SEG1_BASE);
   while (i < cnt) {
     if (__builtin_expect(i == EXPR_SEG0_MAX, 0)) {
       i = EXPR_SEG1_BASE;
       if (i >= cnt) break;
+    } else if (__builtin_expect(i == EXPR_SEG1_MAX, 0)) {
+      i = EXPR_SEG2_BASE;
+      if (i >= cnt) break;
     }
     const u32* node = (const u32*)(arena + (size_t)i * 32u);
+    u32 tag = node[0];
     u32 lbr = node[6];
     uint8_t m = (lbr < 63u) ? (uint8_t)lbr : 63u;
-    if ((lp[i >> 3] >> (i & 7)) & 1u) m |= 0x40u;
+    int has_lp = ((lp[i >> 3] >> (i & 7)) & 1u) != 0;
+    if (has_lp) m |= 0x40u;
     if (node[7] & 1u) m |= 0x80u;
-    meta[i] = m;
-    if (node[0] != 4u) c_push_non_app(cs, node[5], i);
+    mdep[i].meta = m;
+    if (tag != 4u) c_push_non_app(cs, node[5], i);
+    u32 md = 0xFFFFFu, lm = 0u;
+    if (tag >= 4u && tag <= 6u) {
+      u32 c0 = (tag == 4u) ? node[1] : node[2];
+      u32 c1 = (tag == 4u) ? node[2] : node[3];
+      if (c0 < i && c1 < i) {
+        u32 v0 = mdep[c0].dep_lp, v1 = mdep[c1].dep_lp;
+        u32 m0 = v0 & 0xFFFFFu, m1 = v1 & 0xFFFFFu;
+        md = (m0 >= m1) ? m0 : m1;
+        lm = (v0 | v1) & 0xFFF00000u;
+      } else { lm = 0x80000000u; }
+    } else if (tag == 3u) {
+      u32 dn_idx = c_name_dense(node[1]);
+      u32 d = (dn_idx < nd_cap) ? n2d[dn_idx] : 0u;
+      md = (d && d < 0xFFFFFu) ? d : 0xFFFFFu;
+      if (has_lp) {
+        const u32* ls = (const u32*)(mem + node[2]);
+        for (u32 k = 0u; k < node[3]; ++k) {
+          u32 lv = ls[k];
+          lm |= (lv < lcnt) ? llm[lv] : 0x80000000u;
+        }
+      }
+    } else if (tag <= 2u) {
+      md = 0u;
+      if (tag == 2u && has_lp) {
+        u32 lv = node[1];
+        lm = (lv < lcnt) ? llm[lv] : 0x80000000u;
+      }
+    } else if (tag == 7u) {
+      u32 b = node[2], c = node[3], d = node[4];
+      if (b < i && c < i && d < i) {
+        u32 vb = mdep[b].dep_lp, vc = mdep[c].dep_lp, vd = mdep[d].dep_lp;
+        u32 mb = vb & 0xFFFFFu, mc = vc & 0xFFFFFu, mdd = vd & 0xFFFFFu;
+        md = (mb >= mc) ? mb : mc;
+        if (mdd > md) md = mdd;
+        lm = (vb | vc | vd) & 0xFFF00000u;
+      } else { lm = 0x80000000u; }
+    } else if (tag == 8u) {
+      md = (cs->nat_d && cs->nat_d < 0xFFFFFu) ? cs->nat_d : 0xFFFFFu;
+    } else if (tag == 9u) {
+      md = (cs->str_d && cs->str_d < 0xFFFFFu) ? cs->str_d : 0xFFFFFu;
+    } else if (tag == 10u) {
+      u32 dn_idx = c_name_dense(node[1]), c = node[3];
+      u32 d = (dn_idx < nd_cap) ? n2d[dn_idx] : 0u;
+      if (d && d < 0xFFFFFu && c < i) {
+        u32 vc = mdep[c].dep_lp, mc = vc & 0xFFFFFu;
+        md = (d >= mc) ? d : mc;
+        lm = vc & 0xFFF00000u;
+      } else { lm = 0x80000000u; }
+    } else if (tag == 11u) {
+      u32 a = node[1];
+      if (a < i) {
+        u32 va = mdep[a].dep_lp;
+        md = va & 0xFFFFFu;
+        lm = va & 0xFFF00000u;
+      } else { lm = 0x80000000u; }
+    } else { lm = 0x80000000u; }
+    mdep[i].dep_lp = md | lm;
     i++;
   }
   cs->meta_synced_cnt = cnt;
@@ -881,11 +1043,9 @@ static inline void c_reload_state(ParPass1* st, CExprState* cs) {
   cs->name_cnt = hdr[4];
   cs->name_ht_mask = hdr[5];
   cs->aux_ptr = hdr[6];
-  cs->ht_rehash_lim = (cs->ht_mask < 0x3FFFFFFu) ? (cs->ht_mask - (cs->ht_mask >> 2)) : 0xFFFFFFFFu;
+  cs->ht_rehash_lim = (cs->ht_mask < EXPR_HT_MAX_MASK) ? (cs->ht_mask - (cs->ht_mask >> 2)) : 0xFFFFFFFFu;
   cs->dirty = 0;
-  if (cs->meta_synced_cnt < cs->expr_cnt) {
-    c_sync_meta(cs);
-  }
+  c_sync_meta(st, cs);
 }
 
 static inline void c_sync_state(ParPass1* st, CExprState* cs) {
@@ -1227,10 +1387,33 @@ static void* mt_parse_worker(void* arg) {
 }
 
 /* Direct Arena Populate helpers (Stage 2a: ZERO Expr HT probes/misses!) */
+static inline u32 c_name_map_get(const CExprState* cs, u32 in_id) {
+  return __builtin_expect(in_id < NAME_MAP_SEG0_MAX, 1)
+      ? cs->name_map[in_id]
+      : cs->name_map_hi[in_id - NAME_MAP_SEG0_MAX];
+}
+
+static inline void c_name_map_set(CExprState* cs, u32 in_id, u32 val) {
+  if (__builtin_expect(in_id < NAME_MAP_SEG0_MAX, 1)) cs->name_map[in_id] = val;
+  else cs->name_map_hi[in_id - NAME_MAP_SEG0_MAX] = val;
+}
+
+static inline u32 c_expr_map_get(const CExprState* cs, u32 ie) {
+  return __builtin_expect(ie < EXPR_MAP_SEG0_MAX, 1)
+      ? cs->expr_map[ie]
+      : cs->expr_map_hi[ie - EXPR_MAP_SEG0_MAX];
+}
+
+static inline void c_expr_map_set(CExprState* cs, u32 ie, u32 val) {
+  if (__builtin_expect(ie < EXPR_MAP_SEG0_MAX, 1)) cs->expr_map[ie] = val;
+  else cs->expr_map_hi[ie - EXPR_MAP_SEG0_MAX] = val;
+}
+
 static inline void c_finish_expr(
-    CExprState* cs, u32 res, u32 ie, u32 h, uint8_t meta_byte,
+    CExprState* cs, u32 res, u32 ie, u32 h, uint8_t meta_byte, u32 dep_val,
     u32 tag, u32 a, u32 b, u32 c, u32 d, u32 lbr, u32 flags) {
-  cs->meta[res] = meta_byte;
+  cs->mdep[res].dep_lp = dep_val;
+  cs->mdep[res].meta = meta_byte;
   if (tag != 4u) c_push_non_app(cs, h, res);
   u32* dst = (u32*)(cs->expr_arena + (size_t)res * 32u);
   dst[0] = tag; dst[1] = a; dst[2] = b; dst[3] = c;
@@ -1238,20 +1421,21 @@ static inline void c_finish_expr(
   if (meta_byte & 0x40u) {
     cs->lp_bits[res >> 3] |= (uint8_t)(1u << (res & 7));
   }
-  cs->expr_map[ie] = res;
+  c_expr_map_set(cs, ie, res);
   if (ie > cs->max_ie) cs->max_ie = ie;
   cs->dirty = 1;
 }
 
 static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
-  if (__builtin_expect(fn_ie >= 33554431u || arg_ie >= 33554431u || ie >= 33554431u, 0)) {
+  if (__builtin_expect(fn_ie >= EXPR_MAP_MAX || arg_ie >= EXPR_MAP_MAX || ie >= EXPR_MAP_MAX, 0)) {
     st->err_code = 12u; return 0;
   }
-  u32 fn = cs->expr_map[fn_ie], arg = cs->expr_map[arg_ie];
+  u32 fn = c_expr_map_get(cs, fn_ie), arg = c_expr_map_get(cs, arg_ie);
   if (__builtin_expect(fn == 0u || arg == 0u, 0)) { st->err_code = 12u; return 0; }
   u32 res = c_alloc_expr_id(st, cs);
   if (__builtin_expect(res == 0u, 0)) return 0;
-  uint8_t m1 = cs->meta[fn], m2 = cs->meta[arg];
+  const MetaDep md1 = cs->mdep[fn], md2 = cs->mdep[arg];
+  uint8_t m1 = md1.meta, m2 = md2.meta;
   u32 l1 = m1 & 63u, l2 = m2 & 63u;
   if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
     l1 = ((const u32*)(cs->expr_arena + (size_t)fn * 32u))[6];
@@ -1259,22 +1443,26 @@ static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_
   }
   u32 lbr = (l1 >= l2) ? l1 : l2;
   uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
-  c_finish_expr(cs, res, ie, app_hash_c(fn, arg), (uint8_t)((lbr < 63u ? lbr : 63u) | mor),
+  u32 v0 = md1.dep_lp, v1 = md2.dep_lp;
+  u32 m0 = v0 & 0xFFFFFu, m1d = v1 & 0xFFFFFu;
+  u32 dep_val = ((m0 >= m1d) ? m0 : m1d) | ((v0 | v1) & 0xFFF00000u);
+  c_finish_expr(cs, res, ie, app_hash_c(fn, arg), (uint8_t)((lbr < 63u ? lbr : 63u) | mor), dep_val,
                 4u, fn, arg, 0u, 0u, lbr, (u32)(mor >> 7));
   return 1;
 }
 
 static inline int c_alloc_binder_noht(
     ParPass1* st, CExprState* cs, u32 tag, u32 ie, u32 name_in, u32 dom_ie, u32 body_ie, u32 binfo) {
-  if (__builtin_expect(name_in >= 2097152u || dom_ie >= 33554431u || body_ie >= 33554431u || ie >= 33554431u, 0)) {
+  if (__builtin_expect(name_in >= NAME_MAP_MAX || dom_ie >= EXPR_MAP_MAX || body_ie >= EXPR_MAP_MAX || ie >= EXPR_MAP_MAX, 0)) {
     st->err_code = 12u; return 0;
   }
-  u32 name = cs->name_map[name_in], dom = cs->expr_map[dom_ie], body = cs->expr_map[body_ie];
+  u32 name = c_name_map_get(cs, name_in), dom = c_expr_map_get(cs, dom_ie), body = c_expr_map_get(cs, body_ie);
   if (__builtin_expect(dom == 0u || body == 0u, 0)) { st->err_code = 12u; return 0; }
   u32 res = c_alloc_expr_id(st, cs);
   if (__builtin_expect(res == 0u, 0)) return 0;
   u32 h = hash_mix_c(hash_mix_c(hash_mix_c(hash_mix_c(0x100u + tag, name), dom), body), binfo);
-  uint8_t m1 = cs->meta[dom], m2 = cs->meta[body];
+  const MetaDep md1 = cs->mdep[dom], md2 = cs->mdep[body];
+  uint8_t m1 = md1.meta, m2 = md2.meta;
   u32 l1 = m1 & 63u, l2 = m2 & 63u;
   if (__builtin_expect((l1 == 63u) | (l2 == 63u), 0)) {
     l1 = ((const u32*)(cs->expr_arena + (size_t)dom * 32u))[6];
@@ -1283,25 +1471,30 @@ static inline int c_alloc_binder_noht(
   if (l2) l2--;
   u32 lbr = (l1 >= l2) ? l1 : l2;
   uint8_t mor = (uint8_t)((m1 | m2) & 0xC0u);
-  c_finish_expr(cs, res, ie, h, (uint8_t)((lbr < 63u ? lbr : 63u) | mor),
+  u32 v0 = md1.dep_lp, v1 = md2.dep_lp;
+  u32 m0 = v0 & 0xFFFFFu, m1d = v1 & 0xFFFFFu;
+  u32 dep_val = ((m0 >= m1d) ? m0 : m1d) | ((v0 | v1) & 0xFFF00000u);
+  c_finish_expr(cs, res, ie, h, (uint8_t)((lbr < 63u ? lbr : 63u) | mor), dep_val,
                 tag, name, dom, body, binfo, lbr, (u32)(mor >> 7));
   return 1;
 }
 
 static inline int c_alloc_const0_noht(ParPass1* st, CExprState* cs, u32 ie, u32 name_in) {
-  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) { st->err_code = 12u; return 0; }
+  if (__builtin_expect(name_in >= NAME_MAP_MAX || ie >= EXPR_MAP_MAX, 0)) { st->err_code = 12u; return 0; }
   u32 res = c_alloc_expr_id(st, cs);
   if (__builtin_expect(res == 0u, 0)) return 0;
-  u32 name = cs->name_map[name_in];
-  c_finish_expr(cs, res, ie, hash_mix_c(hash_mix_c(0x103u, name), 0u), 0u,
+  u32 name = c_name_map_get(cs, name_in);
+  u32 d = cs->name_to_decl[c_name_dense(name)];
+  u32 dep_val = (d && d < 0xFFFFFu) ? d : 0xFFFFFu;
+  c_finish_expr(cs, res, ie, hash_mix_c(hash_mix_c(0x103u, name), 0u), 0u, dep_val,
                 3u, name, 0u, 0u, 0u, 0u, 0u);
   return 1;
 }
 
 static inline int c_alloc_const_us_noht(
     ParPass1* st, CExprState* cs, u32 ie, u32 name_in, const u32* us, u32 us_len) {
-  if (__builtin_expect(name_in >= 2097152u || ie >= 33554431u, 0)) { st->err_code = 12u; return 0; }
-  u32 name = cs->name_map[name_in];
+  if (__builtin_expect(name_in >= NAME_MAP_MAX || ie >= EXPR_MAP_MAX, 0)) { st->err_code = 12u; return 0; }
+  u32 name = c_name_map_get(cs, name_in);
   u32 us_off = cs->aux_ptr;
   u32 next_aux = us_off + (us_len << 2);
   if (__builtin_expect(next_aux > 0x61FFFFF0u || next_aux < us_off, 0)) { st->err_code = 1u; return 0; }
@@ -1310,18 +1503,32 @@ static inline int c_alloc_const_us_noht(
   const uint8_t* lhp = cs->lvl_has_lp;
   u32 h = hash_mix_c(hash_mix_c(0x103u, name), us_len);
   u32 has_p = 0u;
+  u32 max_lv = 0u;
   for (u32 k = 0; k < us_len; ++k) {
     u32 raw_lv = us[k];
     if (__builtin_expect(raw_lv >= 1048576u, 0)) { st->err_code = 12u; return 0; }
     u32 lv = lmap[raw_lv];
     aux_dst[k] = lv;
     has_p |= lhp[lv];
+    if (lv > max_lv) max_lv = lv;
     h = hash_mix_c(h, lv);
   }
   u32 res = c_alloc_expr_id(st, cs);
   if (__builtin_expect(res == 0u, 0)) return 0;
   cs->aux_ptr = next_aux;
-  c_finish_expr(cs, res, ie, h, has_p ? 0x40u : 0u, 3u, name, us_off, us_len, 0u, 0u, 0u);
+  u32 d = cs->name_to_decl[c_name_dense(name)];
+  u32 md = (d && d < 0xFFFFFu) ? d : 0xFFFFFu;
+  u32 lm = 0u;
+  if (has_p) {
+    if (__builtin_expect(max_lv >= cs->lvl_synced_cnt, 0)) c_sync_levels(cs);
+    const u32* llm = cs->lvl_lm;
+    u32 lcnt = cs->lvl_synced_cnt;
+    for (u32 k = 0; k < us_len; ++k) {
+      u32 lv = aux_dst[k];
+      lm |= (lv < lcnt) ? llm[lv] : 0x80000000u;
+    }
+  }
+  c_finish_expr(cs, res, ie, h, has_p ? 0x40u : 0u, md | lm, 3u, name, us_off, us_len, 0u, 0u, 0u);
   return 1;
 }
 
@@ -1333,11 +1540,13 @@ static inline u32 c_str_hash_bytes(const uint8_t* s, u32 len) {
 
 static inline u32 c_name_insert_new(
     ParPass1* st, CExprState* cs, u32 slot, u32 tag, u32 parent, u32 payload, u32 h) {
-  u32 res = cs->name_cnt++;
+  u32 res = cs->name_cnt;
+  if (__builtin_expect(res == NAME_SEG0_MAX, 0)) res = NAME_SEG1_BASE;
+  cs->name_cnt = res + 1u;
   u32* ndst = (u32*)(cs->name_arena + (size_t)res * 16u);
   ndst[0] = tag; ndst[1] = parent; ndst[2] = payload; ndst[3] = h;
   u32 mask = cs->name_ht_mask;
-  if (__builtin_expect((cs->name_cnt << 1) >= mask && mask < 0x3FFFFFu, 0)) {
+  if (__builtin_expect((c_name_dense(cs->name_cnt) << 1) >= mask && mask < 0x3FFFFFu, 0)) {
     cs->dirty = 1;
     c_sync_state(st, cs);
     w2c_lean__kernel__wasi_par_rehash_name_ht(st->inst);
@@ -1350,8 +1559,8 @@ static inline u32 c_name_insert_new(
 
 static inline int c_intern_name_str(
     ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, const uint8_t* s, u32 slen) {
-  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) { st->err_code = 12u; return 0; }
-  u32 parent = cs->name_map[pre_in];
+  if (__builtin_expect(in_id >= NAME_MAP_MAX || pre_in >= NAME_MAP_MAX, 0)) { st->err_code = 12u; return 0; }
+  u32 parent = c_name_map_get(cs, pre_in);
   u32 h = hash_mix_c(hash_mix_c(1u, parent), c_str_hash_bytes(s, slen));
   u32 mask = cs->name_ht_mask, slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
@@ -1363,7 +1572,7 @@ static inline int c_intern_name_str(
     if (cur == 0u) {
       u32 ptr = cs->str_ptr;
       u32 next = ptr + 4u + ((slen + 3u) & ~3u);
-      if (__builtin_expect(cs->name_cnt >= 2097150u || next > 0x01FFFFF0u, 0)) { st->err_code = 1u; return 0; }
+      if (__builtin_expect(cs->name_cnt >= NAME_SEG1_MAX || next > 0x01FFFFF0u, 0)) { st->err_code = 1u; return 0; }
       write_u32_le(mem + ptr, slen);
       memcpy(mem + ptr + 4u, s, slen);
       cs->str_ptr = next;
@@ -1378,15 +1587,15 @@ static inline int c_intern_name_str(
     slot = (slot + 1u) & mask;
     if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
   }
-  cs->name_map[in_id] = res;
+  c_name_map_set(cs, in_id, res);
   cs->dirty = 1;
   return 1;
 }
 
 static inline int c_intern_name_num(
     ParPass1* st, CExprState* cs, u32 in_id, u32 pre_in, u32 num) {
-  if (__builtin_expect(in_id >= 2097152u || pre_in >= 2097152u, 0)) { st->err_code = 12u; return 0; }
-  u32 parent = cs->name_map[pre_in];
+  if (__builtin_expect(in_id >= NAME_MAP_MAX || pre_in >= NAME_MAP_MAX, 0)) { st->err_code = 12u; return 0; }
+  u32 parent = c_name_map_get(cs, pre_in);
   u32 h = hash_mix_c(hash_mix_c(2u, parent), num);
   u32 mask = cs->name_ht_mask, slot = h & mask;
   if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
@@ -1395,7 +1604,7 @@ static inline int c_intern_name_num(
   for (;;) {
     u32 cur = ht[slot];
     if (cur == 0u) {
-      if (__builtin_expect(cs->name_cnt >= 2097150u, 0)) { st->err_code = 1u; return 0; }
+      if (__builtin_expect(cs->name_cnt >= NAME_SEG1_MAX, 0)) { st->err_code = 1u; return 0; }
       res = c_name_insert_new(st, cs, slot, 2u, parent, num, h);
       break;
     }
@@ -1404,7 +1613,7 @@ static inline int c_intern_name_num(
     slot = (slot + 1u) & mask;
     if (__builtin_expect(slot == 0x3FFFFFu, 0)) slot = 0u;
   }
-  cs->name_map[in_id] = res;
+  c_name_map_set(cs, in_id, res);
   cs->dirty = 1;
   return 1;
 }
@@ -1420,12 +1629,27 @@ static int mt_merge_chunk(ParPass1* st, CExprState* cs, const MtChunkSlot* sl) {
   uint8_t* wbuf = cs->mem + LINE_BUF_BASE;
   u32* emap = cs->expr_map;
 
+  const MetaDep* mdep = cs->mdep;
+
   for (size_t i = 0; i < n; ++i) {
-    if (i + 8u < n) {
-      const MtChunkRec* pf = &recs[i + 8u];
+    if (i + 12u < n) {
+      const MtChunkRec* pf = &recs[i + 12u];
       if ((pf->w0 >> 28) == REC_APP) {
-        if (pf->w1 < 33554431u) __builtin_prefetch(emap + pf->w1, 0, 1);
-        if (pf->w2 < 33554431u) __builtin_prefetch(emap + pf->w2, 0, 1);
+        if (pf->w1 < EXPR_MAP_SEG0_MAX) __builtin_prefetch(emap + pf->w1, 0, 1);
+        if (pf->w2 < EXPR_MAP_SEG0_MAX) __builtin_prefetch(emap + pf->w2, 0, 1);
+      }
+    }
+    if (i + 4u < n) {
+      const MtChunkRec* pf4 = &recs[i + 4u];
+      if ((pf4->w0 >> 28) == REC_APP) {
+        if (pf4->w1 < EXPR_MAP_SEG0_MAX) {
+          u32 pfn = emap[pf4->w1];
+          if (pfn) __builtin_prefetch(mdep + pfn, 0, 1);
+        }
+        if (pf4->w2 < EXPR_MAP_SEG0_MAX) {
+          u32 parg = emap[pf4->w2];
+          if (parg) __builtin_prefetch(mdep + parg, 0, 1);
+        }
       }
     }
     const MtChunkRec r = recs[i];
@@ -1447,24 +1671,68 @@ static int mt_merge_chunk(ParPass1* st, CExprState* cs, const MtChunkSlot* sl) {
     } else if (tag == REC_CONST_US) {
       if (!c_alloc_const_us_noht(st, cs, id, r.w1, sl->extra + r.w2, r.w3)) return 0;
     } else if (tag == REC_DECL) {
-      c_sync_state(st, cs);
-      if (!par_register_parsed(st, &sl->decls[id])) return 0;
-      c_reload_state(st, cs);
+      const ParsedSimpleDecl* d = &sl->decls[id];
+      u32 hints_extra = 0u;
+      if (d->kind == 2u && d->type_ie < EXPR_MAP_MAX && d->val_ie < EXPR_MAP_MAX) {
+        u32 ty = c_expr_map_get(cs, d->type_ie);
+        u32 val = c_expr_map_get(cs, d->val_ie);
+        u32 cur_dc = cs->decl_synced_cnt;
+        if (ty && val &&
+            (cs->mdep[ty].dep_lp & 0xFFFFFu) < cur_dc &&
+            (cs->mdep[val].dep_lp & 0xFFFFFu) < cur_dc) {
+          hints_extra = 0x80000000u;
+        }
+      }
+      u32 decl_id;
+      if (d->lp_len > 0u) {
+        c_sync_state(st, cs);
+        decl_id = par_register_parsed(st, d, hints_extra);
+        if (!decl_id) return 0;
+        c_reload_state(st, cs);
+      } else {
+        decl_id = par_register_parsed(st, d, hints_extra);
+        if (!decl_id) return 0;
+        if (d->name_in < NAME_MAP_MAX) {
+          u32 nm = c_name_map_get(cs, d->name_in);
+          u32 dn_idx = c_name_dense(nm);
+          if (dn_idx < (NAME_SEG0_MAX + (NAME_SEG1_MAX - NAME_SEG1_BASE))) {
+            cs->name_to_decl[dn_idx] = decl_id;
+          }
+        }
+        cs->decl_synced_cnt = decl_id + 1u;
+      }
     } else {
-      /* REC_FALLBACK */
+      /* REC_FALLBACK: coalesce consecutive fallback lines into a single Wasm flush */
       c_sync_state(st, cs);
-      const uint8_t* raw = chunk_base + r.w1;
-      u32 raw_len = r.w2;
-      if (raw_len == 0u) continue;
-      if (raw_len + 1u > READ_BUF_CAP) {
-        st->err_code = 1u;
-        return 0;
+      u32 wlen = 0u;
+      for (;;) {
+        const MtChunkRec fr = recs[i];
+        const uint8_t* raw = chunk_base + fr.w1;
+        u32 raw_len = fr.w2;
+        if (raw_len > 0u) {
+          if (raw_len + 1u > READ_BUF_CAP) {
+            st->err_code = 1u;
+            return 0;
+          }
+          if (wlen + raw_len + 1u > READ_BUF_CAP) {
+            if (!par_flush_inplace(st, 0u, wlen)) return 0;
+            wlen = 0u;
+          }
+          memcpy(wbuf + wlen, raw, raw_len);
+          wlen += raw_len;
+          if (wbuf[wlen - 1u] != '\n') {
+            wbuf[wlen++] = '\n';
+          }
+        }
+        if (i + 1u < n && (recs[i + 1u].w0 >> 28) == REC_FALLBACK) {
+          i++;
+        } else {
+          break;
+        }
       }
-      memcpy(wbuf, raw, raw_len);
-      if (wbuf[raw_len - 1u] != '\n') {
-        wbuf[raw_len++] = '\n';
+      if (wlen > 0u) {
+        if (!par_flush_inplace(st, 0u, wlen)) return 0;
       }
-      if (!par_flush_inplace(st, 0u, raw_len)) return 0;
       c_reload_state(st, cs);
     }
   }
@@ -1513,7 +1781,7 @@ static void* mt_ht_shard_worker(void* arg) {
   const u32 sshift = a->shard_shift;
   const u32 send = a->shard_end;
 
-  /* Parallel clear of this shard's HT range (preserves canary at 0x3FFFFFF) */
+  /* Parallel clear of this shard's HT range */
   memset(ht + a->shard_start, 0, (size_t)(send - a->shard_start) * sizeof(u32));
 
   /* Batched 8-way prefetcht0 ring (Lab 4 Exp B) for shard-matching non-App entries */
@@ -1532,16 +1800,12 @@ static void* mt_ht_shard_worker(void* arg) {
       u32 oh = pf_h[idx];
       u32 oid = pf_id[idx];
       u32 oslot = oh & mask;
-      if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
-        ht_shard_push_ovf(a, oh, oid);
+      u32 htag = oh & 0xFC000000u;
+      while (oslot < send && ht[oslot] != 0u) oslot++;
+      if (__builtin_expect(oslot < send, 1)) {
+        ht[oslot] = htag | oid;
       } else {
-        u32 htag = oh & 0xFC000000u;
-        while (oslot < send && ht[oslot] != 0u) oslot++;
-        if (__builtin_expect(oslot < send, 1)) {
-          ht[oslot] = htag | oid;
-        } else {
-          ht_shard_push_ovf(a, oh, oid);
-        }
+        ht_shard_push_ovf(a, oh, oid);
       }
     }
     pf_h[idx] = h;
@@ -1556,16 +1820,12 @@ static void* mt_ht_shard_worker(void* arg) {
     u32 oh = pf_h[idx];
     u32 oid = pf_id[idx];
     u32 oslot = oh & mask;
-    if (__builtin_expect(oslot == 0x3FFFFFFu, 0)) {
-      ht_shard_push_ovf(a, oh, oid);
+    u32 htag = oh & 0xFC000000u;
+    while (oslot < send && ht[oslot] != 0u) oslot++;
+    if (__builtin_expect(oslot < send, 1)) {
+      ht[oslot] = htag | oid;
     } else {
-      u32 htag = oh & 0xFC000000u;
-      while (oslot < send && ht[oslot] != 0u) oslot++;
-      if (__builtin_expect(oslot < send, 1)) {
-        ht[oslot] = htag | oid;
-      } else {
-        ht_shard_push_ovf(a, oh, oid);
-      }
+      ht_shard_push_ovf(a, oh, oid);
     }
   }
   return NULL;
@@ -1576,7 +1836,7 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
   if (n_ent == 0u) return 1;
 
   u32 mask = 0x3FFFFu;
-  while (mask < 0x3FFFFFFu && (size_t)(mask - (mask >> 2)) <= n_ent) {
+  while (mask < EXPR_HT_MAX_MASK && (size_t)(mask - (mask >> 2)) <= n_ent) {
     mask = (mask << 1) | 1u;
   }
   w2c_lean__kernel__wasi_par_set_expr_ht_mask(st->inst, mask);
@@ -1599,9 +1859,7 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
     args[s].shard_id = (u32)s;
     args[s].shard_shift = shard_shift;
     args[s].shard_start = (u32)s * shard_slots;
-    args[s].shard_end = (s == n_shards - 1 && mask == 0x3FFFFFFu)
-                            ? 0x3FFFFFFu
-                            : ((u32)(s + 1) * shard_slots);
+    args[s].shard_end = (u32)(s + 1) * shard_slots;
   }
 
   for (int s = 1; s < n_shards; ++s) {
@@ -1621,11 +1879,9 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
       u32 h = args[s].ovf[k].h;
       u32 id = args[s].ovf[k].id;
       u32 slot = h & mask;
-      if (slot == 0x3FFFFFFu) slot = 0u;
       u32 htag = h & 0xFC000000u;
       while (ht[slot] != 0u) {
         slot = (slot + 1u) & mask;
-        if (slot == 0x3FFFFFFu) slot = 0u;
       }
       ht[slot] = htag | id;
     }
@@ -1638,17 +1894,6 @@ static int mt_build_expr_ht_sharded(ParPass1* st, CExprState* cs, int jobs) {
   return 1;
 }
 
-typedef struct {
-  uint8_t* mem;
-  u32 expr_cnt;
-  u32 name_cnt;
-  u32 decl_cnt;
-  u32* deferred_items;
-  size_t n_decls;
-} PrecheckArg;
-
-static void* c_precheck_thread(void* arg);
-
 static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int jobs) {
   if (file_size == 0u) return 1;
 
@@ -1656,7 +1901,9 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   memset(&cs, 0, sizeof(cs));
   cs.mem = st->mem->data;
   cs.expr_map = (u32*)(cs.mem + 0x54000000u);
+  cs.expr_map_hi = (u32*)(cs.mem + 0x3CC00000u);
   cs.name_map = (u32*)(cs.mem + 0x3C000000u);
+  cs.name_map_hi = (u32*)(cs.mem + 0x40400000u);
   cs.lvl_map = (u32*)(cs.mem + 0x3C800000u);
   cs.expr_ht = (u32*)(cs.mem + 0x44000000u);
   cs.name_ht = (u32*)(cs.mem + 0x04000000u);
@@ -1664,20 +1911,30 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
   cs.expr_arena = cs.mem + 0x06800000u;
   cs.lp_bits = cs.mem + LP_BITS_BASE;
   cs.lvl_has_lp = cs.mem + 0x37400000u;
-  cs.meta = (uint8_t*)malloc((size_t)EXPR_SEG1_MAX);
-  if (!cs.meta) {
+  cs.mdep = (MetaDep*)malloc((size_t)EXPR_SEG2_MAX * sizeof(MetaDep));
+  cs.name_to_decl = (u32*)calloc((size_t)(NAME_SEG0_MAX + (NAME_SEG1_MAX - NAME_SEG1_BASE)), sizeof(u32));
+  cs.lvl_lm = (u32*)calloc(1048576u, sizeof(u32));
+  if (!cs.mdep || !cs.name_to_decl || !cs.lvl_lm) {
+    free(cs.mdep);
+    free(cs.name_to_decl);
+    free(cs.lvl_lm);
     st->err_code = 1u;
     return 0;
   }
-  cs.meta[0] = 0u;
+  cs.mdep[0].dep_lp = 0u;
+  cs.mdep[0].meta = 0u;
   cs.meta_synced_cnt = 1u;
+  cs.decl_synced_cnt = 1u;
+  cs.lvl_synced_cnt = 1u;
   c_reload_state(st, &cs);
 
   /* Split mmap'd file into ~4 MiB newline-aligned slices */
   size_t max_slices = (file_size / MT_CHUNK_BYTES) + 4u;
   MtByteSlice* slices = (MtByteSlice*)malloc(max_slices * sizeof(MtByteSlice));
   if (!slices) {
-    free(cs.meta);
+    free(cs.mdep);
+    free(cs.name_to_decl);
+    free(cs.lvl_lm);
     st->err_code = 1u;
     return 0;
   }
@@ -1697,7 +1954,9 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
       MtByteSlice* ns = (MtByteSlice*)realloc(slices, max_slices * sizeof(MtByteSlice));
       if (!ns) {
         free(slices);
-        free(cs.meta);
+        free(cs.mdep);
+        free(cs.name_to_decl);
+        free(cs.lvl_lm);
         st->err_code = 1u;
         return 0;
       }
@@ -1780,33 +2039,59 @@ static int par_pass1_mt(ParPass1* st, const uint8_t* data, size_t file_size, int
     c_sync_state(st, &cs);
     c_reload_state(st, &cs);
     uint64_t ht_t0 = st->prof ? monotonic_ns() : 0u;
-    /* Overlap O(1) decl-acyclicity precheck with parallel Expr HT build (100% disjoint memory!) */
-    PrecheckArg pa;
-    pthread_t pre_tid;
-    int pre_started = 0;
+    /* Tag deferred declarations O(n_decls) using live-computed dep_lp[] (takes ~2ms!) */
     if (st->deferred.len >= 256u && cs.expr_cnt > 1u) {
-      pa.mem = cs.mem;
-      pa.expr_cnt = cs.expr_cnt;
-      pa.name_cnt = cs.name_cnt;
-      pa.decl_cnt = w2c_lean__kernel__wasi_par_get_decl_cnt(st->inst);
-      pa.deferred_items = st->deferred.items;
-      pa.n_decls = st->deferred.len;
-      if (pthread_create(&pre_tid, NULL, c_precheck_thread, &pa) == 0) {
-        pre_started = 1;
+      const uint8_t* decl_arena = cs.mem + 0x32800000u;
+      const MetaDep* mdep = cs.mdep;
+      const u32* lp_names = cs.lp_names;
+      const u32 n_lp = cs.n_lp;
+      u32* items = st->deferred.items;
+      size_t n_decls = st->deferred.len;
+      for (size_t i = 0; i < n_decls; ++i) {
+        u32 did = items[i];
+        const u32* dn = (const u32*)(decl_arena + (size_t)did * 64u);
+        u32 kind = dn[0];
+        u32 ty = dn[4], val = dn[5];
+        u32 flags = 0u;
+        if (ty < cs.expr_cnt && val < cs.expr_cnt) {
+          u32 vty = mdep[ty].dep_lp, vval = mdep[val].dep_lp;
+          if (kind != 2u && (vty & 0xFFFFFu) < did && (vval & 0xFFFFFu) < did) {
+            flags |= 0x80000000u; /* skip_decls_lt */
+          }
+          u32 need = (vty | vval) & 0xFFF00000u;
+          if ((need & 0x80000000u) == 0u) {
+            if (need == 0u) {
+              flags |= 0x40000000u; /* skip_lparams_ok */
+            } else {
+              u32 lp_off = dn[2], lp_len = dn[3];
+              u32 allow = 0u;
+              const u32* lps = (const u32*)(cs.mem + lp_off);
+              for (u32 j = 0u; j < lp_len; ++j) {
+                u32 pnm = lps[j];
+                for (u32 k = 0u; k < n_lp; ++k) {
+                  if (lp_names[k] == pnm) { allow |= (1u << (20u + k)); break; }
+                }
+              }
+              if ((need & ~allow) == 0u) {
+                flags |= 0x40000000u; /* skip_lparams_ok */
+              }
+            }
+          }
+        }
+        items[i] = did | flags;
       }
     }
     if (!mt_build_expr_ht_sharded(st, &cs, jobs)) {
       ok = 0;
-    }
-    if (pre_started) {
-      pthread_join(pre_tid, NULL);
     }
     if (st->prof) {
       st->ns_ht_build = monotonic_ns() - ht_t0;
     }
   }
 
-  free(cs.meta);
+  free(cs.mdep);
+  free(cs.name_to_decl);
+  free(cs.lvl_lm);
   free(cs.non_app);
   return ok;
 }
@@ -1839,218 +2124,6 @@ static inline size_t claim_guided_chunk(
       return cur;
     }
   }
-}
-
-static void c_precheck_decls_lt_raw(
-    uint8_t* mem,
-    u32 expr_cnt,
-    u32 name_cnt,
-    u32 decl_cnt,
-    u32* deferred_items,
-    size_t n_decls) {
-  if (n_decls < 256u || expr_cnt <= 1u || name_cnt <= 1u || decl_cnt <= 1u) return;
-
-  u32* name_to_decl = (u32*)calloc((size_t)name_cnt, sizeof(u32));
-  /* Single packed u32 array: bits 0..19 = max_dep (0xFFFFF sentinel), bits 20..31 = 11-bit lp_mask + bit31 ovf */
-  u32* dep_lp = (u32*)malloc((size_t)EXPR_SEG1_MAX * sizeof(u32));
-  if (!name_to_decl || !dep_lp) {
-    free(name_to_decl);
-    free(dep_lp);
-    return;
-  }
-
-  /* Build 11-bit Level.Param bitmask table (shifted to bits 20..31) across all levels in 0x05000000 */
-  const u32* lvl_arena = (const u32*)(mem + 0x05000000u);
-  u32 level_cnt = 1u;
-  while (level_cnt < 1048574u && lvl_arena[(size_t)level_cnt * 4u + 3u] != 0u) {
-    level_cnt++;
-  }
-  u32 lp_names[11];
-  u32 n_lp = 0u;
-  u32* lvl_lm = (u32*)calloc((size_t)level_cnt, sizeof(u32));
-  if (lvl_lm) {
-    for (u32 l = 1u; l < level_cnt; ++l) {
-      const u32* ln = lvl_arena + (size_t)l * 4u;
-      u32 tag = ln[0];
-      if (tag == 1u) {
-        u32 a = ln[1];
-        lvl_lm[l] = (a < l) ? lvl_lm[a] : 0x80000000u;
-      } else if (tag == 2u || tag == 3u) {
-        u32 a = ln[1], b = ln[2];
-        lvl_lm[l] = (a < l && b < l) ? (lvl_lm[a] | lvl_lm[b]) : 0x80000000u;
-      } else if (tag == 4u) {
-        u32 nm = ln[1];
-        u32 bit = 0x80000000u;
-        for (u32 k = 0u; k < n_lp; ++k) {
-          if (lp_names[k] == nm) { bit = 1u << (20u + k); break; }
-        }
-        if (bit == 0x80000000u && n_lp < 11u) {
-          lp_names[n_lp] = nm;
-          bit = 1u << (20u + n_lp);
-          n_lp++;
-        }
-        lvl_lm[l] = bit;
-      }
-    }
-  }
-
-  const uint8_t* decl_arena = mem + 0x32800000u;
-  const uint8_t* name_arena = mem + 0x02000000u;
-  u32 nat_d = 0u;
-  u32 str_d = 0u;
-  for (u32 d = 1u; d < decl_cnt; ++d) {
-    const u32* dn = (const u32*)(decl_arena + (size_t)d * 64u);
-    u32 nm = dn[1];
-    if (nm < name_cnt) {
-      name_to_decl[nm] = d;
-      if (nat_d == 0u || str_d == 0u) {
-        const u32* nn = (const u32*)(name_arena + (size_t)nm * 16u);
-        if (nn[0] == 1u && nn[1] == 0u) {
-          u32 soff = nn[2];
-          u32 slen = read_u32_le(mem + soff);
-          if (slen == 3u && memcmp(mem + soff + 4u, "Nat", 3) == 0) nat_d = d;
-          else if (slen == 6u && memcmp(mem + soff + 4u, "String", 6) == 0) str_d = d;
-        }
-      }
-    }
-  }
-
-  dep_lp[0] = 0u;
-  const uint8_t* expr_arena = mem + 0x06800000u;
-  const uint8_t* lp_bits = mem + LP_BITS_BASE;
-  for (u32 id = 1u; id < expr_cnt; ++id) {
-    if (__builtin_expect(id == EXPR_SEG0_MAX, 0)) {
-      id = EXPR_SEG1_BASE;
-      if (id >= expr_cnt) break;
-    }
-    const u32* e = (const u32*)(expr_arena + (size_t)id * 32u);
-    u32 tag = e[0];
-    u32 m;
-    u32 lm = 0u;
-    if (__builtin_expect(tag >= 4u && tag <= 6u, 1)) {
-      u32 c0 = (tag == 4u) ? e[1] : e[2];
-      u32 c1 = (tag == 4u) ? e[2] : e[3];
-      if (__builtin_expect(c0 < id && c1 < id, 1)) {
-        u32 v0 = dep_lp[c0], v1 = dep_lp[c1];
-        u32 m0 = v0 & 0xFFFFFu, m1 = v1 & 0xFFFFFu;
-        m = (m0 >= m1) ? m0 : m1;
-        lm = (v0 | v1) & 0xFFF00000u;
-      } else {
-        m = 0xFFFFFu;
-        lm = 0x80000000u;
-      }
-    } else if (tag == 3u) {
-      u32 nm = e[1];
-      u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
-      m = (d && d < 0xFFFFFu) ? d : 0xFFFFFu;
-      if (((lp_bits[id >> 3] >> (id & 7u)) & 1) != 0) {
-        if (lvl_lm) {
-          u32 loff = e[2], llen = e[3];
-          const u32* ls = (const u32*)(mem + loff);
-          for (u32 k = 0u; k < llen; ++k) {
-            u32 lv = ls[k];
-            lm |= (lv < level_cnt) ? lvl_lm[lv] : 0x80000000u;
-          }
-        } else {
-          lm = 0x80000000u;
-        }
-      }
-    } else if (tag <= 2u) {
-      m = 0u;
-      if (tag == 2u && (((lp_bits[id >> 3] >> (id & 7u)) & 1) != 0)) {
-        u32 lv = e[1];
-        lm = (lvl_lm && lv < level_cnt) ? lvl_lm[lv] : 0x80000000u;
-      }
-    } else if (tag == 7u) {
-      u32 b = e[2], c = e[3], d = e[4];
-      if (b < id && c < id && d < id) {
-        u32 vb = dep_lp[b], vc = dep_lp[c], vd = dep_lp[d];
-        u32 mb = vb & 0xFFFFFu, mc = vc & 0xFFFFFu, md = vd & 0xFFFFFu;
-        m = (mb >= mc) ? mb : mc;
-        if (md > m) m = md;
-        lm = (vb | vc | vd) & 0xFFF00000u;
-      } else {
-        m = 0xFFFFFu;
-        lm = 0x80000000u;
-      }
-    } else if (tag == 8u) {
-      m = (nat_d && nat_d < 0xFFFFFu) ? nat_d : 0xFFFFFu;
-    } else if (tag == 9u) {
-      m = (str_d && str_d < 0xFFFFFu) ? str_d : 0xFFFFFu;
-    } else if (tag == 10u) {
-      u32 nm = e[1], c = e[3];
-      u32 d = (nm < name_cnt) ? name_to_decl[nm] : 0u;
-      if (d && d < 0xFFFFFu && c < id) {
-        u32 vc = dep_lp[c];
-        u32 mc = vc & 0xFFFFFu;
-        m = (d >= mc) ? d : mc;
-        lm = vc & 0xFFF00000u;
-      } else {
-        m = 0xFFFFFu;
-        lm = 0x80000000u;
-      }
-    } else if (tag == 11u) {
-      u32 a = e[1];
-      if (a < id) {
-        u32 va = dep_lp[a];
-        m = va & 0xFFFFFu;
-        lm = va & 0xFFF00000u;
-      } else {
-        m = 0xFFFFFu;
-        lm = 0x80000000u;
-      }
-    } else {
-      m = 0xFFFFFu;
-      lm = 0x80000000u;
-    }
-    dep_lp[id] = m | lm;
-  }
-
-  for (size_t i = 0; i < n_decls; ++i) {
-    u32 did = deferred_items[i];
-    const u32* dn = (const u32*)(decl_arena + (size_t)did * 64u);
-    u32 kind = dn[0];
-    u32 ty = dn[4], val = dn[5];
-    u32 flags = 0u;
-    if (ty < expr_cnt && val < expr_cnt) {
-      u32 vty = dep_lp[ty], vval = dep_lp[val];
-      if (kind != 2u && (vty & 0xFFFFFu) < did && (vval & 0xFFFFFu) < did) {
-        flags |= 0x80000000u; /* skip_decls_lt */
-      }
-      if (lvl_lm) {
-        u32 need = (vty | vval) & 0xFFF00000u;
-        if ((need & 0x80000000u) == 0u) {
-          if (need == 0u) {
-            flags |= 0x40000000u; /* skip_lparams_ok */
-          } else {
-            u32 lp_off = dn[2], lp_len = dn[3];
-            u32 allow = 0u;
-            const u32* lps = (const u32*)(mem + lp_off);
-            for (u32 j = 0u; j < lp_len; ++j) {
-              u32 pnm = lps[j];
-              for (u32 k = 0u; k < n_lp; ++k) {
-                if (lp_names[k] == pnm) { allow |= (1u << (20u + k)); break; }
-              }
-            }
-            if ((need & ~allow) == 0u) {
-              flags |= 0x40000000u; /* skip_lparams_ok */
-            }
-          }
-        }
-      }
-    }
-    deferred_items[i] = did | flags;
-  }
-
-  free(lvl_lm);
-  free(name_to_decl);
-  free(dep_lp);
-}
-
-static void* c_precheck_thread(void* arg) {
-  PrecheckArg* a = (PrecheckArg*)arg;
-  c_precheck_decls_lt_raw(a->mem, a->expr_cnt, a->name_cnt, a->decl_cnt, a->deferred_items, a->n_decls);
-  return NULL;
 }
 
 static u32 run_worker(
@@ -2200,7 +2273,7 @@ static int run_parallel(w2c_lean__kernel__wasi* inst, wasm_rt_memory_t* mem, int
       if (sb.st_size > 16 * 1024 * 1024) {
         uint64_t est_exprs = (uint64_t)sb.st_size / 50ULL;
         u32 expr_mask = 0x3FFFFu;
-        while (expr_mask < 0x3FFFFFFu && (uint64_t)(expr_mask - (expr_mask >> 2)) <= est_exprs) {
+        while (expr_mask < EXPR_HT_MAX_MASK && (uint64_t)(expr_mask - (expr_mask >> 2)) <= est_exprs) {
           expr_mask = (expr_mask << 1) | 1u;
         }
         uint64_t est_names = (uint64_t)sb.st_size / 500ULL;
