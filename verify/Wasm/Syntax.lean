@@ -20,17 +20,22 @@ inductive Instr where
   | br (depth : Nat)
   | brIf (depth : Nat)
   | call (funcIdx : Nat)
+  | callIndirect (typeIdx : Nat) (tableIdx : Nat)
   | localGet (idx : Nat)
   | localSet (idx : Nat)
   | localTee (idx : Nat)
   | globalGet (idx : Nat)
   | globalSet (idx : Nat)
   | i32Load (align : Nat) (offset : UInt32)
+  | i64Load (align : Nat) (offset : UInt32)
   | i32Load8U (align : Nat) (offset : UInt32)
   | i32Store (align : Nat) (offset : UInt32)
+  | i64Store (align : Nat) (offset : UInt32)
   | i32Store8 (align : Nat) (offset : UInt32)
   | memoryCopy
+  | memoryFill
   | i32Const (val : UInt32)
+  | i64Const (val : UInt64)
   | i32Eqz
   | i32Eq
   | i32Ne
@@ -42,6 +47,8 @@ inductive Instr where
   | i32LeU
   | i32GeS
   | i32GeU
+  | i64Eq
+  | i64Ne
   | i32Add
   | i32Sub
   | i32Mul
@@ -51,6 +58,9 @@ inductive Instr where
   | i32Shl
   | i32ShrS
   | i32ShrU
+  | i64Or
+  | i64Shl
+  | i64ExtendI32U
   | block (bt : BlockType) (body : List Instr)
   | loop (bt : BlockType) (body : List Instr)
   | ifElse (bt : BlockType) (thenBody : List Instr) (elseBody : List Instr)

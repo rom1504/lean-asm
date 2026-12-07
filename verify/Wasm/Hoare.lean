@@ -56,12 +56,14 @@ theorem byteEval_mono_aux (env : ModuleEnv) :
       cases instr with
       | nop | unreachable | drop | select | ret | br _ | brIf _
       | localGet _ | localSet _ | localTee _ | globalGet _ | globalSet _
-      | i32Const _ | i32Load _ _ | i32Load8U _ _ | i32Store _ _ | i32Store8 _ _
-      | memoryCopy
+      | i32Const _ | i64Const _
+      | i32Load _ _ | i64Load _ _ | i32Load8U _ _
+      | i32Store _ _ | i64Store _ _ | i32Store8 _ _
+      | memoryCopy | memoryFill
       | i32Eqz | i32Eq | i32Ne | i32LtS | i32LtU | i32GtS | i32GtU
-      | i32LeS | i32LeU | i32GeS | i32GeU
+      | i32LeS | i32LeU | i32GeS | i32GeU | i64Eq | i64Ne
       | i32Add | i32Sub | i32Mul | i32And | i32Or | i32Xor
-      | i32Shl | i32ShrS | i32ShrU =>
+      | i32Shl | i32ShrS | i32ShrU | i64Or | i64Shl | i64ExtendI32U =>
         simpa only [byteEvalInstr] using h
       | block bt body =>
         simp only [byteEvalInstr] at h ⊢
@@ -120,6 +122,33 @@ theorem byteEval_mono_aux (env : ModuleEnv) :
                 rw [hc] at h
                 rw [ihIs body.instrs calleeSt cc resSt k hfk hc]
                 exact h
+      | callIndirect _ tableIdx =>
+        simp only [byteEvalInstr] at h ⊢
+        cases hstk : st.stack with
+        | nil => rw [hstk] at h; cases h
+        | cons slot stkAfterSlot =>
+          rw [hstk] at h; dsimp only at h ⊢
+          cases henv : env (tableSlotKey tableIdx slot.toNat) with
+          | none => rw [henv] at h; cases h
+          | some spec =>
+            rw [henv] at h; dsimp only at h ⊢
+            cases hdec : Decode.decodeBody spec.rawBytes with
+            | none => rw [hdec] at h; cases h
+            | some body =>
+              rw [hdec] at h; dsimp only at h ⊢
+              cases hpop : popArgs spec.numParams stkAfterSlot with
+              | none => rw [hpop] at h; cases h
+              | some p =>
+                rw [hpop] at h; dsimp only at h ⊢
+                let calleeSt : ByteState := {
+                  locals := initLocals p.1, globals := st.globals, mem := st.mem, stack := []
+                }
+                cases hc : byteEvalInstrs env f body.instrs calleeSt with
+                | trap _ => rw [hc] at h; cases h
+                | ok cc resSt =>
+                  rw [hc] at h
+                  rw [ihIs body.instrs calleeSt cc resSt k hfk hc]
+                  exact h
     · intro instrs st ctrl st' f' hle h
       obtain ⟨k, rfl⟩ : ∃ k, f' = k + 1 := ⟨f' - 1, by omega⟩
       have hfk : f ≤ k := by omega
@@ -277,6 +306,20 @@ theorem ByteMem.store8_sizeBytes {m m' : ByteMem} {addr val : UInt32}
 theorem ByteMem.copyBytes_sizeBytes {m m' : ByteMem} {dst src len : UInt32}
     (h : m.copyBytes dst src len = some m') : m'.sizeBytes = m.sizeBytes := by
   unfold ByteMem.copyBytes at h; split at h <;> cases h; rfl
+
+theorem ByteMem.fillBytes_sizeBytes {m m' : ByteMem} {dst val len : UInt32}
+    (h : m.fillBytes dst val len = some m') : m'.sizeBytes = m.sizeBytes := by
+  unfold ByteMem.fillBytes at h; split at h <;> cases h; rfl
+
+theorem ByteMem.load64_eq_some_read64 {m : ByteMem} {addr : UInt32}
+    (h : addr.toNat + 8 ≤ m.sizeBytes) :
+    m.load64 addr = some (m.read64 addr) := by
+  unfold ByteMem.load64 ByteMem.inBounds64
+  simp [h]
+
+theorem ByteMem.store64_sizeBytes {m m' : ByteMem} {addr : UInt32} {val : UInt64}
+    (h : m.store64 addr val = some m') : m'.sizeBytes = m.sizeBytes := by
+  unfold ByteMem.store64 at h; split at h <;> cases h; rfl
 
 theorem effectiveAddr_zero (base : UInt32) : effectiveAddr base 0 = some base := by
   unfold effectiveAddr
@@ -913,6 +956,106 @@ theorem hoare_memory_copy {env} (Q : StatePred) :
   rintro ⟨l, g, m, stk⟩ ⟨len, src, dst, rest, rfl, hdst, hsrc, hq⟩
   exact wp_memoryCopy hdst hsrc (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
 
+theorem wp_memoryFill {env is locals globals mem len val dst rest Q}
+    (hdst : dst.toNat + len.toNat ≤ mem.sizeBytes)
+    (h : ∀ m', mem.fillBytes dst val len = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
+    WasmWP env (.memoryFill :: is) ⟨locals, globals, mem, len :: val :: dst :: rest⟩ Q := by
+  have hfl : ∃ m', mem.fillBytes dst val len = some m' := by
+    unfold ByteMem.fillBytes; simp [hdst]
+  obtain ⟨m', hm'⟩ := hfl
+  apply wp_step_normal _ (h m' hm')
+  intro f
+  simp only [byteEvalInstr, hm']
+
+theorem hoare_memory_fill {env} (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ len val dst rest, st.stack = len :: val :: dst :: rest ∧
+        dst.toNat + len.toNat ≤ st.mem.sizeBytes ∧
+        ∀ m', st.mem.fillBytes dst val len = some m' → Q { st with mem := m', stack := rest })
+      [.memoryFill] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨len, val, dst, rest, rfl, hdst, hq⟩
+  exact wp_memoryFill hdst (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
+
+-- Core `i64` WP & Hoare rules (2-word `(lo, hi)` representation on `ByteState.stack`)
+
+theorem wp_i64Const {env v is locals globals mem stk Q}
+    (h : WasmWP env is ⟨locals, globals, mem, u64Lo v :: u64Hi v :: stk⟩ Q) :
+    WasmWP env (.i64Const v :: is) ⟨locals, globals, mem, stk⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64ExtendI32U {env is locals globals mem a rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, a :: (0 : UInt32) :: rest⟩ Q) :
+    WasmWP env (.i64ExtendI32U :: is) ⟨locals, globals, mem, a :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64Or {env is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, (aLo ||| bLo) :: (aHi ||| bHi) :: rest⟩ Q) :
+    WasmWP env (.i64Or :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64Shl {env is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem,
+      u64Lo (u64OfHalves aLo aHi <<< (u64OfHalves bLo bHi &&& 63)) ::
+      u64Hi (u64OfHalves aLo aHi <<< (u64OfHalves bLo bHi &&& 63)) :: rest⟩ Q) :
+    WasmWP env (.i64Shl :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64Eq {env is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (aLo == bLo && aHi == bHi) :: rest⟩ Q) :
+    WasmWP env (.i64Eq :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64Ne {env is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : WasmWP env is ⟨locals, globals, mem, boolToU32 (aLo != bLo || aHi != bHi) :: rest⟩ Q) :
+    WasmWP env (.i64Ne :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  wp_step_normal (fun _ => rfl) h
+
+theorem wp_i64Load {env align off is locals globals mem base rest ea Q}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 8 ≤ mem.sizeBytes)
+    (h : WasmWP env is ⟨locals, globals, mem, u64Lo (mem.read64 ea) :: u64Hi (mem.read64 ea) :: rest⟩ Q) :
+    WasmWP env (.i64Load align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  apply wp_step_normal _ h
+  intro f
+  simp only [byteEvalInstr, heff, ByteMem.load64_eq_some_read64 hbounds]
+
+theorem wp_i64Store {env align off is locals globals mem lo hi base rest ea Q}
+    (heff : effectiveAddr base off = some ea)
+    (hbounds : ea.toNat + 8 ≤ mem.sizeBytes)
+    (h : ∀ m', mem.store64 ea (u64OfHalves lo hi) = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
+    WasmWP env (.i64Store align off :: is) ⟨locals, globals, mem, lo :: hi :: base :: rest⟩ Q := by
+  have hst : ∃ m', mem.store64 ea (u64OfHalves lo hi) = some m' := by
+    unfold ByteMem.store64 ByteMem.inBounds64; simp [hbounds]
+  obtain ⟨m', hm'⟩ := hst
+  apply wp_step_normal _ (h m' hm')
+  intro f
+  simp only [byteEvalInstr, heff, hm']
+
+theorem hoare_i64_const {env} (v : UInt64) (Q : StatePred) :
+    WasmTriple env (fun st => Q { st with stack := u64Lo v :: u64Hi v :: st.stack })
+      [.i64Const v] (NormalPost Q) :=
+  fun ⟨_, _, _, _⟩ hq => wp_i64Const (wp_nil ⟨rfl, hq⟩)
+
+theorem hoare_i64_load {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ base rest ea, st.stack = base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 8 ≤ st.mem.sizeBytes ∧
+        Q { st with stack := u64Lo (st.mem.read64 ea) :: u64Hi (st.mem.read64 ea) :: rest })
+      [.i64Load align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i64Load heff hbounds (wp_nil ⟨rfl, hq⟩)
+
+theorem hoare_i64_store {env} (align : Nat) (off : UInt32) (Q : StatePred) :
+    WasmTriple env
+      (fun st => ∃ lo hi base rest ea, st.stack = lo :: hi :: base :: rest ∧
+        effectiveAddr base off = some ea ∧
+        ea.toNat + 8 ≤ st.mem.sizeBytes ∧
+        ∀ m', st.mem.store64 ea (u64OfHalves lo hi) = some m' → Q { st with mem := m', stack := rest })
+      [.i64Store align off] (NormalPost Q) := by
+  rintro ⟨l, g, m, stk⟩ ⟨lo, hi, base, rest, ea, rfl, heff, hbounds, hq⟩
+  exact wp_i64Store heff hbounds (fun m' hm' => wp_nil ⟨rfl, hq m' hm'⟩)
+
 -- =============================================================================
 -- 7. Control Flow WP & Hoare Rules (`ret`, `br`, `br_if`, `if`, `block`, `loop`)
 -- =============================================================================
@@ -1387,6 +1530,20 @@ theorem Modifies.copyBytes {W : ByteRegion} {G : GlobalSet}
     Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m', stk2⟩ := by
   refine ⟨ByteMem.copyBytes_sizeBytes hcp, fun a ha => ?_, fun _ _ => rfl⟩
   apply ByteMem.read8_copyBytes_disjoint hcp
+  by_cases hlt : a.toNat < dst.toNat
+  · exact Or.inl hlt
+  · by_cases hge : dst.toNat + len.toNat ≤ a.toNat
+    · exact Or.inr hge
+    · exact False.elim (ha (hW a.toNat (by omega) (by omega)))
+
+theorem Modifies.fillBytes {W : ByteRegion} {G : GlobalSet}
+    {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m m' : ByteMem} {stk1 stk2 : List UInt32}
+    {dst val len : UInt32}
+    (hfl : m.fillBytes dst val len = some m')
+    (hW : ∀ a, dst.toNat ≤ a → a < dst.toNat + len.toNat → W a) :
+    Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, g, m', stk2⟩ := by
+  refine ⟨ByteMem.fillBytes_sizeBytes hfl, fun a ha => ?_, fun _ _ => rfl⟩
+  apply ByteMem.read8_fillBytes_disjoint hfl
   by_cases hlt : a.toNat < dst.toNat
   · exact Or.inl hlt
   · by_cases hge : dst.toNat + len.toNat ≤ a.toNat

@@ -93,5 +93,16 @@ import Verify
 #print axioms Wasm.Hoare.hoare_frame
 #print axioms Wasm.Hoare.hoare_loop
 #print axioms Wasm.Hoare.byteExecRaw_partial_of_triple
+#print axioms Wasm.Hoare.hoare_memory_fill
 #print axioms Proofs.VCGDemo.aux_alloc_preserves_canaries
 #print axioms Proofs.VCGDemo.chk_is_closed_byteExecRaw_partial
+#print axioms Proofs.DeclAlloc.chk_decl_alloc_sound
+#print axioms Proofs.DeclAlloc.whnf_eval_fast_sound
+#print axioms VerticalSoundnessF2.chk_decl_alloc_contract_discharged
+#print axioms VerticalSoundnessF2.whnf_eval_contract_discharged
+#print axioms VerticalSoundnessF2.add_axiom_f2_sound_zero_contract
+#print axioms VerticalSoundnessF2.add_def_f2_sound_zero_contract
+#print axioms VerticalSoundnessF2.add_thm_f2_sound_zero_contract
+#print axioms Proofs.LevelOrder.LevelOrderEnv.ofBytecode
+#print axioms Proofs.ParAcyclicity.par_expr_decls_lt_full_sound
+#print axioms Proofs.ParAcyclicity.eval_env_find_bytecode_sound
