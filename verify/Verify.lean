@@ -27,6 +27,7 @@ import Proofs.InitValid
 import Proofs.VerticalLeaf
 import Proofs.VerticalMid
 import Proofs.ArenaAlloc
+import Proofs.SubstRec
 import VerticalSoundness
 import Proofs.VerticalF2
 import Proofs.VerticalF2Entry
