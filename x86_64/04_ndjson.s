@@ -3038,38 +3038,7 @@ p1_parse_chunk_sse2:
     add     rsi, 8
     P1_U32  .Lp1_fallback
     mov     r9d, eax                            # type (b)
-    lea     rax, [rsi + 9]
-    cmp     rax, r12
-    ja      .Lp1_fallback
-    cmp     dword ptr [rsi], 0x69222C7D         # },"i
-    jne     .Lp1_fallback
-    cmp     word ptr [rsi + 4], 0x2265          # e"
-    jne     .Lp1_fallback
-    cmp     byte ptr [rsi + 6], ':'
-    jne     .Lp1_fallback
-    add     rsi, 7
-    P1_U32  .Lp1_fallback
-    mov     ebp, eax                            # ie (id)
-    cmp     rsi, r12
-    jae     .Lp1_fallback
-    cmp     byte ptr [rsi], '}'
-    jne     .Lp1_fallback
-    inc     rsi
-    cmp     rsi, r12
-    je      .Lp1_bind_emit
-    cmp     byte ptr [rsi], 10
-    jne     .Lp1_fallback
-    inc     rsi
-.Lp1_bind_emit:
-    mov     byte ptr [rdi + 0], r11b
-    mov     byte ptr [rdi + 1], r10b
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    mov     dword ptr [rdi + 12], r9d
-    mov     dword ptr [rdi + 16], r14d
-    add     rdi, 32
-    inc     r15
-    jmp     .Lp1_line
+    jmp     .Lp1_ie_close_emit                  # },"ie":<ebp>}\n + emit
 
 .Lp1_try_i:
     movzx   eax, byte ptr [rbx + 3]
@@ -3186,25 +3155,13 @@ p1_parse_chunk_sse2:
     add     rsi, 7
     P1_U32_C .Lp1_fallback
     mov     r8d, eax                            # pre (a)
-    lea     rax, [rsi + 2]
-    cmp     rax, r12
-    ja      .Lp1_fallback
-    cmp     word ptr [rsi], 0x7D7D              # }}
-    jne     .Lp1_fallback
-    add     rsi, 2
     cmp     rsi, r12
-    je      .Lp1_num_emit
-    cmp     byte ptr [rsi], 10
+    jae     .Lp1_fallback
+    cmp     byte ptr [rsi], '}'                 # inner '}'
     jne     .Lp1_fallback
     inc     rsi
-.Lp1_num_emit:
-    mov     byte ptr [rdi + 0], P1_REC_IN_NUM
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    mov     dword ptr [rdi + 12], r9d
-    add     rdi, 32
-    inc     r15
-    jmp     .Lp1_line
+    mov     r11d, P1_REC_IN_NUM
+    jmp     .Lp1_close_emit
 
 .Lp1_try_const:
     # {"const":{"name":<A>,"us":[...]},"ie":<ID>} (0, 1, or 2 levels fast path!)
@@ -3256,6 +3213,8 @@ p1_parse_chunk_sse2:
     mov     r11d, P1_REC_CONST_2
 .Lp1_const_us_end:
     inc     rsi                                 # skip ']'
+.Lp1_ie_close_emit:
+    # Shared tail: },"ie":<ebp>}\n + emit (r11b, r10b, ebp, r8d, r9d, r14d)
     lea     rax, [rsi + 9]
     cmp     rax, r12
     ja      .Lp1_fallback
@@ -3268,18 +3227,21 @@ p1_parse_chunk_sse2:
     add     rsi, 7
     P1_U32_C .Lp1_fallback
     mov     ebp, eax                            # ie (id)
+.Lp1_close_emit:
+    # Shared tail: }\n + emit (r11b, r10b, ebp, r8d, r9d, r14d)
     cmp     rsi, r12
     jae     .Lp1_fallback
     cmp     byte ptr [rsi], '}'
     jne     .Lp1_fallback
     inc     rsi
     cmp     rsi, r12
-    je      .Lp1_const_emit
+    je      .Lp1_do_emit
     cmp     byte ptr [rsi], 10
     jne     .Lp1_fallback
     inc     rsi
-.Lp1_const_emit:
+.Lp1_do_emit:
     mov     byte ptr [rdi + 0], r11b
+    mov     byte ptr [rdi + 1], r10b
     mov     dword ptr [rdi + 4], ebp
     mov     dword ptr [rdi + 8], r8d
     mov     dword ptr [rdi + 12], r9d
@@ -3289,44 +3251,13 @@ p1_parse_chunk_sse2:
     jmp     .Lp1_line
 
 .Lp1_try_bvar:
-    # {"bvar":<A>,"ie":<ID>}
     mov     rax, 0x3A2272617662227B             # {"bvar":
-    cmp     [rbx], rax
-    jne     .Lp1_fallback
-    lea     rsi, [rbx + 8]
-    P1_U32_C .Lp1_fallback
-    mov     r8d, eax
-    lea     rax, [rsi + 8]
-    cmp     rax, r12
-    ja      .Lp1_fallback
-    cmp     dword ptr [rsi], 0x6569222C         # ,"ie
-    jne     .Lp1_fallback
-    cmp     word ptr [rsi + 4], 0x3A22          # ":
-    jne     .Lp1_fallback
-    add     rsi, 6
-    P1_U32_C .Lp1_fallback
-    mov     ebp, eax
-    cmp     rsi, r12
-    jae     .Lp1_fallback
-    cmp     byte ptr [rsi], '}'
-    jne     .Lp1_fallback
-    inc     rsi
-    cmp     rsi, r12
-    je      .Lp1_bvar_emit
-    cmp     byte ptr [rsi], 10
-    jne     .Lp1_fallback
-    inc     rsi
-.Lp1_bvar_emit:
-    mov     byte ptr [rdi + 0], P1_REC_BVAR
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    add     rdi, 32
-    inc     r15
-    jmp     .Lp1_line
-
+    mov     r11d, P1_REC_BVAR
+    jmp     .Lp1_try_u32_ie
 .Lp1_try_sort:
-    # {"sort":<A>,"ie":<ID>}
     mov     rax, 0x3A2274726F73227B             # {"sort":
+    mov     r11d, P1_REC_SORT
+.Lp1_try_u32_ie:
     cmp     [rbx], rax
     jne     .Lp1_fallback
     lea     rsi, [rbx + 8]
@@ -3342,23 +3273,7 @@ p1_parse_chunk_sse2:
     add     rsi, 6
     P1_U32_C .Lp1_fallback
     mov     ebp, eax
-    cmp     rsi, r12
-    jae     .Lp1_fallback
-    cmp     byte ptr [rsi], '}'
-    jne     .Lp1_fallback
-    inc     rsi
-    cmp     rsi, r12
-    je      .Lp1_sort_emit
-    cmp     byte ptr [rsi], 10
-    jne     .Lp1_fallback
-    inc     rsi
-.Lp1_sort_emit:
-    mov     byte ptr [rdi + 0], P1_REC_SORT
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    add     rdi, 32
-    inc     r15
-    jmp     .Lp1_line
+    jmp     .Lp1_close_emit
 
 .Lp1_try_il:
     # {"il":<ID>,"succ":<A>} or {"il":<ID>,"param":<A>}
@@ -3374,21 +3289,8 @@ p1_parse_chunk_sse2:
     cmp     [rsi], rax
     jne     .Lp1_il_param
     add     rsi, 8
-    P1_U32_C .Lp1_fallback
-    mov     r8d, eax
-    cmp     rsi, r12
-    jae     .Lp1_fallback
-    cmp     byte ptr [rsi], '}'
-    jne     .Lp1_fallback
-    inc     rsi
-    cmp     rsi, r12
-    je      .Lp1_il_s_emit
-    cmp     byte ptr [rsi], 10
-    jne     .Lp1_fallback
-    inc     rsi
-.Lp1_il_s_emit:
-    mov     byte ptr [rdi + 0], P1_REC_IL_SUCC
-    jmp     .Lp1_il_done
+    mov     r11d, P1_REC_IL_SUCC
+    jmp     .Lp1_il_val
 .Lp1_il_param:
     mov     rax, 0x226D61726170222C             # ,"param"
     cmp     [rsi], rax
@@ -3396,26 +3298,11 @@ p1_parse_chunk_sse2:
     cmp     byte ptr [rsi + 8], ':'
     jne     .Lp1_fallback
     add     rsi, 9
+    mov     r11d, P1_REC_IL_PARAM
+.Lp1_il_val:
     P1_U32_C .Lp1_fallback
     mov     r8d, eax
-    cmp     rsi, r12
-    jae     .Lp1_fallback
-    cmp     byte ptr [rsi], '}'
-    jne     .Lp1_fallback
-    inc     rsi
-    cmp     rsi, r12
-    je      .Lp1_il_p_emit
-    cmp     byte ptr [rsi], 10
-    jne     .Lp1_fallback
-    inc     rsi
-.Lp1_il_p_emit:
-    mov     byte ptr [rdi + 0], P1_REC_IL_PARAM
-.Lp1_il_done:
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    add     rdi, 32
-    inc     r15
-    jmp     .Lp1_line
+    jmp     .Lp1_close_emit
 
 .Lp1_fallback:
     # SSE2 16-byte '\n' scanner from rbx
