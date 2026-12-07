@@ -33,6 +33,8 @@ import Proofs.VerticalF2
 import Proofs.VerticalF2Entry
 import Proofs.DeclAlloc
 import VerticalSoundnessF2
+import Proofs.VerticalF3
+import VerticalSoundnessF3
 import Proofs.VCGDemo
 
 /-!

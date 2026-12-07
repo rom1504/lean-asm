@@ -296,4 +296,86 @@ theorem test_valid_env_polymorphic_id :
         rw [instantiate1_bvar0, instantiate1_closed rfl]
         exact HasType.fvar (d := { fvarId := 1, type := .sort (.param 10), val? := none }) rfl)
 
+-- =============================================================================
+-- 4. S0 Lean4Lean Parity Regression Tests: `eta`, `proofIrrel`, `litNat`, `litStr`
+-- =============================================================================
+
+/-- Sanity lemma for `IsDefEq.eta`: any well-typed function `f : Π (x : A), B` is
+    definitionally equal to its eta-expansion `λ (x : A), (f↑1) x`. -/
+theorem test_eta_expand (env : VEnv) (lctx : VLctx) (n : VName) (A B f : VExpr) (bi : UInt32)
+    (hf : HasType env lctx f (.forallE n A B bi)) :
+    IsDefEq env lctx f (.lam n A (.app (f.liftBVars 0 1) (.bvar 0)) bi) :=
+  IsDefEq.eta hf
+
+/-- Derived kernel eta-equivalence rule (matching `$r2_def_eq_eta`):
+    if `f : Π (x : dom), bodyTy` has no loose BVars, `fid` is fresh in `lctx`, and
+    `b[0 := fvar fid] ≡ f (fvar fid)` in the extended context, then `(λ x : dom, b) ≡ f`. -/
+theorem test_eta_lam_vs_other (env : VEnv) (lctx : VLctx)
+    (n1 n2 fid : VName) (dom bodyTy b f : VExpr) (bi1 bi2 : UInt32)
+    (hf : HasType env lctx f (.forallE n2 dom bodyTy bi2))
+    (hflbr : f.looseBVarRange = 0)
+    (hfresh : VLctx.find? lctx fid = none)
+    (hbody : IsDefEq env ({ fvarId := fid, type := dom, val? := none } :: lctx)
+      (b.instantiate1 (.fvar fid)) (.app f (.fvar fid))) :
+    IsDefEq env lctx (.lam n1 dom b bi1) f := by
+  have heta : IsDefEq env lctx f (.lam n2 dom (.app (f.liftBVars 0 1) (.bvar 0)) bi2) :=
+    IsDefEq.eta hf
+  have hlift : f.liftBVars 0 1 = f := VExpr.liftBVars_of_lbr_le 1 f 0 (by omega)
+  rw [hlift] at heta
+  have hlam : IsDefEq env lctx (.lam n1 dom b bi1) (.lam n2 dom (.app f (.bvar 0)) bi2) := by
+    refine IsDefEq.lam (IsDefEq.refl dom) hfresh ?_
+    have happ : (VExpr.app f (.bvar 0)).instantiate1 (.fvar fid) = .app f (.fvar fid) := by
+      simp [VExpr.instantiate1, VExpr.instantiate1At,
+        VExpr.instantiate1At_of_lbr_le (.fvar fid) f 0 (by omega), liftBVars_zero_delta]
+    rw [happ]
+    exact hbody
+  exact IsDefEq.trans hlam (IsDefEq.symm heta)
+
+/-- Concrete function-eta test: `axiom f : Prop → Prop ⊢ f ≡ λ (x : Prop), f x`. -/
+theorem test_eta_concrete_const :
+    let env : VEnv := [.axiom 1 [] (.forallE 2 (.sort .zero) (.sort .zero) 0)]
+    IsDefEq env [] (.const 1 []) (.lam 2 (.sort .zero) (.app (.const 1 []) (.bvar 0)) 0) := by
+  intro env
+  have hf : HasType env [] (.const 1 []) (.forallE 2 (.sort .zero) (.sort .zero) 0) := by
+    have h := HasType.const (env := env) (lctx := []) (c := 1)
+      (d := .axiom 1 [] (.forallE 2 (.sort .zero) (.sort .zero) 0)) (ls := []) rfl rfl
+    simpa [VDecl.type, VDecl.lparams, VExpr.substLevels_nil] using h
+  exact IsDefEq.eta hf
+
+/-- Concrete proof-irrelevance test in `Prop` (`Sort .zero`):
+    given `axiom P : Prop`, `axiom h1 : P`, `axiom h2 : P`, we have `h1 ≡ h2`. -/
+theorem test_proofIrrel_concrete :
+    let env : VEnv := [
+      .axiom 3 [] (.const 1 []),
+      .axiom 2 [] (.const 1 []),
+      .axiom 1 [] (.sort .zero)
+    ]
+    IsDefEq env [] (.const 2 []) (.const 3 []) := by
+  intro env
+  have hp : HasType env [] (.const 1 []) (.sort .zero) := by
+    have h := HasType.const (env := env) (lctx := []) (c := 1)
+      (d := .axiom 1 [] (.sort .zero)) (ls := []) rfl rfl
+    simpa [VDecl.type, VDecl.lparams, VExpr.substLevels_nil] using h
+  have h1 : HasType env [] (.const 2 []) (.const 1 []) := by
+    have h := HasType.const (env := env) (lctx := []) (c := 2)
+      (d := .axiom 2 [] (.const 1 [])) (ls := []) rfl rfl
+    simpa [VDecl.type, VDecl.lparams, VExpr.substLevels_nil] using h
+  have h2 : HasType env [] (.const 3 []) (.const 1 []) := by
+    have h := HasType.const (env := env) (lctx := []) (c := 3)
+      (d := .axiom 3 [] (.const 1 [])) (ls := []) rfl rfl
+    simpa [VDecl.type, VDecl.lparams, VExpr.substLevels_nil] using h
+  exact IsDefEq.proofIrrel hp h1 h2
+
+/-- Concrete `HasType.litNat` regression test: `42 : Nat` when `Nat` is declared in `env`. -/
+theorem test_litNat_typing :
+    let env : VEnv := [.induct 100 [] (.sort (.succ .zero)) 0 0]
+    HasType env [] (.litNat 42 0 0) (.const 100 []) :=
+  HasType.litNat (d := .induct 100 [] (.sort (.succ .zero)) 0 0) rfl rfl
+
+/-- Concrete `HasType.litStr` regression test: `"hello" : String` when `String` is declared in `env`. -/
+theorem test_litStr_typing :
+    let env : VEnv := [.induct 200 [] (.sort (.succ .zero)) 0 0]
+    HasType env [] (.litStr 0x100) (.const 200 []) :=
+  HasType.litStr (d := .induct 200 [] (.sort (.succ .zero)) 0 0) rfl rfl
+
 end Spec.SpecTests
