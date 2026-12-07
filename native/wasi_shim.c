@@ -96,84 +96,43 @@ static inline void write_u64_le(uint8_t* p, u64 v) {
   memcpy(p, &v, sizeof(v));
 }
 
-u32 w2c_wasi__snapshot__preview1_fd_read(
+static u32 wasi_fd_io(
     struct w2c_wasi__snapshot__preview1* ctx,
-    u32 fd,
-    u32 iovs_ptr,
-    u32 iovs_len,
-    u32 nread_ptr) {
+    u32 fd, u32 iovs_ptr, u32 iovs_len, u32 nio_ptr, int is_write) {
   wasm_rt_memory_t* mem = ctx ? ctx->mem : NULL;
   if (!mem_range_ok(mem, (u64)iovs_ptr, (u64)iovs_len * 8u) ||
-      !mem_range_ok(mem, (u64)nread_ptr, 4u)) {
+      !mem_range_ok(mem, (u64)nio_ptr, 4u)) {
     return WASI_EFAULT;
   }
-
   u32 total = 0;
   for (u32 i = 0; i < iovs_len; ++i) {
     const uint8_t* iov = mem->data + (u64)iovs_ptr + (u64)i * 8u;
-    u32 buf_ptr = read_u32_le(iov);
-    u32 buf_len = read_u32_le(iov + 4);
-    if (!mem_range_ok(mem, (u64)buf_ptr, (u64)buf_len)) {
-      return WASI_EFAULT;
-    }
-    if (buf_len == 0) {
-      continue;
-    }
-    ssize_t r;
+    u32 buf_ptr = read_u32_le(iov), buf_len = read_u32_le(iov + 4);
+    if (!mem_range_ok(mem, (u64)buf_ptr, (u64)buf_len)) return WASI_EFAULT;
+    if (buf_len == 0) continue;
+    ssize_t n;
     do {
-      r = read((int)fd, mem->data + buf_ptr, (size_t)buf_len);
-    } while (r < 0 && errno == EINTR);
-    if (r < 0) {
-      return posix_errno_to_wasi(errno);
-    }
-    total += (u32)r;
-    if ((size_t)r < (size_t)buf_len) {
-      break;
-    }
+      n = is_write ? write((int)fd, mem->data + buf_ptr, (size_t)buf_len)
+                   : read((int)fd, mem->data + buf_ptr, (size_t)buf_len);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return posix_errno_to_wasi(errno);
+    total += (u32)n;
+    if ((size_t)n < (size_t)buf_len) break;
   }
-
-  write_u32_le(mem->data + nread_ptr, total);
+  write_u32_le(mem->data + nio_ptr, total);
   return WASI_ESUCCESS;
+}
+
+u32 w2c_wasi__snapshot__preview1_fd_read(
+    struct w2c_wasi__snapshot__preview1* ctx,
+    u32 fd, u32 iovs_ptr, u32 iovs_len, u32 nread_ptr) {
+  return wasi_fd_io(ctx, fd, iovs_ptr, iovs_len, nread_ptr, 0);
 }
 
 u32 w2c_wasi__snapshot__preview1_fd_write(
     struct w2c_wasi__snapshot__preview1* ctx,
-    u32 fd,
-    u32 iovs_ptr,
-    u32 iovs_len,
-    u32 nwritten_ptr) {
-  wasm_rt_memory_t* mem = ctx ? ctx->mem : NULL;
-  if (!mem_range_ok(mem, (u64)iovs_ptr, (u64)iovs_len * 8u) ||
-      !mem_range_ok(mem, (u64)nwritten_ptr, 4u)) {
-    return WASI_EFAULT;
-  }
-
-  u32 total = 0;
-  for (u32 i = 0; i < iovs_len; ++i) {
-    const uint8_t* iov = mem->data + (u64)iovs_ptr + (u64)i * 8u;
-    u32 buf_ptr = read_u32_le(iov);
-    u32 buf_len = read_u32_le(iov + 4);
-    if (!mem_range_ok(mem, (u64)buf_ptr, (u64)buf_len)) {
-      return WASI_EFAULT;
-    }
-    if (buf_len == 0) {
-      continue;
-    }
-    ssize_t w;
-    do {
-      w = write((int)fd, mem->data + buf_ptr, (size_t)buf_len);
-    } while (w < 0 && errno == EINTR);
-    if (w < 0) {
-      return posix_errno_to_wasi(errno);
-    }
-    total += (u32)w;
-    if ((size_t)w < (size_t)buf_len) {
-      break;
-    }
-  }
-
-  write_u32_le(mem->data + nwritten_ptr, total);
-  return WASI_ESUCCESS;
+    u32 fd, u32 iovs_ptr, u32 iovs_len, u32 nwritten_ptr) {
+  return wasi_fd_io(ctx, fd, iovs_ptr, iovs_len, nwritten_ptr, 1);
 }
 
 u32 w2c_wasi__snapshot__preview1_clock_time_get(
@@ -266,21 +225,42 @@ static size_t skip_json_string(const uint8_t* s, size_t len, size_t pos) {
   return len + 1;
 }
 
-static int parse_u32(const uint8_t* s, size_t len, size_t* pos_io, u32* out) {
-  size_t p = skip_ws(s, len, *pos_io);
-  if (p >= len || s[p] < '0' || s[p] > '9') {
-    return 0;
-  }
-  uint64_t acc = 0;
-  while (p < len && s[p] >= '0' && s[p] <= '9') {
-    acc = acc * 10u + (uint64_t)(s[p] - '0');
-    if (acc > 0xFFFFFFFFULL) {
-      return 0;
-    }
+static inline int fast_parse_u32(const uint8_t** pp, const uint8_t* end, u32* out) {
+  const uint8_t* p = *pp;
+  if (p >= end) return 0;
+  uint32_t d = (uint32_t)(p[0] - '0');
+  if (d > 9u) return 0;
+  uint64_t acc = d;
+  p++;
+  while (p < end) {
+    uint32_t c = (uint32_t)(*p - '0');
+    if (c > 9u) break;
+    acc = acc * 10u + c;
+    if (acc > 0xFFFFFFFFULL) return 0;
     p++;
   }
-  *pos_io = p;
+  *pp = p;
   *out = (u32)acc;
+  return 1;
+}
+
+static int parse_u32(const uint8_t* s, size_t len, size_t* pos_io, u32* out) {
+  const uint8_t* p = s + skip_ws(s, len, *pos_io);
+  if (!fast_parse_u32(&p, s + len, out)) return 0;
+  *pos_io = (size_t)(p - s);
+  return 1;
+}
+
+static int parse_json_key_colon(const uint8_t* s, size_t len, size_t* pos_io, size_t* ks_out, size_t* klen_out) {
+  size_t p = skip_ws(s, len, *pos_io);
+  if (p >= len || s[p] != '"') return 0;
+  size_t ke = skip_json_string(s, len, p);
+  if (ke > len) return 0;
+  size_t q = skip_ws(s, len, ke);
+  if (q >= len || s[q] != ':') return 0;
+  *ks_out = p;
+  *klen_out = ke - p;
+  *pos_io = skip_ws(s, len, q + 1);
   return 1;
 }
 
@@ -327,85 +307,44 @@ static size_t skip_json_value(const uint8_t* s, size_t len, size_t pos) {
 
 static int parse_hints_json(const uint8_t* s, size_t len, size_t* pos_io, u32* out_hints) {
   size_t p = skip_ws(s, len, *pos_io);
-  if (p >= len) {
-    return 0;
-  }
+  if (p >= len) return 0;
   if (s[p] == '"') {
     size_t end = skip_json_string(s, len, p);
-    if (end > len) {
-      return 0;
-    }
-    size_t slen = end - p;
-    if (slen == 8u && memcmp(s + p, "\"opaque\"", 8) == 0) {
-      *out_hints = 0u;
-      *pos_io = end;
-      return 1;
-    }
-    if (slen == 8u && memcmp(s + p, "\"abbrev\"", 8) == 0) {
-      *out_hints = 0xFFFFFFFFu;
-      *pos_io = end;
-      return 1;
-    }
-    return 0;
+    if (end > len || (end - p) != 8u) return 0;
+    if (memcmp(s + p, "\"opaque\"", 8) == 0) *out_hints = 0u;
+    else if (memcmp(s + p, "\"abbrev\"", 8) == 0) *out_hints = 0xFFFFFFFFu;
+    else return 0;
+    *pos_io = end;
+    return 1;
   }
   if (s[p] == '{') {
     p = skip_ws(s, len, p + 1);
     u32 h = 1u;
     if (p < len && s[p] != '}') {
       for (;;) {
-        p = skip_ws(s, len, p);
-        if (p >= len || s[p] != '"') {
-          return 0;
-        }
-        size_t ks = p;
-        size_t ke = skip_json_string(s, len, p);
-        if (ke > len) {
-          return 0;
-        }
-        p = skip_ws(s, len, ke);
-        if (p >= len || s[p] != ':') {
-          return 0;
-        }
-        p = skip_ws(s, len, p + 1);
-        if ((ke - ks) == 9u && memcmp(s + ks, "\"regular\"", 9) == 0) {
-          if (!parse_u32(s, len, &p, &h)) {
-            return 0;
-          }
-          if (h == 0u) {
-            h = 1u;
-          } else if (h == 0xFFFFFFFFu) {
-            h = 0xFFFFFFFEu;
-          }
+        size_t ks, klen;
+        if (!parse_json_key_colon(s, len, &p, &ks, &klen)) return 0;
+        if (klen == 9u && memcmp(s + ks, "\"regular\"", 9) == 0) {
+          if (!parse_u32(s, len, &p, &h)) return 0;
+          if (h == 0u) h = 1u;
+          else if (h == 0xFFFFFFFFu) h = 0xFFFFFFFEu;
         } else {
           p = skip_json_value(s, len, p);
-          if (p > len) {
-            return 0;
-          }
+          if (p > len) return 0;
         }
         p = skip_ws(s, len, p);
-        if (p >= len) {
-          return 0;
-        }
-        if (s[p] == ',') {
-          p++;
-          continue;
-        }
-        if (s[p] == '}') {
-          break;
-        }
+        if (p >= len) return 0;
+        if (s[p] == ',') { p++; continue; }
+        if (s[p] == '}') break;
         return 0;
       }
     }
-    if (p >= len || s[p] != '}') {
-      return 0;
-    }
+    if (p >= len || s[p] != '}') return 0;
     *out_hints = h;
     *pos_io = p + 1;
     return 1;
   }
-  if (s[p] >= '0' && s[p] <= '9') {
-    return parse_u32(s, len, pos_io, out_hints);
-  }
+  if (s[p] >= '0' && s[p] <= '9') return parse_u32(s, len, pos_io, out_hints);
   return 0;
 }
 
@@ -429,149 +368,73 @@ static int try_extract_simple_decl(
     size_t len,
     ParsedSimpleDecl* out) {
   size_t p = skip_ws(line, len, 0);
-  if (p >= len || line[p] != '{') {
-    return 0;
-  }
+  if (p >= len || line[p] != '{') return 0;
   p = skip_ws(line, len, p + 1);
-  if (p >= len || line[p] != '"') {
-    return 0;
-  }
+  if (p >= len || line[p] != '"') return 0;
   u32 kind = 0u;
-  if (p + 5u <= len && memcmp(line + p, "\"def\"", 5) == 0) {
-    kind = 2u;
-    p += 5u;
-  } else if (p + 5u <= len && memcmp(line + p, "\"thm\"", 5) == 0) {
-    kind = 3u;
-    p += 5u;
-  } else if (p + 8u <= len && memcmp(line + p, "\"opaque\"", 8) == 0) {
-    kind = 4u;
-    p += 8u;
-  } else {
-    return 0;
-  }
+  if (p + 5u <= len && memcmp(line + p, "\"def\"", 5) == 0) { kind = 2u; p += 5u; }
+  else if (p + 5u <= len && memcmp(line + p, "\"thm\"", 5) == 0) { kind = 3u; p += 5u; }
+  else if (p + 8u <= len && memcmp(line + p, "\"opaque\"", 8) == 0) { kind = 4u; p += 8u; }
+  else return 0;
 
   p = skip_ws(line, len, p);
-  if (p >= len || line[p] != ':') {
-    return 0;
-  }
+  if (p >= len || line[p] != ':') return 0;
   p = skip_ws(line, len, p + 1);
-  if (p >= len || line[p] != '{') {
-    return 0; /* e.g. v3.0 array form -> fall back */
-  }
+  if (p >= len || line[p] != '{') return 0; /* e.g. v3.0 array form -> fall back */
   p = skip_ws(line, len, p + 1);
 
   int has_name = 0, has_type = 0, has_val = 0;
+  memset(out, 0, sizeof(*out));
   out->kind = kind;
-  out->name_in = 0u;
-  out->type_ie = 0u;
-  out->val_ie = 0u;
-  out->hints = 0u;
-  out->lp_len = 0u;
 
   if (p < len && line[p] != '}') {
     for (;;) {
-      p = skip_ws(line, len, p);
-      if (p >= len || line[p] != '"') {
-        return 0;
-      }
-      size_t ks = p;
-      size_t ke = skip_json_string(line, len, p);
-      if (ke > len) {
-        return 0;
-      }
-      size_t klen = ke - ks;
-      p = skip_ws(line, len, ke);
-      if (p >= len || line[p] != ':') {
-        return 0;
-      }
-      p = skip_ws(line, len, p + 1);
-
+      size_t ks, klen;
+      if (!parse_json_key_colon(line, len, &p, &ks, &klen)) return 0;
       if (klen == 6u && memcmp(line + ks, "\"name\"", 6) == 0) {
-        if (has_name || !parse_u32(line, len, &p, &out->name_in)) {
-          return 0;
-        }
+        if (has_name || !parse_u32(line, len, &p, &out->name_in)) return 0;
         has_name = 1;
       } else if (klen == 6u && memcmp(line + ks, "\"type\"", 6) == 0) {
-        if (has_type || !parse_u32(line, len, &p, &out->type_ie)) {
-          return 0;
-        }
+        if (has_type || !parse_u32(line, len, &p, &out->type_ie)) return 0;
         has_type = 1;
       } else if (klen == 7u && memcmp(line + ks, "\"value\"", 7) == 0) {
-        if (has_val || !parse_u32(line, len, &p, &out->val_ie)) {
-          return 0;
-        }
+        if (has_val || !parse_u32(line, len, &p, &out->val_ie)) return 0;
         has_val = 1;
       } else if (klen == 13u && memcmp(line + ks, "\"levelParams\"", 13) == 0) {
-        if (p >= len || line[p] != '[') {
-          return 0;
-        }
+        if (p >= len || line[p] != '[') return 0;
         p = skip_ws(line, len, p + 1);
         out->lp_len = 0u;
         if (p < len && line[p] != ']') {
           for (;;) {
-            if (out->lp_len >= MAX_LPARAMS) {
-              return 0;
-            }
-            if (!parse_u32(line, len, &p, &out->lparams[out->lp_len])) {
-              return 0;
-            }
+            if (out->lp_len >= MAX_LPARAMS || !parse_u32(line, len, &p, &out->lparams[out->lp_len])) return 0;
             out->lp_len++;
             p = skip_ws(line, len, p);
-            if (p >= len) {
-              return 0;
-            }
-            if (line[p] == ',') {
-              p++;
-              continue;
-            }
-            if (line[p] == ']') {
-              break;
-            }
+            if (p >= len) return 0;
+            if (line[p] == ',') { p++; continue; }
+            if (line[p] == ']') break;
             return 0;
           }
         }
-        if (p >= len || line[p] != ']') {
-          return 0;
-        }
+        if (p >= len || line[p] != ']') return 0;
         p++;
       } else if (klen == 7u && memcmp(line + ks, "\"hints\"", 7) == 0) {
-        if (!parse_hints_json(line, len, &p, &out->hints)) {
-          return 0;
-        }
+        if (!parse_hints_json(line, len, &p, &out->hints)) return 0;
       } else {
         p = skip_json_value(line, len, p);
-        if (p > len) {
-          return 0;
-        }
+        if (p > len) return 0;
       }
-
       p = skip_ws(line, len, p);
-      if (p >= len) {
-        return 0;
-      }
-      if (line[p] == ',') {
-        p++;
-        continue;
-      }
-      if (line[p] == '}') {
-        break;
-      }
+      if (p >= len) return 0;
+      if (line[p] == ',') { p++; continue; }
+      if (line[p] == '}') break;
       return 0;
     }
   }
 
-  if (p >= len || line[p] != '}' || !has_name || !has_type || !has_val) {
-    return 0;
-  }
+  if (p >= len || line[p] != '}' || !has_name || !has_type || !has_val) return 0;
   p = skip_ws(line, len, p + 1);
-  if (p >= len || line[p] != '}') {
-    return 0;
-  }
-  p = skip_ws(line, len, p + 1);
-  if (p != len) {
-    return 0;
-  }
-  return 1;
+  if (p >= len || line[p] != '}') return 0;
+  return skip_ws(line, len, p + 1) == len;
 }
 
 static uint64_t monotonic_ns(void) {
@@ -656,8 +519,8 @@ static inline int is_maybe_decl_line(const uint8_t* line, size_t line_len) {
 
 /* Ultra-fast 8-digit SSSE3 pmaddubsw+pmaddwd parser for NDJSON IDs (< 10^9) */
 static inline int fast_parse_id(const uint8_t** pp, const uint8_t* end, u32* out) {
-  const uint8_t* p = *pp;
 #if defined(__SSSE3__)
+  const uint8_t* p = *pp;
   if (__builtin_expect(p + 8 <= end, 1)) {
     static const int8_t shuf_lut[9][16] __attribute__((aligned(16))) = {
       {-1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1},
@@ -696,40 +559,7 @@ static inline int fast_parse_id(const uint8_t** pp, const uint8_t* end, u32* out
     return 1;
   }
 #endif
-  if (p >= end) return 0;
-  uint32_t d = (uint32_t)(p[0] - '0');
-  if (d > 9u) return 0;
-  uint32_t acc = d;
-  p++;
-  while (p < end) {
-    uint32_t c = (uint32_t)(*p - '0');
-    if (c > 9u) break;
-    if (acc > 429496728u) return 0;
-    acc = acc * 10u + c;
-    p++;
-  }
-  *pp = p;
-  *out = acc;
-  return 1;
-}
-
-static inline int fast_parse_u32(const uint8_t** pp, const uint8_t* end, u32* out) {
-  const uint8_t* p = *pp;
-  if (p >= end) return 0;
-  uint32_t d = (uint32_t)(p[0] - '0');
-  if (d > 9u) return 0;
-  uint64_t acc = d;
-  p++;
-  while (p < end) {
-    uint32_t c = (uint32_t)(*p - '0');
-    if (c > 9u) break;
-    acc = acc * 10u + c;
-    if (acc > 0xFFFFFFFFULL) return 0;
-    p++;
-  }
-  *pp = p;
-  *out = (u32)acc;
-  return 1;
+  return fast_parse_u32(pp, end, out);
 }
 
 /* 16-byte SSE2 unescaped JSON string scanner (H4C): returns ptr to closing '"', or NULL if escaped/control/EOF */
@@ -1287,53 +1117,34 @@ static void mt_parse_chunk(MtChunkSlot* sl, const uint8_t* buf, size_t len) {
       } else if (c2 == 'c' && rem >= 32u && memcmp(p, "{\"const\":{\"name\":", 17) == 0) {
         /* Fast Path 5 (~1.0%): {"const":{"name":<N>,"us":[...]},"ie":<I>}\n */
         const uint8_t* q = p + 17;
-        u32 name_in, ie;
-        if (fast_parse_id(&q, endp, &name_in) &&
-            q + 7 <= endp && memcmp(q, ",\"us\":[", 7) == 0) {
+        u32 name_in, ie, tmp_us[MAX_LPARAMS], us_len = 0u;
+        int ok_us = 1;
+        if (fast_parse_id(&q, endp, &name_in) && q + 7 <= endp && memcmp(q, ",\"us\":[", 7) == 0) {
           q += 7;
-          if (q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
-            q += 8;
-            if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
-                q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
-              if (!mt_slot_push_rec(sl, (REC_CONST0 << 28) | ie, name_in, 0u, 0u)) return;
-              pos = (size_t)(q + 2 - buf);
-              continue;
-            }
-          } else {
-            u32 tmp_us[MAX_LPARAMS];
-            u32 us_len = 0u;
-            int ok_us = 1;
+          if (q < endp && *q != ']') {
             for (;;) {
-              u32 lv;
-              if (us_len >= MAX_LPARAMS || !fast_parse_id(&q, endp, &lv)) {
-                ok_us = 0;
-                break;
-              }
-              tmp_us[us_len++] = lv;
-              if (q >= endp) {
-                ok_us = 0;
-                break;
-              }
-              if (*q == ',') {
-                q++;
-                continue;
-              }
+              if (us_len >= MAX_LPARAMS || !fast_parse_id(&q, endp, &tmp_us[us_len])) { ok_us = 0; break; }
+              us_len++;
+              if (q >= endp) { ok_us = 0; break; }
+              if (*q == ',') { q++; continue; }
               if (*q == ']') break;
-              ok_us = 0;
-              break;
+              ok_us = 0; break;
             }
-            if (ok_us && q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
-              q += 8;
-              if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u &&
-                  q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+          }
+          if (ok_us && q + 8 <= endp && q[0] == ']' && memcmp(q + 1, "},\"ie\":", 7) == 0) {
+            q += 8;
+            if (fast_parse_id(&q, endp, &ie) && ie < 0x10000000u && q + 2 <= endp && q[0] == '}' && q[1] == '\n') {
+              if (us_len == 0u) {
+                if (!mt_slot_push_rec(sl, (REC_CONST0 << 28) | ie, name_in, 0u, 0u)) return;
+              } else {
                 if (!mt_slot_reserve_extra(sl, us_len)) return;
                 u32 aux_off = (u32)sl->extra_len;
                 memcpy(sl->extra + aux_off, tmp_us, (size_t)us_len * sizeof(u32));
                 sl->extra_len += us_len;
                 if (!mt_slot_push_rec(sl, (REC_CONST_US << 28) | ie, name_in, aux_off, us_len)) return;
-                pos = (size_t)(q + 2 - buf);
-                continue;
               }
+              pos = (size_t)(q + 2 - buf);
+              continue;
             }
           }
         }
@@ -1425,6 +1236,7 @@ static inline void c_finish_expr(
   if (ie > cs->max_ie) cs->max_ie = ie;
   cs->dirty = 1;
 }
+
 
 static inline int c_alloc_app_noht(ParPass1* st, CExprState* cs, u32 ie, u32 fn_ie, u32 arg_ie) {
   if (__builtin_expect(fn_ie >= EXPR_MAP_MAX || arg_ie >= EXPR_MAP_MAX || ie >= EXPR_MAP_MAX, 0)) {

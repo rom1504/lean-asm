@@ -441,17 +441,7 @@
                 )
               )
               (local.set $p (i32.add (local.get $p) (i32.ctz (local.get $m))))
-              (local.set $c (i32.load8_u (local.get $p)))
-              (if (i32.eq (local.get $c) (i32.const 34)) ;; '"'
-                (then
-                  (global.set $g_ndj_str_ptr (local.get $start))
-                  (global.set $g_ndj_str_len (i32.sub (local.get $p) (local.get $start)))
-                  (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
-                  (return (i32.const 1))
-                )
-              )
-              (br_if $escaped (i32.eq (local.get $c) (i32.const 92))) ;; '\'
-              (return (call $ndj_err (i32.const 214)))
+              (br $simd_done)
             )
           )
         )
@@ -727,26 +717,10 @@
                 )
               )
               (local.set $p (i32.add (local.get $p) (i32.ctz (local.get $m))))
-              (local.set $c (i32.load8_u (local.get $p)))
-              (if (i32.eq (local.get $c) (i32.const 34))
-                (then
-                  (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
-                  (return (i32.const 1))
-                )
-              )
-              (if (i32.eq (local.get $c) (i32.const 92))
-                (then
-                  (if (i32.ge_u (i32.add (local.get $p) (i32.const 1)) (local.get $e))
-                    (then (return (call $ndj_err (i32.const 232))))
-                  )
-                  (local.set $p (i32.add (local.get $p) (i32.const 2)))
-                  (br $s)
-                )
-              )
-              (return (call $ndj_err (i32.const 232)))
+              (br $simd_tail)
             )
           )
-          ;; Tail byte-by-byte for final < 16 bytes
+          ;; Tail byte-by-byte (and SIMD match dispatch)
           (if (i32.ge_u (local.get $p) (local.get $e))
             (then (return (call $ndj_err (i32.const 232))))
           )
@@ -776,95 +750,46 @@
       )
     )
 
-    ;; Object
-    (if (i32.eq (local.get $c) (i32.const 123)) ;; '{'
+    ;; Object ('{'=123, '}'=125) or Array ('['=91, ']'=93): close char is always open + 2!
+    (if (i32.or (i32.eq (local.get $c) (i32.const 123)) (i32.eq (local.get $c) (i32.const 91)))
       (then
+        (local.set $m (i32.add (local.get $c) (i32.const 2))) ;; '}' or ']'
         (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
-        (if (i32.eq (call $ndj_peek) (i32.const 125)) ;; '}'
+        (if (i32.eq (call $ndj_peek) (local.get $m))
           (then
             (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
             (return (i32.const 1))
           )
         )
-        (loop $obj
-          ;; Skip key string
-          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
-            (then (return (i32.const 0)))
+        (loop $seq
+          (if (i32.eq (local.get $m) (i32.const 125)) ;; object: skip key + ':'
+            (then
+              (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1)))) (then (return (i32.const 0))))
+              (if (i32.eqz (call $ndj_expect (i32.const 58))) (then (return (i32.const 0))))
+            )
           )
-          (if (i32.eqz (call $ndj_expect (i32.const 58))) ;; ':'
-            (then (return (i32.const 0)))
-          )
-          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
-            (then (return (i32.const 0)))
-          )
+          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1)))) (then (return (i32.const 0))))
           (local.set $c (call $ndj_peek))
           (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
-            (then
-              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
-              (br $obj)
-            )
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (br $seq))
           )
-          (if (i32.eq (local.get $c) (i32.const 125)) ;; '}'
-            (then
-              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
-              (return (i32.const 1))
-            )
+          (if (i32.eq (local.get $c) (local.get $m))
+            (then (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1))) (return (i32.const 1)))
           )
           (return (call $ndj_err (i32.const 233)))
         )
       )
     )
 
-    ;; Array
-    (if (i32.eq (local.get $c) (i32.const 91)) ;; '['
+    ;; true / null (4 bytes) / false (5 bytes)
+    (if (i32.or (i32.eq (local.get $c) (i32.const 116))
+                (i32.or (i32.eq (local.get $c) (i32.const 110)) (i32.eq (local.get $c) (i32.const 102))))
       (then
-        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 1)))
-        (if (i32.eq (call $ndj_peek) (i32.const 93)) ;; ']'
-          (then
-            (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
-            (return (i32.const 1))
-          )
-        )
-        (loop $arr
-          (if (i32.eqz (call $ndj_skip_value (i32.add (local.get $depth) (i32.const 1))))
-            (then (return (i32.const 0)))
-          )
-          (local.set $c (call $ndj_peek))
-          (if (i32.eq (local.get $c) (i32.const 44)) ;; ','
-            (then
-              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
-              (br $arr)
-            )
-          )
-          (if (i32.eq (local.get $c) (i32.const 93)) ;; ']'
-            (then
-              (global.set $g_ndj_pos (i32.add (global.get $g_ndj_pos) (i32.const 1)))
-              (return (i32.const 1))
-            )
-          )
-          (return (call $ndj_err (i32.const 234)))
-        )
-      )
-    )
-
-    ;; true / null (4 bytes)
-    (if (i32.or (i32.eq (local.get $c) (i32.const 116)) (i32.eq (local.get $c) (i32.const 110)))
-      (then
-        (if (i32.gt_u (i32.add (local.get $p) (i32.const 4)) (local.get $e))
+        (local.set $m (select (i32.const 5) (i32.const 4) (i32.eq (local.get $c) (i32.const 102))))
+        (if (i32.gt_u (i32.add (local.get $p) (local.get $m)) (local.get $e))
           (then (return (call $ndj_err (i32.const 235))))
         )
-        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 4)))
-        (return (i32.const 1))
-      )
-    )
-
-    ;; false (5 bytes)
-    (if (i32.eq (local.get $c) (i32.const 102))
-      (then
-        (if (i32.gt_u (i32.add (local.get $p) (i32.const 5)) (local.get $e))
-          (then (return (call $ndj_err (i32.const 236))))
-        )
-        (global.set $g_ndj_pos (i32.add (local.get $p) (i32.const 5)))
+        (global.set $g_ndj_pos (i32.add (local.get $p) (local.get $m)))
         (return (i32.const 1))
       )
     )
@@ -999,7 +924,6 @@
     (local $e i32)
     (local $c i32)
     (local $n i32)
-    (local $w0 i32)
     (local $w1 i32)
     (local $w i64)
     (local $x1 i64)
@@ -1093,87 +1017,50 @@
       (then (return (call $ndj_match_key_short (i64.load align=1 (local.get $p)) (local.get $n))))
     )
 
-    ;; len == 8: "typeName"(30)
-    (if (i32.eq (local.get $n) (i32.const 8))
+    (local.set $w (i64.load align=1 (local.get $p)))
+    (if (i32.eq (local.get $n) (i32.const 8)) ;; "typeName"(30)
+      (then (return (select (i32.const 30) (i32.const 0) (i64.eq (local.get $w) (i64.const 0x656D614E65707974)))))
+    )
+    (if (i32.eq (local.get $n) (i32.const 9)) ;; "inductive"(41), "numParams"(49)
       (then
-        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x65707974))
-                     (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x656D614E)))
-          (then (return (i32.const 30)))
-        )
+        (local.set $c (i32.load8_u offset=8 (local.get $p)))
+        (if (i32.and (i64.eq (local.get $w) (i64.const 0x7669746375646E69)) (i32.eq (local.get $c) (i32.const 0x65))) (then (return (i32.const 41))))
+        (if (i32.and (i64.eq (local.get $w) (i64.const 0x6D617261506D756E)) (i32.eq (local.get $c) (i32.const 0x73))) (then (return (i32.const 49))))
         (return (i32.const 0))
       )
     )
-
-    ;; len == 9: "inductive"(41), "numParams"(49)
-    (if (i32.eq (local.get $n) (i32.const 9))
+    (if (i32.eq (local.get $n) (i32.const 10)) ;; "binderInfo"(24)
       (then
-        (local.set $w0 (i32.load (local.get $p)))
-        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x75646E69))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x76697463))
-                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x65))))
-          (then (return (i32.const 41)))
-        )
-        (if (i32.and (i32.eq (local.get $w0) (i32.const 0x506D756E))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x6D617261))
-                              (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x73))))
-          (then (return (i32.const 49)))
-        )
-        (return (i32.const 0))
+        (return (select (i32.const 24) (i32.const 0)
+          (i32.and (i64.eq (local.get $w) (i64.const 0x6E497265646E6962))
+                   (i32.eq (i32.load16_u offset=8 align=1 (local.get $p)) (i32.const 0x6F66)))))
       )
     )
-
-    ;; len == 10: "binderInfo"(24)
-    (if (i32.eq (local.get $n) (i32.const 10))
+    (if (i32.eq (local.get $n) (i32.const 11)) ;; "levelParams"(42)
       (then
-        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x646E6962))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x6E497265))
-                              (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x6F66))))
-          (then (return (i32.const 24)))
-        )
-        (return (i32.const 0))
+        (return (select (i32.const 42) (i32.const 0)
+          (i32.and (i64.eq (local.get $w) (i64.const 0x7261506C6576656C))
+                   (i32.and (i32.eq (i32.load16_u offset=8 align=1 (local.get $p)) (i32.const 0x6D61))
+                            (i32.eq (i32.load8_u offset=10 (local.get $p)) (i32.const 0x73))))))
       )
     )
-
-    ;; len == 11: "levelParams"(42)
-    (if (i32.eq (local.get $n) (i32.const 11))
+    (if (i32.eq (local.get $n) (i32.const 13)) ;; "inductiveVals"(46)
       (then
-        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x6576656C))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x7261506C))
-                              (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 8))) (i32.const 0x6D61))
-                                       (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 10))) (i32.const 0x73)))))
-          (then (return (i32.const 42)))
-        )
-        (return (i32.const 0))
+        (return (select (i32.const 46) (i32.const 0)
+          (i32.and (i64.eq (local.get $w) (i64.const 0x7669746375646E69))
+                   (i32.and (i32.eq (i32.load offset=8 align=1 (local.get $p)) (i32.const 0x6C615665))
+                            (i32.eq (i32.load8_u offset=12 (local.get $p)) (i32.const 0x73))))))
       )
     )
-
-    ;; len == 13: "inductiveVals"(46)
-    (if (i32.eq (local.get $n) (i32.const 13))
+    (if (i32.eq (local.get $n) (i32.const 15)) ;; "constructorVals"(48)
       (then
-        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x75646E69))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x76697463))
-                              (i32.and (i32.eq (i32.load offset=8 (local.get $p)) (i32.const 0x6C615665))
-                                       (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 12))) (i32.const 0x73)))))
-          (then (return (i32.const 46)))
-        )
-        (return (i32.const 0))
+        (return (select (i32.const 48) (i32.const 0)
+          (i32.and (i64.eq (local.get $w) (i64.const 0x63757274736E6F63))
+                   (i32.and (i32.eq (i32.load offset=8 align=1 (local.get $p)) (i32.const 0x56726F74))
+                            (i32.and (i32.eq (i32.load16_u offset=12 align=1 (local.get $p)) (i32.const 0x6C61))
+                                     (i32.eq (i32.load8_u offset=14 (local.get $p)) (i32.const 0x73)))))))
       )
     )
-
-    ;; len == 15: "constructorVals"(48)
-    (if (i32.eq (local.get $n) (i32.const 15))
-      (then
-        (if (i32.and (i32.eq (i32.load (local.get $p)) (i32.const 0x736E6F63))
-                     (i32.and (i32.eq (i32.load offset=4 (local.get $p)) (i32.const 0x63757274))
-                              (i32.and (i32.eq (i32.load offset=8 (local.get $p)) (i32.const 0x56726F74))
-                                       (i32.and (i32.eq (i32.load16_u (i32.add (local.get $p) (i32.const 12))) (i32.const 0x6C61))
-                                                (i32.eq (i32.load8_u (i32.add (local.get $p) (i32.const 14))) (i32.const 0x73))))))
-          (then (return (i32.const 48)))
-        )
-        (return (i32.const 0))
-      )
-    )
-
     (i32.const 0)
   )
 
@@ -1902,10 +1789,6 @@
     (local $kid i32)
     (local $c i32)
     (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
-    (local.set $name (i32.const 0))
-    (local.set $ty (i32.const 0))
-    (local.set $val (i32.const 0))
-    (local.set $body (i32.const 0))
     (if (i32.ne (call $ndj_peek) (i32.const 125))
       (then
         (loop $kv
@@ -2067,11 +1950,6 @@
 
     (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
     (local.set $name (i32.const -1))
-    (local.set $ty (i32.const 0))
-    (local.set $val (i32.const 0))
-    (local.set $lp_off (i32.const 0))
-    (local.set $lp_len (i32.const 0))
-    (local.set $hints (i32.const 0)) ;; default "opaque"
 
     (if (i32.ne (call $ndj_peek) (i32.const 125))
       (then
@@ -2271,14 +2149,6 @@
     (if (i32.eqz (call $ndj_expect (i32.const 123))) (then (return (i32.const 0))))
     (local.set $name_raw (i32.const -1))
     (local.set $name_id (i32.const -1))
-    (local.set $ty (i32.const 0))
-    (local.set $num_params (i32.const 0))
-    (local.set $is_rec (i32.const 0))
-    (local.set $lp_off (i32.const 0))
-    (local.set $lp_len (i32.const 0))
-    (local.set $has_ctors (i32.const 0))
-    (local.set $c_ptr (i32.const 0))
-    (local.set $c_len (i32.const 0))
 
     (if (i32.ne (call $ndj_peek) (i32.const 125))
       (then

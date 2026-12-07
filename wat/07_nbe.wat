@@ -267,9 +267,9 @@
     ;; Bignum / overflow fallback
     (local.set $e1 (call $nbe_vnat_to_expr (local.get $v1)))
     (local.set $e2 (call $nbe_vnat_to_expr (local.get $v2)))
-    (if (i32.eq (local.get $op) (i32.const 3))  (then (return (call $nbe_vnat_from_expr (call $nat_add (local.get $e1) (local.get $e2))))))
-    (if (i32.eq (local.get $op) (i32.const 4))  (then (return (call $nbe_vnat_from_expr (call $nat_sub (local.get $e1) (local.get $e2))))))
-    (if (i32.eq (local.get $op) (i32.const 5))  (then (return (call $nbe_vnat_from_expr (call $nat_mul (local.get $e1) (local.get $e2))))))
+    (if (i32.le_u (local.get $op) (i32.const 5))
+      (then (return (call $nbe_vnat_from_expr (call $r2_apply_nat_binop (local.get $op) (local.get $e1) (local.get $e2)))))
+    )
     (if (i32.eq (local.get $op) (i32.const 10)) (then (return (call $nbe_mk_bool (call $nat_beq (local.get $e1) (local.get $e2))))))
     (if (i32.eq (local.get $op) (i32.const 11)) (then (return (call $nbe_mk_bool (call $nat_ble (local.get $e1) (local.get $e2))))))
     (i32.const 0)
@@ -1098,26 +1098,6 @@
   ;; Includes eta for VClos, VNat equality, VPi, VCtor, and neutral spines.
   ;; ZERO transient Expr allocations!
   ;; ---------------------------------------------------------------------------
-  (func $nbe_lvls_eq (param $off1 i32) (param $off2 i32) (param $len i32) (result i32)
-    (local $i i32)
-    (if (i32.eq (local.get $off1) (local.get $off2)) (then (return (i32.const 1))))
-    (local.set $i (i32.const 0))
-    (block $done
-      (loop $lp
-        (br_if $done (i32.ge_u (local.get $i) (local.get $len)))
-        (if (i32.eqz
-              (call $level_is_equiv
-                (i32.load (i32.add (local.get $off1) (i32.shl (local.get $i) (i32.const 2))))
-                (i32.load (i32.add (local.get $off2) (i32.shl (local.get $i) (i32.const 2))))))
-          (then (return (i32.const 0)))
-        )
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $lp)
-      )
-    )
-    (i32.const 1)
-  )
-
   (func $nbe_val_eq (param $v1 i32) (param $v2 i32) (param $depth i32) (result i32)
     (local $res i32)
     (if (global.get $g_nbe_budgeted)
@@ -1257,7 +1237,7 @@
         (if (i32.or (i32.ne (local.get $a1) (local.get $a2)) (i32.ne (local.get $c1) (local.get $c2)))
           (then (return (i32.const 0)))
         )
-        (return (call $nbe_lvls_eq (local.get $b1) (local.get $b2) (local.get $c1)))
+        (return (call $r2_levels_equiv (local.get $b1) (local.get $c1) (local.get $b2) (local.get $c1)))
       )
     )
 
@@ -1289,7 +1269,7 @@
         (if (i32.ne (local.get $l1) (local.get $l2)) (then (return (i32.const 0))))
         (if (local.get $l1)
           (then
-            (if (i32.eqz (call $nbe_lvls_eq (i32.load (local.get $b1)) (i32.load (local.get $b2)) (local.get $l1)))
+            (if (i32.eqz (call $r2_levels_equiv (i32.load (local.get $b1)) (local.get $l1) (i32.load (local.get $b2)) (local.get $l1)))
               (then (return (i32.const 0)))
             )
           )

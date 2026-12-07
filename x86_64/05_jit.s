@@ -186,6 +186,27 @@ s_jit_isTrue:       .ascii "isTrue"
 
 .section .text
 
+.macro EMIT8 v
+    mov     edi, \v
+    call    jit_emit8
+.endm
+.macro EMIT16 v
+    mov     edi, \v
+    call    jit_emit16
+.endm
+.macro EMIT24 v
+    mov     edi, \v
+    call    jit_emit24p
+.endm
+.macro EMIT32 v
+    mov     edi, \v
+    call    jit_emit32
+.endm
+.macro EMIT_BLOB lbl
+    lea     rsi, [rip + \lbl]
+    call    jit_emit_blob
+.endm
+
 # =============================================================================
 # LOW-LEVEL x86_64 MACHINE-CODE EMITTERS
 # rdi = byte/word/dword/qword to emit; writes to [g_jit_ptr] and advances it.
@@ -271,12 +292,9 @@ jit_patch_rel32:
 
 # jit_emit_loop_hdr() -> rax = patch_done ptr (emits: xor ebx,ebx; cmp rbx,r12; jae rel32(0))
 jit_emit_loop_hdr:
-    mov     edi, 0xDB31                 # xor ebx, ebx
-    call    jit_emit16
-    mov     edi, 0xE3394C               # cmp rbx, r12
-    call    jit_emit24p
-    mov     edi, 0x830F                 # jae rel32
-    call    jit_emit16
+    EMIT16  0xDB31                 # xor ebx, ebx
+    EMIT24  0xE3394C               # cmp rbx, r12
+    EMIT16  0x830F                 # jae rel32
     push    qword ptr [rip + g_jit_ptr]
     xor     edi, edi
     call    jit_emit32
@@ -287,12 +305,9 @@ jit_emit_loop_hdr:
 jit_emit_loop_end:
     push    rdi
     push    rsi
-    mov     edi, 0xC3FF48               # inc rbx
-    call    jit_emit24p
-    mov     edi, 0xE3394C               # cmp rbx, r12
-    call    jit_emit24p
-    mov     edi, 0x820F                 # jb rel32
-    call    jit_emit16
+    EMIT24  0xC3FF48               # inc rbx
+    EMIT24  0xE3394C               # cmp rbx, r12
+    EMIT16  0x820F                 # jb rel32
     pop     rsi
     pop     rdi
     push    rsi
@@ -311,14 +326,12 @@ jit_emit_mov_rax_imm64:
     cmp     rdi, rax
     ja      .Lmri_64
     push    rdi
-    mov     edi, 0xB8                   # mov eax, imm32
-    call    jit_emit8
+    EMIT8   0xB8                   # mov eax, imm32
     pop     rdi
     jmp     jit_emit32
 .Lmri_64:
     push    rdi
-    mov     edi, 0xB848                 # movabs rax, imm64
-    call    jit_emit16
+    EMIT16  0xB848                 # movabs rax, imm64
     pop     rdi
     jmp     jit_emit64
 
@@ -429,14 +442,12 @@ jit_emit_add_rax_imm32:
     push    rdi
     cmp     edi, 127
     ja      .Lari_32
-    mov     edi, 0xC08348               # add rax, imm8
-    call    jit_emit24p
+    EMIT24  0xC08348               # add rax, imm8
     pop     rdi
     call    jit_emit8
     jmp     jit_emit_ovf_check
 .Lari_32:
-    mov     edi, 0x0548                 # add rax, imm32
-    call    jit_emit16
+    EMIT16  0x0548                 # add rax, imm32
     pop     rdi
     call    jit_emit32
     jmp     jit_emit_ovf_check
@@ -678,24 +689,19 @@ jit_emit_barrett_prefix:
     mov     rax, -1
     div     rbx
     push    rax                         # M
-    mov     edi, 0xC18948               # mov rcx, rax
-    call    jit_emit24p
-    mov     edi, 0xB849                 # movabs r8, M
-    call    jit_emit16
+    EMIT24  0xC18948               # mov rcx, rax
+    EMIT16  0xB849                 # movabs r8, M
     pop     rdi
     call    jit_emit64
-    mov     edi, 0xE0F749               # mul r8 -> rdx = q_hat
-    call    jit_emit24p
+    EMIT24  0xE0F749               # mul r8 -> rdx = q_hat
     mov     rax, 0xFFFFFFFF
     cmp     rbx, rax
     ja      .Ljbp_d64
-    mov     edi, 0xB941                 # mov r9d, imm32
-    call    jit_emit16
+    EMIT16  0xB941                 # mov r9d, imm32
     mov     edi, ebx
     jmp     jit_emit32
 .Ljbp_d64:
-    mov     edi, 0xB949                 # movabs r9, imm64
-    call    jit_emit16
+    EMIT16  0xB949                 # movabs r9, imm64
     mov     rdi, rbx
     jmp     jit_emit64
 
@@ -705,8 +711,7 @@ jit_emit_barrett_mod:
     mov     rbx, rdi
     cmp     rbx, 1
     jne     .Ljbm_chk_pow2
-    mov     edi, 0xC031                 # xor eax, eax
-    call    jit_emit16
+    EMIT16  0xC031                 # xor eax, eax
     pop     rbx
     ret
 .Ljbm_chk_pow2:
@@ -717,25 +722,21 @@ jit_emit_barrett_mod:
     mov     rcx, 0x7FFFFFFF
     cmp     rbx, rcx
     ja      .Ljbm_pow2_64
-    mov     edi, 0x25                   # and eax, imm32
-    call    jit_emit8
+    EMIT8   0x25                   # and eax, imm32
     mov     edi, ebx
     call    jit_emit32
     pop     rbx
     ret
 .Ljbm_pow2_64:
-    mov     edi, 0xB948                 # movabs rcx, mask
-    call    jit_emit16
+    EMIT16  0xB948                 # movabs rcx, mask
     mov     rdi, rbx
     call    jit_emit64
-    mov     edi, 0xC82148               # and rax, rcx
-    call    jit_emit24p
+    EMIT24  0xC82148               # and rax, rcx
     pop     rbx
     ret
 .Ljbm_barrett:
     call    jit_emit_barrett_prefix
-    lea     rsi, [rip + .Lb_barrett_mod_fin]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_barrett_mod_fin
     pop     rbx
     ret
 
@@ -749,8 +750,7 @@ jit_emit_barrett_div:
     test    rbx, rax
     jnz     .Ljbd_barrett
     bsf     rbx, rbx
-    mov     edi, 0xE8C148               # shr rax, imm8
-    call    jit_emit24p
+    EMIT24  0xE8C148               # shr rax, imm8
     mov     edi, ebx
     call    jit_emit8
 .Ljbd_ret:
@@ -758,8 +758,7 @@ jit_emit_barrett_div:
     ret
 .Ljbd_barrett:
     call    jit_emit_barrett_prefix
-    lea     rsi, [rip + .Lb_barrett_div_fin]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_barrett_div_fin
     pop     rbx
     ret
 
@@ -1182,20 +1181,17 @@ jit_compile_binop_args:
     mov     ebx, esi
     mov     r12d, edx
     call    jit_compile_expr
-    mov     edi, 0x50                   # push rax
-    call    jit_emit8
+    EMIT8   0x50                   # push rax
     mov     edi, ebx
     call    jit_compile_expr
     test    r12d, r12d
     jz      .Ljcba_swap
-    mov     edi, 0x59                   # pop rcx
-    call    jit_emit8
+    EMIT8   0x59                   # pop rcx
     pop     r12
     pop     rbx
     ret
 .Ljcba_swap:
-    mov     edi, 0x58C18948             # mov rcx, rax; pop rax
-    call    jit_emit32
+    EMIT32  0x58C18948             # mov rcx, rax; pop rax
     pop     r12
     pop     rbx
     ret
@@ -1210,10 +1206,6 @@ jit_emit_setcc:
     jmp     jit_emit24p
 
 # =============================================================================
-.macro EMIT24 v
-    mov     edi, \v
-    call    jit_emit24p
-.endm
 
 .macro ENV_PUSH kind, v1=0, v2=0
     mov     edi, \kind
@@ -1526,8 +1518,7 @@ jit_compile_expr:
     jne     .Ljce_fail
     mov     edi, [rbp - 272]
     call    jit_compile_expr
-    lea     rsi, [rip + .Lb_pred]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_pred
     jmp     .Ljce_done
 
     # --- Nat.add (2 args) ---
@@ -1612,12 +1603,10 @@ jit_compile_expr:
     call    jit_emit_add_rax_imm32
     jmp     .Ljce_done
 .Ljce_ac_add64:
-    mov     edi, 0xB948                 # movabs rcx, imm64
-    call    jit_emit16
+    EMIT16  0xB948                 # movabs rcx, imm64
     mov     rdi, [rbp - 288]
     call    jit_emit64
-    mov     edi, 0xC80148               # add rax, rcx
-    call    jit_emit24p
+    EMIT24  0xC80148               # add rax, rcx
     call    jit_emit_ovf_check
     jmp     .Ljce_done
 .Ljce_add_chain_abort:
@@ -1656,8 +1645,7 @@ jit_compile_expr:
     mov     esi, [rbp - 268]
     mov     edx, 1
     call    jit_compile_binop_args
-    mov     edi, 0xC80148               # add rax, rcx
-    call    jit_emit24p
+    EMIT24  0xC80148               # add rax, rcx
     call    jit_emit_ovf_check
     jmp     .Ljce_done
 
@@ -1671,8 +1659,7 @@ jit_compile_expr:
     mov     esi, [rbp - 268]
     xor     edx, edx
     call    jit_compile_binop_args
-    lea     rsi, [rip + .Lb_sub]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_sub
     jmp     .Ljce_done
 
     # --- Nat.mul (2 args) ---
@@ -1695,8 +1682,7 @@ jit_compile_expr:
     mov     [rbp - 280], edx
     mov     edi, r13d
     call    jit_compile_expr
-    mov     edi, 0xC06948               # imul rax, rax, imm32
-    call    jit_emit24p
+    EMIT24  0xC06948               # imul rax, rax, imm32
     mov     edi, [rbp - 280]
     call    jit_emit32
     call    jit_emit_ovf_check
@@ -1706,8 +1692,7 @@ jit_compile_expr:
     mov     esi, [rbp - 268]
     mov     edx, 1
     call    jit_compile_binop_args
-    mov     edi, 0xE1F748               # mul rcx
-    call    jit_emit24p
+    EMIT24  0xE1F748               # mul rcx
     call    jit_emit_ovf_check
     jmp     .Ljce_done
 
@@ -1825,8 +1810,7 @@ jit_compile_expr:
     mov     edi, [rbp - 268]
     call    jit_compile_expr
 .Ljce_cmp_imm:
-    mov     edi, 0x3D48                 # cmp rax, imm32
-    call    jit_emit16
+    EMIT16  0x3D48                 # cmp rax, imm32
     mov     edi, [rbp - 280]
     call    jit_emit32
     mov     edi, r13d
@@ -1837,8 +1821,7 @@ jit_compile_expr:
     mov     esi, [rbp - 268]
     mov     edx, 1
     call    jit_compile_binop_args
-    mov     edi, 0xC13948               # cmp rcx, rax
-    call    jit_emit24p
+    EMIT24  0xC13948               # cmp rcx, rax
     mov     edi, r13d
     call    jit_emit_setcc
     jmp     .Ljce_done
@@ -1877,8 +1860,7 @@ jit_compile_expr:
 .Ljce_br_1case:
     mov     edi, [rbp - 260]
     call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    EMIT8   0x50
     mov     edi, r14d
     call    jit_compile_expr
     mov     rsi, r13
@@ -1887,31 +1869,25 @@ jit_compile_expr:
 .Ljce_br_cmov_gen:
     mov     edi, [rbp - 260]
     call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    EMIT8   0x50
     mov     edi, [rbp - 268]
     call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    EMIT8   0x50
     mov     edi, [rbp - 264]
     call    jit_compile_expr
-    lea     rsi, [rip + .Lb_br_cmov]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_br_cmov
     jmp     .Ljce_done
 .Ljce_br_branching:
     mov     edi, [rbp - 260]
     call    jit_compile_expr
-    mov     edi, 0xC08548               # test rax, rax
-    call    jit_emit24p
-    mov     edi, 0x850F                 # jnz rel32
-    call    jit_emit16
+    EMIT24  0xC08548               # test rax, rax
+    EMIT16  0x850F                 # jnz rel32
     mov     r12, [rip + g_jit_ptr]
     xor     edi, edi
     call    jit_emit32
     mov     edi, [rbp - 268]
     call    jit_compile_expr
-    mov     edi, 0xE9                   # jmp rel32
-    call    jit_emit8
+    EMIT8   0xE9                   # jmp rel32
     mov     r13, [rip + g_jit_ptr]
     xor     edi, edi
     call    jit_emit32
@@ -1957,18 +1933,15 @@ jit_compile_expr:
     mov     [rbp - 284], eax
     mov     edi, [rbp - 256]
     call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    EMIT8   0x50
     ENV_PUSH ENV_FORBIDDEN
     mov     edi, [rbp - 280]
     call    jit_compile_expr
-    mov     edi, 0x50
-    call    jit_emit8
+    EMIT8   0x50
     mov     edi, [rbp - 284]
     call    jit_compile_expr
     call    jit_env_pop
-    lea     rsi, [rip + .Lb_br_cmov]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_br_cmov
     jmp     .Ljce_done
 
     # --- Nat.rec motive zero_case succ_case n [init_acc] (4 or 5 args) ---
@@ -2350,8 +2323,7 @@ jit_compile_natrec_scalar:
     mov     [rbp - 52], edx             # factor_expr
     mov     [rbp - 56], ecx             # addend_expr (0 if none)
     mov     dword ptr [rip + g_jit_ret_u128], 1
-    lea     rsi, [rip + .Lb_m256_zero]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_m256_zero
 
     mov     dword ptr [rbp - 60], 0     # is_const_factor = 0
     cmp     dword ptr [rbp - 56], 0
@@ -2365,14 +2337,12 @@ jit_compile_natrec_scalar:
     mov     rax, 0xFFFFFFFF
     cmp     rdx, rax
     ja      .Lnrs_m256_r10_64
-    mov     edi, 0xBA41                 # mov r10d, imm32
-    call    jit_emit16
+    EMIT16  0xBA41                 # mov r10d, imm32
     pop     rdi
     call    jit_emit32
     jmp     .Lnrs_m256_loop_hdr
 .Lnrs_m256_r10_64:
-    mov     edi, 0xBA49                 # movabs r10, imm64
-    call    jit_emit16
+    EMIT16  0xBA49                 # movabs r10, imm64
     pop     rdi
     call    jit_emit64
 
@@ -2384,56 +2354,44 @@ jit_compile_natrec_scalar:
     jne     .Lnrs_m256_body_const
 
     # Dynamic factor / MAC: save r8, r9 across jit_compile_expr
-    mov     edi, 0x51415041             # push r8; push r9
-    call    jit_emit32
+    EMIT32  0x51415041             # push r8; push r9
     ENV_PUSH ENV_REG, 0
     ENV_PUSH ENV_FORBIDDEN
 
     mov     edi, [rbp - 52]
     call    jit_compile_expr
-    mov     edi, 0x50                   # push rax (factor)
-    call    jit_emit8
+    EMIT8   0x50                   # push rax (factor)
     cmp     dword ptr [rbp - 56], 0
     je      .Lnrs_m256_no_addend
     mov     edi, [rbp - 56]
     call    jit_compile_expr
-    mov     edi, 0xC68948               # mov rsi, rax (addend)
-    call    jit_emit24p
+    EMIT24  0xC68948               # mov rsi, rax (addend)
 .Lnrs_m256_no_addend:
     mov     edi, 2
     call    jit_env_pop_n
-    mov     edi, 0x59415A41             # pop r10; pop r9
-    call    jit_emit32
-    mov     edi, 0x5841                 # pop r8
-    call    jit_emit16
+    EMIT32  0x59415A41             # pop r10; pop r9
+    EMIT16  0x5841                 # pop r8
 
 .Lnrs_m256_body_const:
     # Limb 0: mov rax, r13; mul r10
-    mov     edi, 0xE8894C
-    call    jit_emit24p
-    mov     edi, 0xE2F749
-    call    jit_emit24p
+    EMIT24  0xE8894C
+    EMIT24  0xE2F749
     cmp     dword ptr [rbp - 56], 0
     je      .Lnrs_m256_l0_store
-    mov     edi, 0xF00148               # add rax, rsi
-    call    jit_emit24p
-    mov     edi, 0x00D28348             # adc rdx, 0
-    call    jit_emit32
+    EMIT24  0xF00148               # add rax, rsi
+    EMIT32  0x00D28348             # adc rdx, 0
 .Lnrs_m256_l0_store:
     EMIT24  0xC58949                    # mov r13, rax
-    mov     edi, 0xD18948               # mov rcx, rdx
-    call    jit_emit24p
+    EMIT24  0xD18948               # mov rcx, rdx
 
     # Limbs 1, 2, 3 + >256-bit overflow latch
-    lea     rsi, [rip + .Lb_m256_limbs123]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_m256_limbs123
 
     mov     rdi, r13
     mov     rsi, rbx
     call    jit_emit_loop_end
     EMIT24  0xE8894C                    # mov rax, r13
-    mov     edi, 0xF2894C               # mov rdx, r14
-    call    jit_emit24p
+    EMIT24  0xF2894C               # mov rdx, r14
     jmp     .Lnrs_done
 
 .Lnrs_fail:
@@ -2530,13 +2488,11 @@ jit_compile_natrec_pair_core:
 
     mov     edi, [rbp - 64]
     call    jit_compile_expr
-    mov     edi, 0x50                   # push rax
-    call    jit_emit8
+    EMIT8   0x50                   # push rax
     mov     edi, [rbp - 68]
     call    jit_compile_expr
     EMIT24  0xC68949                    # mov r14, rax
-    mov     edi, 0x5D41                 # pop r13
-    call    jit_emit16
+    EMIT16  0x5D41                 # pop r13
 
     mov     edi, 2
     call    jit_env_pop_n
@@ -2611,8 +2567,7 @@ jit_compile_natrec_ho:
     call    jit_compile_expr
     EMIT24  0xC58949                    # mov r13, rax
     EMIT24  0xDB8548                    # test rbx, rbx
-    mov     edi, 0x840F                 # jz done
-    call    jit_emit16
+    EMIT16  0x840F                 # jz done
     mov     rbx, [rip + g_jit_ptr]
     xor     edi, edi
     call    jit_emit32
@@ -2631,8 +2586,7 @@ jit_compile_natrec_ho:
 
     EMIT24  0xC58949                    # mov r13, rax
     EMIT24  0xDB8548                    # test rbx, rbx
-    mov     edi, 0x850F                 # jnz loop_top
-    call    jit_emit16
+    EMIT16  0x850F                 # jnz loop_top
     mov     rdi, r13
     call    jit_emit_rel32_back
     mov     rdi, rbx
@@ -2777,8 +2731,7 @@ jit_emit_list_data:
     push    r12
     push    r13
     mov     ebx, edi                    # len
-    mov     edi, 0xE9                   # jmp rel32
-    call    jit_emit8
+    EMIT8   0xE9                   # jmp rel32
     mov     r12, [rip + g_jit_ptr]      # patch_over_data
     xor     edi, edi
     call    jit_emit32
@@ -2797,8 +2750,7 @@ jit_emit_list_data:
 .Ljeld_done:
     mov     rdi, r12
     call    jit_patch_rel32
-    mov     edi, 0x358D4C               # lea r14, [rip + disp32]
-    call    jit_emit24p
+    EMIT24  0x358D4C               # lea r14, [rip + disp32]
     mov     rdi, r13
     call    jit_emit_rel32_back
     pop     r13
@@ -2859,8 +2811,7 @@ jit_compile_listrec_scalar:
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
     EMIT24  0xCBFF48                    # dec rbx
-    mov     edi, 0xDE048B49             # mov rax, [r14 + rbx*8]
-    call    jit_emit32
+    EMIT32  0xDE048B49             # mov rax, [r14 + rbx*8]
     mov     edi, r12d
     call    jit_emit_store_slot
 
@@ -2877,28 +2828,17 @@ jit_compile_listrec_scalar:
 
     EMIT24  0xC58949                    # mov r13, rax
     EMIT24  0xDB8548                    # test rbx, rbx
-    mov     edi, 0x850F                 # jnz loop_top
-    call    jit_emit16
+    EMIT16  0x850F                 # jnz loop_top
     mov     rdi, r13
     call    jit_emit_rel32_back
 
 .Llrs_ret_r13:
     EMIT24  0xE8894C                    # mov rax, r13
-    jmp     .Llrs_done
+    jmp     .Lnrs_done
 .Llrs_fail:
-    mov     dword ptr [rip + g_jit_err], 1
-.Llrs_done:
-    mov     dword ptr [rip + g_jit_in_loop], 0
-    add     rsp, 48
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    pop     rbp
-    ret
+    jmp     .Lnrs_fail
 .Llrs_nested_fail:
-    mov     dword ptr [rip + g_jit_err], 1
-    ret
+    jmp     .Lnrs_nested_fail
 
 # jit_compile_listrec_ho(edi=nil_case, esi=cons_case, edx=list_expr, ecx=init_acc)
 jit_compile_listrec_ho:
@@ -2955,8 +2895,7 @@ jit_compile_listrec_ho:
     mov     edi, [rbp - 56]
     call    jit_emit_mov_rax_imm64
     EMIT24  0xC48949                    # mov r12, rax
-    mov     edi, 0xDB31                 # xor ebx, ebx
-    call    jit_emit16
+    EMIT16  0xDB31                 # xor ebx, ebx
 
     mov     edi, 8
     mov     esi, 280
@@ -2966,8 +2905,7 @@ jit_compile_listrec_ho:
     mov     r12d, eax
 
     mov     r13, [rip + g_jit_ptr]      # loop_top
-    mov     edi, 0xDE048B49             # mov rax, [r14 + rbx*8]
-    call    jit_emit32
+    EMIT32  0xDE048B49             # mov rax, [r14 + rbx*8]
     mov     edi, r12d
     call    jit_emit_store_slot
 
@@ -2984,12 +2922,9 @@ jit_compile_listrec_ho:
     sub     dword ptr [rip + g_jit_next_slot], 8
 
     EMIT24  0xC58949                    # mov r13, rax
-    mov     edi, 0xC3FF48               # inc rbx
-    call    jit_emit24p
-    mov     edi, 0xE3394C               # cmp rbx, r12
-    call    jit_emit24p
-    mov     edi, 0x820F                 # jb loop_top
-    call    jit_emit16
+    EMIT24  0xC3FF48               # inc rbx
+    EMIT24  0xE3394C               # cmp rbx, r12
+    EMIT16  0x820F                 # jb loop_top
     mov     rdi, r13
     call    jit_emit_rel32_back
 
@@ -2998,21 +2933,11 @@ jit_compile_listrec_ho:
     mov     edi, [rbp - 60]
     call    jit_compile_expr
     call    jit_env_pop
-    jmp     .Llrh_done
+    jmp     .Lnrs_done
 .Llrh_fail:
-    mov     dword ptr [rip + g_jit_err], 1
-.Llrh_done:
-    mov     dword ptr [rip + g_jit_in_loop], 0
-    add     rsp, 48
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
-    pop     rbp
-    ret
+    jmp     .Lnrs_fail
 .Llrh_nested_fail:
-    mov     dword ptr [rip + g_jit_err], 1
-    ret
+    jmp     .Lnrs_nested_fail
 
 # =============================================================================
 # PUBLIC JIT API (Internal + C-ABI safe)
@@ -3072,8 +2997,7 @@ jit_emit_fn_prologue:
 jit_emit_fn_epilogue:
     cmp     dword ptr [rip + g_jit_ret_u128], 0
     jne     .Ljefe_u128
-    lea     rsi, [rip + .Lb_epilogue_z]
-    call    jit_emit_blob
+    EMIT_BLOB .Lb_epilogue_z
 .Ljefe_u128:
     lea     rsi, [rip + .Lb_epilogue]
     jmp     jit_emit_blob
