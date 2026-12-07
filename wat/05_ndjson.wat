@@ -35,23 +35,37 @@
   ;; ID Map Helpers (Name: 2,097,152, Level: 1,048,576, Expr: 16,777,216)
   ;; ---------------------------------------------------------------------------
   (func $ndj_name_get (param $idx i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
+    (if (i32.lt_u (local.get $idx) (i32.const 2097152))
+      (then
+        (return (i32.load offset=0x3C000000 (i32.shl (local.get $idx) (i32.const 2))))
+      )
+    )
+    (if (i32.ge_u (local.get $idx) (i32.const 4194304))
       (then
         (call $set_error (i32.const 12) (i32.const 201) (local.get $idx))
         (return (i32.const -1))
       )
     )
-    (i32.load (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))))
+    (i32.load offset=0x40400000
+      (i32.shl (i32.sub (local.get $idx) (i32.const 2097152)) (i32.const 2)))
   )
 
   (func $ndj_name_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 2097152))
+    (if (i32.lt_u (local.get $idx) (i32.const 2097152))
+      (then
+        (i32.store offset=0x3C000000 (i32.shl (local.get $idx) (i32.const 2)) (local.get $val))
+        (return (i32.const 1))
+      )
+    )
+    (if (i32.ge_u (local.get $idx) (i32.const 4194304))
       (then
         (call $set_error (i32.const 12) (i32.const 202) (local.get $idx))
         (return (i32.const 0))
       )
     )
-    (i32.store (i32.add (i32.const 0x3C000000) (i32.shl (local.get $idx) (i32.const 2))) (local.get $val))
+    (i32.store offset=0x40400000
+      (i32.shl (i32.sub (local.get $idx) (i32.const 2097152)) (i32.const 2))
+      (local.get $val))
     (i32.const 1)
   )
 
@@ -78,13 +92,22 @@
 
   (func $ndj_expr_get (param $idx i32) (result i32)
     (local $e i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 33554431))
+    (if (i32.lt_u (local.get $idx) (i32.const 33554431))
       (then
-        (call $set_error (i32.const 12) (i32.const 205) (local.get $idx))
-        (return (i32.const 0))
+        (local.set $e (i32.load offset=0x54000000 (i32.shl (local.get $idx) (i32.const 2))))
+      )
+      (else
+        (if (i32.ge_u (local.get $idx) (i32.const 48234495))
+          (then
+            (call $set_error (i32.const 12) (i32.const 205) (local.get $idx))
+            (return (i32.const 0))
+          )
+        )
+        (local.set $e
+          (i32.load offset=0x3CC00000
+            (i32.shl (i32.sub (local.get $idx) (i32.const 33554431)) (i32.const 2))))
       )
     )
-    (local.set $e (i32.load offset=0x54000000 (i32.shl (local.get $idx) (i32.const 2))))
     (if (i32.eqz (local.get $e))
       (then
         (call $set_error (i32.const 12) (i32.const 206) (local.get $idx))
@@ -95,16 +118,25 @@
   )
 
   (func $ndj_expr_set (param $idx i32) (param $val i32) (result i32)
-    (if (i32.ge_u (local.get $idx) (i32.const 33554431))
+    (if (i32.lt_u (local.get $idx) (i32.const 33554431))
       (then
-        (call $set_error (i32.const 12) (i32.const 207) (local.get $idx))
-        (return (i32.const 0))
+        (i32.store offset=0x54000000 (i32.shl (local.get $idx) (i32.const 2)) (local.get $val))
+      )
+      (else
+        (if (i32.ge_u (local.get $idx) (i32.const 48234495))
+          (then
+            (call $set_error (i32.const 12) (i32.const 207) (local.get $idx))
+            (return (i32.const 0))
+          )
+        )
+        (i32.store offset=0x3CC00000
+          (i32.shl (i32.sub (local.get $idx) (i32.const 33554431)) (i32.const 2))
+          (local.get $val))
       )
     )
     (if (i32.gt_u (local.get $idx) (global.get $g_ndj_max_ie))
       (then (global.set $g_ndj_max_ie (local.get $idx)))
     )
-    (i32.store offset=0x54000000 (i32.shl (local.get $idx) (i32.const 2)) (local.get $val))
     (i32.const 1)
   )
 
@@ -3104,14 +3136,25 @@
     ;; Clear IO ID maps ONLY if previously dirtied
     (if (global.get $g_io_dirty)
       (then
-        ;; Name + Level maps (12 MiB: 0x3C000000..0x3CBFFFFF)
+        ;; Name Seg 0 + Level maps (12 MiB: 0x3C000000..0x3CBFFFFF) + Name Seg 1 (8 MiB: 0x40400000..0x40BFFFFF)
         (memory.fill (i32.const 0x3C000000) (i32.const 0) (i32.const 0x00C00000))
-        ;; NDJSON Expr map (0x54000000..0x5BFFFFFB) up to max_ie + 1
+        (memory.fill (i32.const 0x40400000) (i32.const 0) (i32.const 0x00800000))
+        ;; NDJSON Expr map (Seg 0: 0x54000000..0x5BFFFFFB, Seg 1: 0x3CC00000..0x403FFFFB) up to max_ie + 1
         (if (global.get $g_ndj_max_ie)
           (then
-            (local.set $esz (i32.shl (i32.add (global.get $g_ndj_max_ie) (i32.const 1)) (i32.const 2)))
-            (if (i32.gt_u (local.get $esz) (i32.const 0x07FFFFFC)) (then (local.set $esz (i32.const 0x07FFFFFC))))
-            (memory.fill (i32.const 0x54000000) (i32.const 0) (local.get $esz))
+            (if (i32.ge_u (global.get $g_ndj_max_ie) (i32.const 33554431))
+              (then
+                (memory.fill (i32.const 0x54000000) (i32.const 0) (i32.const 0x07FFFFFC))
+                (local.set $esz (i32.shl (i32.sub (i32.add (global.get $g_ndj_max_ie) (i32.const 1)) (i32.const 33554431)) (i32.const 2)))
+                (if (i32.gt_u (local.get $esz) (i32.const 0x03800000)) (then (local.set $esz (i32.const 0x03800000))))
+                (memory.fill (i32.const 0x3CC00000) (i32.const 0) (local.get $esz))
+              )
+              (else
+                (local.set $esz (i32.shl (i32.add (global.get $g_ndj_max_ie) (i32.const 1)) (i32.const 2)))
+                (if (i32.gt_u (local.get $esz) (i32.const 0x07FFFFFC)) (then (local.set $esz (i32.const 0x07FFFFFC))))
+                (memory.fill (i32.const 0x54000000) (i32.const 0) (local.get $esz))
+              )
+            )
           )
         )
         (i32.store (i32.const 0x54000000) (i32.const 0))

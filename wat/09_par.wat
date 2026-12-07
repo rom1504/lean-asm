@@ -23,8 +23,8 @@
     (if (i32.and (i32.le_u (global.get $g_expr_cnt) (i32.const 1))
                  (i32.gt_u (local.get $expr_mask) (global.get $g_expr_ht_mask)))
       (then
-        (if (i32.gt_u (local.get $expr_mask) (i32.const 0x3FFFFFF))
-          (then (local.set $expr_mask (i32.const 0x3FFFFFF)))
+        (if (i32.gt_u (local.get $expr_mask) (i32.const 0xFFFFFF))
+          (then (local.set $expr_mask (i32.const 0xFFFFFF)))
         )
         (global.set $g_expr_ht_mask (local.get $expr_mask))
       )
@@ -67,8 +67,8 @@
   )
 
   (func $par_set_expr_ht_mask (export "par_set_expr_ht_mask") (param $mask i32)
-    (if (i32.gt_u (local.get $mask) (i32.const 0x3FFFFFF))
-      (then (local.set $mask (i32.const 0x3FFFFFF)))
+    (if (i32.gt_u (local.get $mask) (i32.const 0xFFFFFF))
+      (then (local.set $mask (i32.const 0xFFFFFF)))
     )
     (global.set $g_expr_ht_mask (local.get $mask))
   )
@@ -224,7 +224,7 @@
     (global.set $g_par_base_expr_cnt (global.get $g_expr_cnt))
     (global.set $g_par_base_aux_ptr (global.get $g_aux_ptr))
     (global.set $g_decl_mark (global.get $g_expr_cnt))
-    ;; Pre-size L3-resident Transient Expr HT to 1 MiB (262,144 slots) for ZERO rehashes
+    ;; Pre-size L2/L3-resident Transient Expr HT to 128 KiB (32,768 slots)
     (global.set $g_trans_ht_mask (i32.const 0x7FFF))
   )
 
@@ -457,6 +457,7 @@
 
     ;; For Def (kind=2), verify strict declaration-order acyclicity BEFORE env_insert
     ;; so no subsequent Phase-1 inductive can unfold a circular or forward-ref Def.
+    ;; Bit 31 of $kind = precheck_acyclic_ok (verified O(1) via live dep_lp[] in C shim).
     (if (i32.eq (local.get $kind) (i32.const 2))
       (then
         (if (i32.eqz (call $par_expr_decls_lt (local.get $type) (global.get $g_decl_cnt)))
@@ -467,6 +468,7 @@
         )
       )
     )
+    (local.set $kind (i32.and (local.get $kind) (i32.const 0x7FFFFFFF)))
 
     (local.set $id (call $chk_decl_alloc))
     (if (i32.eqz (local.get $id)) (then (return (i32.const 0))))
@@ -575,8 +577,17 @@
             )
           )
           (else
-            (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x03C00000))
-              (then (local.set $reclaim_lim (i32.const 0x03C00000)))
+            (if (i32.lt_u (local.get $base) (i32.const 0x026BFFF0))
+              (then
+                (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x026B0000))
+                  (then (local.set $reclaim_lim (i32.const 0x026B0000)))
+                )
+              )
+              (else
+                (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x03C00000))
+                  (then (local.set $reclaim_lim (i32.const 0x03C00000)))
+                )
+              )
             )
           )
         )

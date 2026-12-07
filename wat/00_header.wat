@@ -5,9 +5,13 @@
 
   ;; 2,048 MiB = 32,768 pages of 64 KiB (demand-paged virtual memory on Linux)
   ;;   0x06800000..0x327FFFF0 : Expr Arena Seg 0 (704 MiB, 23,068,655 Exprs, id < 0x015FFFF0)
+  ;;   0x44000000..0x47FFFFFC : Expr HT          (64 MiB, 16,777,216 slots, mask <= 0xFFFFFF)
+  ;;   0x48000000..0x48FFFFF0 : Name Arena Seg 1 (16 MiB,  1,048,560 Names, id in [0x04600000, 0x046FFFF0))
+  ;;   0x49000000..0x53FFFFF0 : Expr Arena Seg 1 (176 MiB, 5,767,152 Exprs, id in [0x02140000, 0x026BFFF0))
   ;;   0x5C000000..0x61FFFFF0 : Aux List Arena   (96 MiB)
   ;;   0x62000000..0x627FFFF0 : expr_has_lp bits (8 MiB, 67,108,864 bits)
-  ;;   0x62800000..0x7FFFFFF0 : Expr Arena Seg 1 (472 MiB, 15,466,480 Exprs, id in [0x02E00000, 0x03CBFFF0))
+  ;;   0x62800000..0x7FFFFFF0 : Expr Arena Seg 2 (472 MiB, 15,466,480 Exprs, id in [0x02E00000, 0x03CBFFF0))
+  ;;   Total live capacity: 44,302,287 Exprs (1,352 MiB), 3,145,710 Names (48 MiB)
   (memory (export "memory") 32768 32768)
 
   ;; Arena pointers & counters
@@ -32,7 +36,7 @@
   ;; Dynamic hash table masks (start small to avoid zero-page faults, double on >50% load)
   (global $g_name_ht_mask  (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x3FFFFF)
   (global $g_level_ht_mask (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
-  (global $g_expr_ht_mask  (mut i32) (i32.const 0x3FFFF))   ;; 262,144 slots = 1 MiB (up to 0x3FFFFFF)
+  (global $g_expr_ht_mask  (mut i32) (i32.const 0x3FFFF))   ;; 262,144 slots = 1 MiB (up to 0xFFFFFF = 64 MiB)
   (global $g_env_ht_mask   (mut i32) (i32.const 0xFFFF))    ;; 65,536 slots = 256 KiB (up to 0x1FFFFF)
 
   ;; ---------------------------------------------------------------------------
@@ -157,7 +161,7 @@
         (memory.fill (i32.const 0x06000000) (i32.const 0) (local.get $sz))
 
         (local.set $sz (i32.shl (i32.add (global.get $g_expr_ht_mask) (i32.const 1)) (i32.const 2)))
-        (if (i32.gt_u (local.get $sz) (i32.const 0x0FFFFFFC)) (then (local.set $sz (i32.const 0x0FFFFFFC))))
+        (if (i32.gt_u (local.get $sz) (i32.const 0x04000000)) (then (local.set $sz (i32.const 0x04000000))))
         (memory.fill (i32.const 0x44000000) (i32.const 0) (local.get $sz))
 
         (local.set $sz (i32.shl (i32.add (global.get $g_env_ht_mask) (i32.const 1)) (i32.const 2)))
