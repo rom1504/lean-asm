@@ -47,7 +47,7 @@ g_end_ts:           .quad 0, 0
 .globl g_trans_app_mask, g_trans_app_shift, g_trans_expr_mask
 .globl g_name_ht_mask, g_level_ht_mask, g_expr_ht_mask, g_env_ht_mask
 .globl g_decl_checked
-.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch, g_p1_direct, g_par_n2d_ready
+.globl g_num_jobs, g_par_base_expr_cnt, g_par_base_aux_ptr, g_par_decl_epoch, g_p1_direct, g_p1_app_cnt, g_par_n2d_ready
 
 g_str_ptr:          .long 0
 g_name_cnt:         .long 0
@@ -83,6 +83,7 @@ g_par_base_expr_cnt:.long 0
 g_par_base_aux_ptr: .long 0
 g_par_decl_epoch:   .long 0
 g_p1_direct:        .long 0
+g_p1_app_cnt:       .long 0
 g_par_n2d_ready:    .long 0
 g_child_pids:       .space 64       # up to 16 worker PIDs
 
@@ -98,6 +99,9 @@ g_child_pids:       .space 64       # up to 16 worker PIDs
 .globl g_name_Char, g_name_Char_ofNat
 .globl g_name_List, g_name_List_nil, g_name_List_cons, g_name_List_rec_id
 .globl g_name_Quot, g_name_Quot_mk, g_name_Quot_lift, g_name_Quot_ind
+.globl g_name_Eq, g_name_Eq_refl, g_name_Eq_rec, g_name_Eq_ndrec, g_name_rec
+.globl g_name_Prod, g_name_Prod_mk, g_name_Prod_fst, g_name_Prod_snd
+.globl g_hot_const_handler
 .globl g_name_Eq, g_name_rec
 
 g_name_Nat:             .long 0
@@ -135,7 +139,17 @@ g_name_Quot_mk:         .long 0
 g_name_Quot_lift:       .long 0
 g_name_Quot_ind:        .long 0
 g_name_Eq:              .long 0
+g_name_Eq_refl:         .long 0
+g_name_Eq_rec:          .long 0
+g_name_Eq_ndrec:        .long 0
 g_name_rec:             .long 0
+g_name_Prod:            .long 0
+g_name_Prod_mk:         .long 0
+g_name_Prod_fst:        .long 0
+g_name_Prod_snd:        .long 0
+
+.align 8
+g_hot_const_handler:    .space 512      # 64 x u64 AOT direct-threaded hot reduction handlers
 
 g_fmt_buf:          .space 128
 g_rev_buf:          .space 32
@@ -173,7 +187,12 @@ s_mk:           .ascii "mk"
 s_lift:         .ascii "lift"
 s_ind:          .ascii "ind"
 s_Eq:           .ascii "Eq"
+s_refl:         .ascii "refl"
+s_ndrec:        .ascii "ndrec"
 s_rec:          .ascii "rec"
+s_Prod:         .ascii "Prod"
+s_fst:          .ascii "fst"
+s_snd:          .ascii "snd"
 
 .align 4
 canary_offsets:
@@ -552,9 +571,9 @@ kernel_init:
     mov     dword ptr [rip + g_trans_expr_epoch], 1
     mov     dword ptr [rip + g_trans_app_cnt],    0
     mov     dword ptr [rip + g_trans_expr_cnt],   0
-    mov     dword ptr [rip + g_trans_app_mask],   0xFFFF
-    mov     dword ptr [rip + g_trans_app_shift],  48
-    mov     dword ptr [rip + g_trans_expr_mask],  0xFFFF
+    mov     dword ptr [rip + g_trans_app_mask],   0x3FFF
+    mov     dword ptr [rip + g_trans_app_shift],  50
+    mov     dword ptr [rip + g_trans_expr_mask],  0x1FFF
     mov     dword ptr [rip + g_name_ht_mask],  0xFFFF
     mov     dword ptr [rip + g_level_ht_mask], 0xFFFF
     mov     dword ptr [rip + g_expr_ht_mask],  0x3FFFF
@@ -829,18 +848,69 @@ kernel_init:
     call    intern_name_lit
     mov     [rip + g_name_Quot_ind], eax
 
-    # Eq, rec
+    # Zero AOT hot reduction handler table (64 x 8B)
+    lea     rdi, [rip + g_hot_const_handler]
+    xor     eax, eax
+    mov     ecx, 64
+    rep     stosq
+
+    # Eq, Eq.refl, Eq.rec, Eq.ndrec, rec
     xor     edi, edi
     lea     rsi, [rip + s_Eq]
     mov     edx, 2
     call    intern_name_lit
     mov     [rip + g_name_Eq], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_refl]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Eq_refl], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_rec]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Eq_rec], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_ndrec]
+    mov     edx, 5
+    call    intern_name_lit
+    mov     [rip + g_name_Eq_ndrec], eax
 
     xor     edi, edi
     lea     rsi, [rip + s_rec]
     mov     edx, 3
     call    intern_name_lit
     mov     [rip + g_name_rec], eax
+
+    # Prod, Prod.mk, Prod.fst, Prod.snd
+    xor     edi, edi
+    lea     rsi, [rip + s_Prod]
+    mov     edx, 4
+    call    intern_name_lit
+    mov     [rip + g_name_Prod], eax
+    mov     ebx, eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_mk]
+    mov     edx, 2
+    call    intern_name_lit
+    mov     [rip + g_name_Prod_mk], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_fst]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Prod_fst], eax
+
+    mov     edi, ebx
+    lea     rsi, [rip + s_snd]
+    mov     edx, 3
+    call    intern_name_lit
+    mov     [rip + g_name_Prod_snd], eax
 
     pop     rbx
     ret

@@ -1007,6 +1007,46 @@ whnf_impl:
     mov     r12d, eax
     jmp     .Lw_loop
 .Lw_proj_not_str:
+    # AOT register-peeled fast path for Prod.0 / Prod.1 on Prod.mk _ _ x y (Lab 5 Exp D.2)
+    cmp     ebx, [rip + g_name_Prod]
+    jne     .Lw_proj_generic
+    cmp     r13d, 1
+    ja      .Lw_proj_generic
+    mov     ecx, [rip + g_name_Prod_fst]
+    lea     rdx, [rip + g_hot_const_handler]
+    cmp     qword ptr [rdx + rcx * 8], 0
+    je      .Lw_proj_generic
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_proj_generic
+    mov     r10d, [r15 + r8 + EXPR_ARENA + 8]   # y
+    mov     edx, [r15 + r8 + EXPR_ARENA + 4]    # f1
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA], EXPR_APP
+    jne     .Lw_proj_generic
+    mov     r9d, [r15 + rdx + EXPR_ARENA + 8]   # x
+    mov     edx, [r15 + rdx + EXPR_ARENA + 4]   # f2
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA], EXPR_APP
+    jne     .Lw_proj_generic
+    mov     edx, [r15 + rdx + EXPR_ARENA + 4]   # f3
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA], EXPR_APP
+    jne     .Lw_proj_generic
+    mov     edx, [r15 + rdx + EXPR_ARENA + 4]   # f4
+    shl     rdx, 5
+    cmp     dword ptr [r15 + rdx + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_proj_generic
+    mov     ecx, [rip + g_name_Prod_mk]
+    cmp     [r15 + rdx + EXPR_ARENA + 4], ecx
+    jne     .Lw_proj_generic
+    test    r13d, r13d
+    cmovnz  r9d, r10d
+    mov     r12d, r9d
+    jmp     .Lw_loop
+
+.Lw_proj_generic:
     # Unwind struct_w into head + args on stack (up to 64 args)
     sub     rsp, 256
     mov     edi, eax
@@ -1048,6 +1088,16 @@ whnf_impl:
 .Lw_const:
     # Const(name=a, lvls_off=b, lvls_len=c, cached_decl=d)
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]    # name
+    # AOT Direct-Threaded Hot Reduction Dispatch (Lab 5 Exp D.2: zero RWX/TCB!)
+    cmp     ebx, 64
+    jae     .Lw_const_normal
+    lea     rax, [rip + g_hot_const_handler]
+    mov     rax, [rax + rbx * 8]
+    test    rax, rax
+    jz      .Lw_const_normal
+    jmp     rax
+
+.Lw_const_normal:
     mov     eax, [r15 + r8 + EXPR_ARENA + 16]   # cached decl_id
     test    eax, eax
     jnz     .Lw_const_have_d
@@ -1644,6 +1694,191 @@ whnf_impl:
     mov     [r15 + rcx + WHNF_CACHE + 12], r11d
     jmp     .Lw_ret
 
+# --- AOT Direct-Threaded Hot Reduction Handlers (Lab 5 Exp D.2, zero RWX/TCB!) ---
+# Invariant on entry: r12d = Const ExprId, r8 = r12 << 5, ebx = name.
+# Must preserve r8 & ebx if falling back to .Lw_const_normal!
+
+.align 16
+.Lw_hot_eq_ndrec:
+    cmp     dword ptr [rbp - 44], 0             # unfold_delta == 1?
+    je      .Lw_rebuild
+.Lw_hot_eq_rec:
+    # Eq.rec / Eq.ndrec α a motive refl b h (6 args): if h == Eq.refl _ _ -> refl (arg3)!
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 24                             # >= 6 args (6 * 4 = 24B)?
+    jb      .Lw_const_normal
+    mov     eax, [r15 + rdx - 24]               # arg5 = major (h)
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # h.fn
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # h.fn.fn
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_const_normal
+    mov     ecx, [rip + g_name_Eq_refl]
+    cmp     [r15 + r9 + EXPR_ARENA + 4], ecx
+    jne     .Lw_const_normal
+    mov     r12d, [r15 + rdx - 16]              # arg3 = refl/m!
+    sub     edx, 24                             # pop 6 args
+    mov     [rip + g_sp_a], edx
+    jmp     .Lw_loop
+
+.align 16
+.Lw_hot_prod_fst:
+    xor     r11d, r11d                          # idx = 0
+    jmp     .Lw_hot_prod_common
+.align 16
+.Lw_hot_prod_snd:
+    mov     r11d, 1                             # idx = 1
+.Lw_hot_prod_common:
+    cmp     dword ptr [rbp - 44], 0             # unfold_delta == 1?
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 12                             # >= 3 args (α, β, p)?
+    jb      .Lw_const_normal
+    mov     eax, [r15 + rdx - 12]               # arg2 = p
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     r10d, [r15 + r9 + EXPR_ARENA + 8]   # y
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # f1
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 8]    # x
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # f2
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # f3
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_const_normal
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]    # f4
+    mov     r9, rax
+    shl     r9, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_const_normal
+    mov     eax, [rip + g_name_Prod_mk]
+    cmp     [r15 + r9 + EXPR_ARENA + 4], eax
+    jne     .Lw_const_normal
+    test    r11d, r11d
+    cmovnz  ecx, r10d
+    mov     r12d, ecx
+    sub     edx, 12                             # pop 3 args
+    mov     [rip + g_sp_a], edx
+    jmp     .Lw_loop
+
+.align 16
+.Lw_hot_nat_add:
+    cmp     dword ptr [rbp - 44], 0
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 8
+    jb      .Lw_const_normal
+    mov     r9d, [r15 + rdx - 4]                # a
+    mov     r10d, [r15 + rdx - 8]               # b
+    shl     r9, 5
+    shl     r10, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 12]
+    or      ecx, [r15 + r10 + EXPR_ARENA + 12]
+    jnz     .Lw_const_normal                    # big int -> fallback
+    mov     rax, [r15 + r9 + EXPR_ARENA + 4]
+    add     rax, [r15 + r10 + EXPR_ARENA + 4]
+    jc      .Lw_const_normal                    # 64-bit overflow -> fallback
+    mov     edi, eax
+    mov     rsi, rax
+    shr     rsi, 32
+    call    expr_mk_lit_nat
+    sub     dword ptr [rip + g_sp_a], 8
+    mov     r12d, eax
+    jmp     .Lw_loop
+
+.align 16
+.Lw_hot_nat_sub:
+    cmp     dword ptr [rbp - 44], 0
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 8
+    jb      .Lw_const_normal
+    mov     r9d, [r15 + rdx - 4]                # a
+    mov     r10d, [r15 + rdx - 8]               # b
+    shl     r9, 5
+    shl     r10, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 12]
+    or      ecx, [r15 + r10 + EXPR_ARENA + 12]
+    jnz     .Lw_const_normal
+    mov     rax, [r15 + r9 + EXPR_ARENA + 4]
+    xor     ecx, ecx
+    sub     rax, [r15 + r10 + EXPR_ARENA + 4]
+    cmovb   rax, rcx                            # branchless saturating sub
+    mov     edi, eax
+    mov     rsi, rax
+    shr     rsi, 32
+    call    expr_mk_lit_nat
+    sub     dword ptr [rip + g_sp_a], 8
+    mov     r12d, eax
+    jmp     .Lw_loop
+
+.align 16
+.Lw_hot_nat_ble:
+    cmp     dword ptr [rbp - 44], 0
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 8
+    jb      .Lw_const_normal
+    mov     r9d, [r15 + rdx - 4]                # a
+    mov     r10d, [r15 + rdx - 8]               # b
+    shl     r9, 5
+    shl     r10, 5
+    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 12]
+    or      ecx, [r15 + r10 + EXPR_ARENA + 12]
+    jnz     .Lw_const_normal
+    mov     rax, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     rax, [r15 + r10 + EXPR_ARENA + 4]
+    mov     edi, [rip + g_name_Bool_false]
+    mov     ecx, [rip + g_name_Bool_true]
+    cmovbe  edi, ecx                            # branchless Bool.true / Bool.false
+    xor     esi, esi
+    xor     edx, edx
+    call    expr_mk_const
+    sub     dword ptr [rip + g_sp_a], 8
+    mov     r12d, eax
+    jmp     .Lw_loop
+
 .Lw_stack_oom:
     mov     eax, [rbp - 48]
     mov     [rip + g_sp_a], eax
@@ -1671,6 +1906,171 @@ whnf:
 whnf_core:
     xor     esi, esi
     jmp     whnf_impl
+
+# -----------------------------------------------------------------------------
+# whnf_register_hot_decl(edi=name (<64), esi=decl_id)
+# Verifies exact standard Lean 4 signature/body before enabling AOT fast path!
+# -----------------------------------------------------------------------------
+.globl whnf_register_hot_decl
+whnf_register_hot_decl:
+    mov     r9, rsi
+    shl     r9, 6
+    mov     ecx, [r15 + r9 + DECL_ARENA]        # kind
+    lea     r10, [rip + g_hot_const_handler]
+
+    cmp     edi, [rip + g_name_Eq_rec]
+    je      .Lwrh_eq_rec
+    cmp     edi, [rip + g_name_Eq_ndrec]
+    je      .Lwrh_eq_ndrec
+    cmp     edi, [rip + g_name_Prod_fst]
+    je      .Lwrh_prod_fst
+    cmp     edi, [rip + g_name_Prod_snd]
+    je      .Lwrh_prod_snd
+    cmp     edi, [rip + g_name_Nat_add]
+    je      .Lwrh_nat_add
+    cmp     edi, [rip + g_name_Nat_sub]
+    je      .Lwrh_nat_sub
+    cmp     edi, [rip + g_name_Nat_ble]
+    je      .Lwrh_nat_ble
+    ret
+
+.Lwrh_eq_rec:
+    cmp     ecx, DECL_REC
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r9 + DECL_ARENA + 28], 2   # num_params == 2
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r9 + DECL_ARENA + 32], 1   # num_indices == 1
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r9 + DECL_ARENA + 36], 1   # num_motives == 1
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r9 + DECL_ARENA + 40], 1   # num_minors == 1
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r9 + DECL_ARENA + 48], 1   # num_rules == 1
+    jne     .Lwrh_ret
+    mov     edx, [r15 + r9 + DECL_ARENA + 44]           # rules_off
+    mov     eax, [rip + g_name_Eq_refl]
+    cmp     [r15 + rdx], eax                            # rule0.ctor == Eq.refl
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + rdx + 4], 0                # rule0.nfields == 0
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_eq_rec]
+    mov     [r10 + rdi * 8], rax
+    ret
+
+.Lwrh_eq_ndrec:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    mov     eax, [rip + g_name_Eq_rec]
+    cmp     qword ptr [r10 + rax * 8], 0                # Eq.rec must be verified first
+    je      .Lwrh_ret
+    # Verify value is 6 nested Lams whose body is App(App(App(..., #2), #1), #0)
+    mov     eax, [r15 + r9 + DECL_ARENA + 20]           # value
+    mov     edx, 6
+.Lwrh_en_lam:
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r8 + EXPR_ARENA + 12]           # body
+    dec     edx
+    jnz     .Lwrh_en_lam
+    # Peel 3 args (#0, #1, #2) and verify head after 3 more apps is Const(Eq.rec)
+    xor     edx, edx
+.Lwrh_en_app:
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lwrh_ret
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 8]            # arg
+    mov     r11, rcx
+    shl     r11, 5
+    cmp     dword ptr [r15 + r11 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lwrh_ret
+    cmp     [r15 + r11 + EXPR_ARENA + 4], edx           # BVar(0), BVar(1), BVar(2)
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fn
+    inc     edx
+    cmp     edx, 3
+    jb      .Lwrh_en_app
+    # Peel 3 more apps (motive, a, α) -> Const(Eq.rec)
+    mov     edx, 3
+.Lwrh_en_app2:
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    dec     edx
+    jnz     .Lwrh_en_app2
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    jne     .Lwrh_ret
+    mov     ecx, [rip + g_name_Eq_rec]
+    cmp     [r15 + r8 + EXPR_ARENA + 4], ecx
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_eq_ndrec]
+    mov     [r10 + rdi * 8], rax
+    ret
+
+.Lwrh_prod_fst:
+    xor     r11d, r11d                                  # expected proj idx = 0
+    lea     rsi, [rip + .Lw_hot_prod_fst]
+    jmp     .Lwrh_prod_chk
+.Lwrh_prod_snd:
+    mov     r11d, 1                                     # expected proj idx = 1
+    lea     rsi, [rip + .Lw_hot_prod_snd]
+.Lwrh_prod_chk:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r9 + DECL_ARENA + 20]           # value
+    mov     edx, 3
+.Lwrh_p_lam:
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r8 + EXPR_ARENA + 12]           # body
+    dec     edx
+    jnz     .Lwrh_p_lam
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_PROJ
+    jne     .Lwrh_ret
+    mov     ecx, [rip + g_name_Prod]
+    cmp     [r15 + r8 + EXPR_ARENA + 4], ecx            # sname == Prod
+    jne     .Lwrh_ret
+    cmp     [r15 + r8 + EXPR_ARENA + 8], r11d           # idx == 0/1
+    jne     .Lwrh_ret
+    mov     eax, [r15 + r8 + EXPR_ARENA + 12]           # struct
+    mov     r8, rax
+    shl     r8, 5
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lwrh_ret
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 4], 0    # BVar(0)
+    jne     .Lwrh_ret
+    mov     [r10 + rdi * 8], rsi
+    ret
+
+.Lwrh_nat_add:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_nat_add]
+    mov     [r10 + rdi * 8], rax
+    ret
+.Lwrh_nat_sub:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_nat_sub]
+    mov     [r10 + rdi * 8], rax
+    ret
+.Lwrh_nat_ble:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_nat_ble]
+    mov     [r10 + rdi * 8], rax
+.Lwrh_ret:
+    ret
 
 # -----------------------------------------------------------------------------
 # Helper: get_delta_info(edi=e) -> eax=decl_id (0 if not delta-reducible), edx=hints

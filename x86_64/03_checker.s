@@ -165,6 +165,12 @@ env_insert:
     jmp     .Lei_probe
 .Lei_put:
     mov     [r15 + r8 + ENV_HT], ebx
+    cmp     esi, 64
+    jae     .Lei_ok
+    mov     edi, esi
+    mov     esi, ebx
+    call    whnf_register_hot_decl
+.Lei_ok:
     mov     eax, 1
     pop     rbx
     ret
@@ -3390,7 +3396,7 @@ par_verify_decl:
     mov     eax, [rip + g_expr_cnt]
     cmp     eax, 0x07A00000
     ja      .Lpvd_reclaim
-    lea     edx, [ecx + 262144]
+    lea     edx, [ecx + 8192]
     cmp     eax, edx
     ja      .Lpvd_reclaim
     mov     eax, [rip + g_aux_ptr]
