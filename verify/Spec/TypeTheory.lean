@@ -658,6 +658,9 @@ mutual
         HasType env lctx h1 p →
         HasType env lctx h2 p →
         IsDefEq env lctx h1 h2
+    | eta {lctx : VLctx} {n : VName} {dom bodyTy f : VExpr} {bi : UInt32} :
+        HasType env lctx f (.forallE n dom bodyTy bi) →
+        IsDefEq env lctx f (.lam n dom (.app (f.liftBVars 0 1) (.bvar 0)) bi)
 
   /-- Independent mathematical typing judgment `env ; lctx ⊢ e : ty`. -/
   inductive HasType (env : VEnv) : VLctx → VExpr → VExpr → Prop where
@@ -693,6 +696,14 @@ mutual
         HasType env ({ fvarId := fid, type := ty, val? := some val } :: lctx)
           (body.instantiate1 (.fvar fid)) (bodyTy.instantiate1 (.fvar fid)) →
         HasType env lctx (.letE n ty val body) (bodyTy.instantiate1 val)
+    | litNat {lctx : VLctx} {a b c : UInt32} {natName : VName} {d : VDecl} :
+        VEnv.find? env natName = some d →
+        d.lparams = [] →
+        HasType env lctx (.litNat a b c) (.const natName [])
+    | litStr {lctx : VLctx} {strOff : UInt32} {strName : VName} {d : VDecl} :
+        VEnv.find? env strName = some d →
+        d.lparams = [] →
+        HasType env lctx (.litStr strOff) (.const strName [])
     | mdata {lctx : VLctx} {e ty : VExpr} :
         HasType env lctx e ty →
         HasType env lctx (.mdata e) ty

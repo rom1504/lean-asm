@@ -251,6 +251,8 @@ mutual
     | _, _, _, .forallE h1 hfr h2 => .forallE (isDefEq_weaken_env hfresh h1) hfr (isDefEq_weaken_env hfresh h2)
     | _, _, _, .proofIrrel hp h1 h2 =>
       .proofIrrel (hasType_weaken_env hfresh hp) (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2)
+    | _, _, _, .eta hf =>
+      .eta (hasType_weaken_env hfresh hf)
 
   theorem hasType_weaken_env {env : VEnv} {d : VDecl} (hfresh : VEnv.find? env d.name = none) :
       ∀ {lctx e ty}, Spec.HasType env lctx e ty → Spec.HasType (d :: env) lctx e ty
@@ -261,6 +263,8 @@ mutual
     | _, _, _, .lam h1 hfr h2 => .lam (hasType_weaken_env hfresh h1) hfr (hasType_weaken_env hfresh h2)
     | _, _, _, .app h1 h2 => .app (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2)
     | _, _, _, .letE h1 h2 hfr h3 => .letE (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2) hfr (hasType_weaken_env hfresh h3)
+    | _, _, _, .litNat hf hlp => .litNat (venv_find_cons_of_fresh hfresh hf) hlp
+    | _, _, _, .litStr hf hlp => .litStr (venv_find_cons_of_fresh hfresh hf) hlp
     | _, _, _, .mdata h => .mdata (hasType_weaken_env hfresh h)
     | _, _, _, .conv h1 hde h2 => .conv (hasType_weaken_env hfresh h1) (isDefEq_weaken_env hfresh hde) (hasType_weaken_env hfresh h2)
 end
