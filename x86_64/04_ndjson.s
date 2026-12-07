@@ -3673,6 +3673,7 @@ p1_run_parallel:
     # 6. Merge chunks 0 .. W-1 in order into arenas (Direct Arena Populate: zero EXPR_HT misses!)
 .Lp1r_merge_start:
     mov     dword ptr [rip + g_p1_direct], 1
+    mov     dword ptr [rip + g_p1_app_cnt], 0
     xor     ebx, ebx                            # chunk idx
 .Lp1r_chunk_lp:
     cmp     ebx, [rbp - 68]
@@ -3726,22 +3727,7 @@ p1_run_parallel:
     mov     ecx, [r12 + 12]                     # arg_idx
     mov     edi, [r15 + rax * 4 + EXPR_MAP]     # fn
     mov     esi, [r15 + rcx * 4 + EXPR_MAP]     # arg
-    # Inline direct-arena App insert (g_p1_direct == 1 guaranteed here!)
-    imul    r10d, edi, 0x85EBCA6B
-    imul    eax, esi, 0xC2B2AE35
-    xor     r10d, eax
-    xor     r10d, 0x55555555
-    mov     eax, r10d
-    shr     eax, 16
-    xor     r10d, eax
-    imul    r10d, r10d, 0x85EBCA6B
-    mov     eax, r10d
-    shr     eax, 13
-    xor     r10d, eax
-    imul    r10d, r10d, 0xC2B2AE35
-    mov     eax, r10d
-    shr     eax, 16
-    xor     r10d, eax                           # r10d = hash
+    # Inline direct-arena App insert (g_p1_direct == 1; non-App-only EXPR_HT skips App hashing!)
     mov     eax, [rip + g_expr_cnt]
     cmp     eax, 23068670
     jne     .Lp1m_app_nogap
@@ -3751,13 +3737,14 @@ p1_run_parallel:
     jae     .Lp1m_app_oom
     lea     edx, [eax + 1]
     mov     [rip + g_expr_cnt], edx
+    inc     dword ptr [rip + g_p1_app_cnt]
     mov     r8, rax
     shl     r8, 5
     mov     dword ptr [r15 + r8 + 0x06800000],      4
     mov     [r15 + r8 + 0x06800000 + 4],            edi
     mov     [r15 + r8 + 0x06800000 + 8],            esi
     mov     qword ptr [r15 + r8 + 0x06800000 + 12], 0
-    mov     [r15 + r8 + 0x06800000 + 20],           r10d
+    mov     [r15 + r8 + 0x06800000 + 20],           eax
     mov     r9, rdi
     shl     r9, 5
     mov     r11, rsi
@@ -3792,26 +3779,17 @@ p1_run_parallel:
     mov     edi, [r15 + rax * 4 + NAME_MAP]     # name
     mov     esi, [r15 + rdx * 4 + EXPR_MAP]     # dom
     mov     edx, [r15 + r8 * 4 + EXPR_MAP]      # body
-    # Inline Murmur3 hash matching expr_mk_binder
-    imul    r9d, r10d, 0x9E3779B9
-    imul    eax, edi, 0x85EBCA6B
-    xor     r9d, eax
-    imul    eax, esi, 0xC2B2AE35
-    xor     r9d, eax
-    imul    eax, edx, 0x27D4EB2D
-    xor     r9d, eax
-    xor     r9d, ecx
-    mov     eax, r9d
-    shr     eax, 16
-    xor     r9d, eax
-    imul    r9d, r9d, 0x85EBCA6B
-    mov     eax, r9d
-    shr     eax, 13
-    xor     r9d, eax
-    imul    r9d, r9d, 0xC2B2AE35
-    mov     eax, r9d
-    shr     eax, 16
-    xor     r9d, eax                            # r9d = hash
+    # 1-stream SSE4.2 crc32q hash matching expr_mk_binder (Lab 5 Exp B)
+    mov     eax, r10d
+    shl     rax, 32
+    or      rax, rdi                    # (tag << 32) | name
+    mov     r9d, 0x9E3779B9
+    crc32   r9, rax
+    mov     eax, esi
+    shl     rax, 32
+    or      rax, rdx                    # (dom << 32) | body
+    crc32   r9, rax
+    crc32   r9d, ecx                    # binfo -> r9d = hash
     mov     eax, [rip + g_expr_cnt]
     cmp     eax, 23068670
     jne     .Lp1m_bind_nogap
@@ -4036,12 +4014,20 @@ p1_build_expr_ht_sharded:
     jbe     .Lp1ht_ret
     mov     [rbp - 60], eax
 
-    # Compute actual_cnt (excluding gap [23068670 .. 0x04000000))
+    # Compute non_app_cnt = actual_cnt - g_p1_app_cnt (compact 4-8x smaller global EXPR_HT!)
     mov     ecx, eax
     cmp     ecx, 0x04000000
     jb      .Lp1ht_ac_ok
     sub     ecx, (0x04000000 - 23068670)
 .Lp1ht_ac_ok:
+    mov     edx, [rip + g_p1_app_cnt]
+    cmp     ecx, edx
+    ja      .Lp1ht_na_sub
+    mov     ecx, 1
+    jmp     .Lp1ht_na_ok
+.Lp1ht_na_sub:
+    sub     ecx, edx
+.Lp1ht_na_ok:
     # Choose mask in [0x3FFFF .. 0x3FFFFFF] with <= 75% load factor
     mov     edx, 0x3FFFF
 .Lp1ht_m_lp:
@@ -4138,7 +4124,9 @@ p1_build_expr_ht_sharded:
 .Lp1ht_wid_ok:
     mov     rax, rdx
     shl     rax, 5
-    mov     r8d, [r15 + rax + 0x06800000 + 20]  # h
+    cmp     dword ptr [r15 + rax + 0x06800000], 4   # skip EXPR_APP (~85% of nodes!)
+    je      .Lp1ht_wnext
+    mov     r8d, [r15 + rax + 0x06800000 + 20]      # h
     mov     r9d, r8d
     and     r9d, r12d                           # slot = h & mask
     cmp     r9d, 0x3FFFFFF
