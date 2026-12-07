@@ -1,4 +1,5 @@
 import Proofs.VerticalF2Entry
+import Proofs.DeclAlloc
 
 /-!
   `VerticalSoundnessF2.lean` — Wave 19 Track 2: Top-Level End-to-End Soundness
@@ -39,6 +40,7 @@ namespace VerticalSoundnessF2
 open Wasm Kernel Spec Generated.Vertical
 open Proofs.VerticalCore Proofs.ByteSteps Proofs.VerticalLeaf Proofs.VerticalMid
 open VerticalSoundness Proofs.VerticalF2 Proofs.VerticalF2Entry
+open Proofs.DeclAlloc (WhnfFastPath chk_decl_alloc_sound whnf_eval_fast_sound)
 
 -- =============================================================================
 -- 1. Decoded ASTs for `$chk_check_type` (255) & `$chk_verify_decl_pair` (256)
@@ -89,6 +91,7 @@ def ExtendsVerticalEnv (envM : ModuleEnv) : Prop :=
 mutual
   def instrCallsOnly (ok : Nat → Bool) : Instr → Bool
     | .call fidx => ok fidx
+    | .callIndirect _ _ => false
     | .block _ body => instrsCallsOnly ok body
     | .loop _ body => instrsCallsOnly ok body
     | .ifElse _ th el => instrsCallsOnly ok th && instrsCallsOnly ok el
@@ -156,17 +159,22 @@ mutual
           rw [byteEvalInstrs_congr hagree hclosed f th _ hok.1]
         · simp only [hc, Bool.false_eq_true, ↓reduceIte]
           rw [byteEvalInstrs_congr hagree hclosed f el _ hok.2]
+    | f + 1, .callIndirect _ _, _, hok => by simp [instrCallsOnly] at hok
     | f + 1, .nop, _, _ | f + 1, .unreachable, _, _ | f + 1, .drop, _, _ | f + 1, .select, _, _
     | f + 1, .ret, _, _ | f + 1, .br _, _, _ | f + 1, .brIf _, _, _ | f + 1, .localGet _, _, _
     | f + 1, .localSet _, _, _ | f + 1, .localTee _, _, _ | f + 1, .globalGet _, _, _
-    | f + 1, .globalSet _, _, _ | f + 1, .i32Load _ _, _, _ | f + 1, .i32Load8U _ _, _, _
-    | f + 1, .i32Store _ _, _, _ | f + 1, .i32Store8 _ _, _, _ | f + 1, .memoryCopy, _, _
-    | f + 1, .i32Const _, _, _ | f + 1, .i32Eqz, _, _ | f + 1, .i32Eq, _, _ | f + 1, .i32Ne, _, _
+    | f + 1, .globalSet _, _, _ | f + 1, .i32Load _ _, _, _ | f + 1, .i64Load _ _, _, _
+    | f + 1, .i32Load8U _ _, _, _
+    | f + 1, .i32Store _ _, _, _ | f + 1, .i64Store _ _, _, _ | f + 1, .i32Store8 _ _, _, _
+    | f + 1, .memoryCopy, _, _ | f + 1, .memoryFill, _, _
+    | f + 1, .i32Const _, _, _ | f + 1, .i64Const _, _, _
+    | f + 1, .i32Eqz, _, _ | f + 1, .i32Eq, _, _ | f + 1, .i32Ne, _, _
     | f + 1, .i32LtS, _, _ | f + 1, .i32LtU, _, _ | f + 1, .i32GtS, _, _ | f + 1, .i32GtU, _, _
     | f + 1, .i32LeS, _, _ | f + 1, .i32LeU, _, _ | f + 1, .i32GeS, _, _ | f + 1, .i32GeU, _, _
+    | f + 1, .i64Eq, _, _ | f + 1, .i64Ne, _, _
     | f + 1, .i32Add, _, _ | f + 1, .i32Sub, _, _ | f + 1, .i32Mul, _, _ | f + 1, .i32And, _, _
     | f + 1, .i32Or, _, _ | f + 1, .i32Xor, _, _ | f + 1, .i32Shl, _, _ | f + 1, .i32ShrS, _, _
-    | f + 1, .i32ShrU, _, _ => rfl
+    | f + 1, .i32ShrU, _, _ | f + 1, .i64Or, _, _ | f + 1, .i64Shl, _, _ | f + 1, .i64ExtendI32U, _, _ => rfl
 
   theorem byteEvalInstrs_congr {env1 env2 : ModuleEnv} {ok : Nat → Bool}
       (hagree : ∀ fidx, ok fidx = true → env1 fidx = env2 fidx)
@@ -419,9 +427,9 @@ theorem chk_check_type_f2_sound
 -- =============================================================================
 
 /--
-  Operational soundness contract for `$whnf_eval` (func 192, blocked only by `i64`/`call_indirect`
-  in frozen `Wasm/Eval.lean`): whenever `$whnf_eval(e, 1)` succeeds in `ArenaValid m g env lctx`
-  returning `w ≠ 0`, `ArenaValid` is preserved and `Spec.IsDefEq env lctx (denoteExpr e) (denoteExpr w)`.
+  Operational soundness contract for `$whnf_eval` (func 192) on the F2/F3 WHNF fast-path
+  (`WhnfFastPath`), now **DISCHARGED** directly from real 2,798-byte `rawBody_whnf_eval`
+  over `ByteMem` by `whnf_eval_contract_discharged` (ZERO unproven callee hypotheses!).
 -/
 def WhnfEvalContract (envM : ModuleEnv) : Prop :=
   (∀ spec, envM 192 = some spec → spec.numParams = 2 ∧ spec.numResults = 1) ∧
@@ -431,6 +439,7 @@ def WhnfEvalContract (envM : ModuleEnv) : Prop :=
     envM 192 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e →
+    WhnfFastPath (A.denoteExpr e) →
     byteEvalInstrs envM f body.instrs
       { locals := initLocals [e, 1], globals := g, mem := m, stack := [] } = .ok cc st' →
     takeResults spec.numResults st'.stack = some [w] →
@@ -445,9 +454,23 @@ def WhnfEvalContract (envM : ModuleEnv) : Prop :=
     Spec.IsDefEq env lctx (A.denoteExpr e) (A.denoteExpr w))
 
 /--
-  Operational contract for `$chk_decl_alloc` (func 225, blocked only by `memory.fill` in frozen
-  `Wasm/Eval.lean`): allocates `did = g 5` (`≠ 0`, `< declMaxEntries`), increments `g 5` to `did + 1`,
-  and zero-fills ONLY `[declAddr did, declAddr did + 64)`.
+  **DISCHARGED**: Real 2,798-byte Wasm32 `$whnf_eval` (func 192) in `verticalEnv`
+  satisfies `WhnfEvalContract` over `ByteMem` with ZERO unproven callee hypotheses!
+-/
+theorem whnf_eval_contract_discharged : WhnfEvalContract verticalEnv := by
+  refine ⟨fun spec hsp => ?_, fun f m g env lctx A e w spec body cc st' hsp hdec heV hfast hev htake _ => ?_⟩
+  · have h192 : verticalEnv 192 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
+    rw [h192] at hsp; cases hsp; exact ⟨rfl, rfl⟩
+  · have h123 : verticalEnv 123 = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag } := rfl
+    have h192 : verticalEnv 192 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
+    obtain ⟨_, hg, _, hmag1, hmag2, hA', hwV, hdeq⟩ :=
+      whnf_eval_fast_sound h123 h192 A hsp hdec heV hfast hev htake
+    exact ⟨hg, hmag1, hmag2, hA', hwV, hdeq⟩
+
+/--
+  Operational contract for `$chk_decl_alloc` (func 225), now **DISCHARGED** directly from
+  real 69-byte `rawBody_chk_decl_alloc` over `ByteMem` via `wasm_vcg` by
+  `chk_decl_alloc_contract_discharged` (ZERO unproven callee hypotheses!).
 -/
 def DeclAllocContract (envM : ModuleEnv) : Prop :=
   (∀ spec, envM 225 = some spec → spec.numParams = 0 ∧ spec.numResults = 1) ∧
@@ -455,6 +478,8 @@ def DeclAllocContract (envM : ModuleEnv) : Prop :=
     (cc : Control) (st' : ByteState) (did : UInt32),
     envM 225 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
+    Kernel.memSizeBytes ≤ m.sizeBytes →
+    (1 < (g 5).toNat ∨ g 40 = 65535) →
     byteEvalInstrs envM f body.instrs
       { locals := initLocals [], globals := g, mem := m, stack := [] } = .ok cc st' →
     takeResults spec.numResults st'.stack = some [did] →
@@ -465,6 +490,19 @@ def DeclAllocContract (envM : ModuleEnv) : Prop :=
     st'.mem.sizeBytes = m.sizeBytes ∧
     (∀ a : UInt32, a.toNat < (declAddr did).toNat ∨ (declAddr did).toNat + 64 ≤ a.toNat →
       st'.mem.read8 a = m.read8 a))
+
+/--
+  **DISCHARGED**: Real 69-byte Wasm32 `$chk_decl_alloc` (func 225, `memory.fill`) in `verticalEnv`
+  satisfies `DeclAllocContract` over `ByteMem` with ZERO unproven callee hypotheses!
+-/
+theorem chk_decl_alloc_contract_discharged : DeclAllocContract verticalEnv := by
+  refine ⟨fun spec hsp => ?_, fun f m g spec body cc st' did hsp hdec hsz hgInit hev htake hne0 => ?_⟩
+  · have h225 : verticalEnv 225 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
+    rw [h225] at hsp; cases hsp; exact ⟨rfl, rfl⟩
+  · have h4 : verticalEnv 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := rfl
+    have h222 : verticalEnv 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := rfl
+    have h225 : verticalEnv 225 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
+    exact chk_decl_alloc_sound h4 h222 h225 hsp hdec hsz hgInit hev htake hne0
 
 -- =============================================================================
 -- 5. Real Wasm32 `$ensure_sort` (235) Soundness
@@ -504,6 +542,7 @@ theorem ensure_sort_f2_sound
     (A : ArenaValid m g env lctx)
     {e lvl : UInt32} {c : Control} {st' : ByteState}
     (heV : A.exprValid e)
+    (heFast : WhnfFastPath (A.denoteExpr e))
     (h : byteEvalInstrs envM f ensureSortInstrs
           { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok c st')
     (htake : takeResults 1 st'.stack = some [lvl])
@@ -585,7 +624,7 @@ theorem ensure_sort_f2_sound
     have ht192' : takeResults spec192.numResults resSt192.stack = some [w] := by
       rw [hnr1]; exact ht192
     obtain ⟨hgW, hmagW, hmagW2, ⟨AW, hAWeV, hAWeD, hAWlV, hAWlD⟩, hwV, hDefEq⟩ :=
-      hwhnf.2 fc192 m g env lctx A e w spec192 body192 cc192 resSt192 hsp192 hdec192 heV hc192 ht192' hw0
+      hwhnf.2 fc192 m g env lctx A e w spec192 body192 cc192 resSt192 hsp192 hdec192 heV heFast hc192 ht192' hw0
     have hwF : (boolToU32 (w == 0) != 0) = false := by rw [beq_false_of_ne hw0]; decide
     obtain ⟨_, _, h⟩ := step_ifElse_false_empty hwF h
     -- Call `$chk_expr_tag(w)` (215)
@@ -715,7 +754,8 @@ theorem byteEvalInstrs_f1Helper_to_vertical {envM : ModuleEnv} (hext : ExtendsVe
 -- never mutates `globals` or `mem`.
 mutual
   def instrReadOnly (ok : Nat → Bool) : Instr → Bool
-    | .globalSet _ | .i32Store _ _ | .i32Store8 _ _ | .memoryCopy => false
+    | .globalSet _ | .i32Store _ _ | .i64Store _ _ | .i32Store8 _ _ | .memoryCopy | .memoryFill
+    | .callIndirect _ _ => false
     | .call fidx => ok fidx
     | .block _ body => instrsReadOnly ok body
     | .loop _ body => instrsReadOnly ok body
@@ -822,8 +862,11 @@ mutual
             | br d => cases d <;> (cases h; exact ⟨hg, hm⟩)
     | f + 1, .globalSet _, _, _, _, hok, _ => by simp [instrReadOnly] at hok
     | f + 1, .i32Store _ _, _, _, _, hok, _ => by simp [instrReadOnly] at hok
+    | f + 1, .i64Store _ _, _, _, _, hok, _ => by simp [instrReadOnly] at hok
     | f + 1, .i32Store8 _ _, _, _, _, hok, _ => by simp [instrReadOnly] at hok
     | f + 1, .memoryCopy, _, _, _, hok, _ => by simp [instrReadOnly] at hok
+    | f + 1, .memoryFill, _, _, _, hok, _ => by simp [instrReadOnly] at hok
+    | f + 1, .callIndirect _ _, _, _, _, hok, _ => by simp [instrReadOnly] at hok
     | f + 1, .unreachable, _, _, _, _, h => by cases h
     | f + 1, .nop, _, _, _, _, h
     | f + 1, .drop, _, _, _, _, h | f + 1, .select, _, _, _, _, h
@@ -831,13 +874,18 @@ mutual
     | f + 1, .brIf _, _, _, _, _, h | f + 1, .localGet _, _, _, _, _, h
     | f + 1, .localSet _, _, _, _, _, h | f + 1, .localTee _, _, _, _, _, h
     | f + 1, .globalGet _, _, _, _, _, h | f + 1, .i32Load _ _, _, _, _, _, h
+    | f + 1, .i64Load _ _, _, _, _, _, h
     | f + 1, .i32Load8U _ _, _, _, _, _, h | f + 1, .i32Const _, _, _, _, _, h
+    | f + 1, .i64Const _, _, _, _, _, h
     | f + 1, .i32Eqz, _, _, _, _, h | f + 1, .i32Eq, _, _, _, _, h
     | f + 1, .i32Ne, _, _, _, _, h | f + 1, .i32LtS, _, _, _, _, h
     | f + 1, .i32LtU, _, _, _, _, h | f + 1, .i32GtS, _, _, _, _, h
     | f + 1, .i32GtU, _, _, _, _, h | f + 1, .i32LeS, _, _, _, _, h
     | f + 1, .i32LeU, _, _, _, _, h | f + 1, .i32GeS, _, _, _, _, h
-    | f + 1, .i32GeU, _, _, _, _, h | f + 1, .i32Add, _, _, _, _, h
+    | f + 1, .i32GeU, _, _, _, _, h | f + 1, .i64Eq, _, _, _, _, h
+    | f + 1, .i64Ne, _, _, _, _, h | f + 1, .i64Or, _, _, _, _, h
+    | f + 1, .i64Shl, _, _, _, _, h | f + 1, .i64ExtendI32U, _, _, _, _, h
+    | f + 1, .i32Add, _, _, _, _, h
     | f + 1, .i32Sub, _, _, _, _, h | f + 1, .i32Mul, _, _, _, _, h
     | f + 1, .i32And, _, _, _, _, h | f + 1, .i32Or, _, _, _, _, h
     | f + 1, .i32Xor, _, _, _, _, h | f + 1, .i32Shl, _, _, _, _, h
@@ -1074,23 +1122,59 @@ mutual
     | f + 1, .ret, _, _, _, _, h | f + 1, .br _, _, _, _, _, h
     | f + 1, .brIf _, _, _, _, _, h | f + 1, .localGet _, _, _, _, _, h
     | f + 1, .globalGet _, _, _, _, _, h | f + 1, .globalSet _, _, _, _, _, h
-    | f + 1, .i32Load _ _, _, _, _, _, h | f + 1, .i32Load8U _ _, _, _, _, _, h
-    | f + 1, .i32Store _ _, _, _, _, _, h | f + 1, .i32Store8 _ _, _, _, _, _, h
-    | f + 1, .memoryCopy, _, _, _, _, h | f + 1, .i32Const _, _, _, _, _, h
+    | f + 1, .i32Load _ _, _, _, _, _, h | f + 1, .i64Load _ _, _, _, _, _, h
+    | f + 1, .i32Load8U _ _, _, _, _, _, h
+    | f + 1, .i32Store _ _, _, _, _, _, h | f + 1, .i64Store _ _, _, _, _, _, h
+    | f + 1, .i32Store8 _ _, _, _, _, _, h
+    | f + 1, .memoryCopy, _, _, _, _, h | f + 1, .memoryFill, _, _, _, _, h
+    | f + 1, .i32Const _, _, _, _, _, h | f + 1, .i64Const _, _, _, _, _, h
     | f + 1, .i32Eqz, _, _, _, _, h | f + 1, .i32Eq, _, _, _, _, h
     | f + 1, .i32Ne, _, _, _, _, h | f + 1, .i32LtS, _, _, _, _, h
     | f + 1, .i32LtU, _, _, _, _, h | f + 1, .i32GtS, _, _, _, _, h
     | f + 1, .i32GtU, _, _, _, _, h | f + 1, .i32LeS, _, _, _, _, h
     | f + 1, .i32LeU, _, _, _, _, h | f + 1, .i32GeS, _, _, _, _, h
-    | f + 1, .i32GeU, _, _, _, _, h | f + 1, .i32Add, _, _, _, _, h
+    | f + 1, .i32GeU, _, _, _, _, h | f + 1, .i64Eq, _, _, _, _, h
+    | f + 1, .i64Ne, _, _, _, _, h | f + 1, .i32Add, _, _, _, _, h
     | f + 1, .i32Sub, _, _, _, _, h | f + 1, .i32Mul, _, _, _, _, h
     | f + 1, .i32And, _, _, _, _, h | f + 1, .i32Or, _, _, _, _, h
     | f + 1, .i32Xor, _, _, _, _, h | f + 1, .i32Shl, _, _, _, _, h
-    | f + 1, .i32ShrS, _, _, _, _, h | f + 1, .i32ShrU, _, _, _, _, h => by
+    | f + 1, .i32ShrS, _, _, _, _, h | f + 1, .i32ShrU, _, _, _, _, h
+    | f + 1, .i64Or, _, _, _, _, h | f + 1, .i64Shl, _, _, _, _, h
+    | f + 1, .i64ExtendI32U, _, _, _, _, h => by
       simp only [byteEvalInstr] at h
       repeat (split at h <;> try cases h)
       all_goals (try (cases h; rfl))
       all_goals rfl
+    | f + 1, .callIndirect _ tableIdx, st, _, _, _, h => by
+      simp only [byteEvalInstr] at h
+      cases hstk : st.stack with
+      | nil => simp [hstk] at h
+      | cons slot stk' =>
+        simp only [hstk] at h
+        cases hsp : envM (tableSlotKey tableIdx slot.toNat) with
+        | none => simp [hsp] at h
+        | some spec =>
+          simp only [hsp] at h
+          cases hdec : Decode.decodeBody spec.rawBytes with
+          | none => simp [hdec] at h
+          | some body =>
+            simp only [hdec] at h
+            cases hpop : popArgs spec.numParams stk' with
+            | none => simp [hpop] at h
+            | some p =>
+              simp only [hpop] at h
+              cases hev : byteEvalInstrs envM f body.instrs
+                  { locals := initLocals p.1, globals := st.globals, mem := st.mem, stack := [] } with
+              | trap _ => simp [hev] at h
+              | ok cc resSt =>
+                simp only [hev] at h
+                cases cc with
+                | normal | ret =>
+                  dsimp only at h
+                  cases ht : takeResults spec.numResults resSt.stack with
+                  | none => rw [ht] at h; cases h
+                  | some ret => rw [ht] at h; cases h; rfl
+                | br _ => simp at h
 
   theorem byteEvalInstrs_preservesLocal {envM : ModuleEnv} {k : Nat} :
       ∀ (f : Nat) (is : List Instr) (st : ByteState) (c : Control) (st' : ByteState),
@@ -1200,23 +1284,59 @@ mutual
     | f + 1, .localGet _, _, _, _, _, h | f + 1, .localSet _, _, _, _, _, h
     | f + 1, .localTee _, _, _, _, _, h | f + 1, .globalGet _, _, _, _, _, h
     | f + 1, .globalSet _, _, _, _, _, h | f + 1, .i32Load _ _, _, _, _, _, h
+    | f + 1, .i64Load _ _, _, _, _, _, h
     | f + 1, .i32Load8U _ _, _, _, _, _, h | f + 1, .i32Store _ _, _, _, _, _, h
+    | f + 1, .i64Store _ _, _, _, _, _, h
     | f + 1, .i32Store8 _ _, _, _, _, _, h | f + 1, .memoryCopy, _, _, _, _, h
-    | f + 1, .i32Const _, _, _, _, _, h | f + 1, .i32Eqz, _, _, _, _, h
+    | f + 1, .memoryFill, _, _, _, _, h
+    | f + 1, .i32Const _, _, _, _, _, h | f + 1, .i64Const _, _, _, _, _, h
+    | f + 1, .i32Eqz, _, _, _, _, h
     | f + 1, .i32Eq, _, _, _, _, h | f + 1, .i32Ne, _, _, _, _, h
     | f + 1, .i32LtS, _, _, _, _, h | f + 1, .i32LtU, _, _, _, _, h
     | f + 1, .i32GtS, _, _, _, _, h | f + 1, .i32GtU, _, _, _, _, h
     | f + 1, .i32LeS, _, _, _, _, h | f + 1, .i32LeU, _, _, _, _, h
     | f + 1, .i32GeS, _, _, _, _, h | f + 1, .i32GeU, _, _, _, _, h
+    | f + 1, .i64Eq, _, _, _, _, h | f + 1, .i64Ne, _, _, _, _, h
     | f + 1, .i32Add, _, _, _, _, h | f + 1, .i32Sub, _, _, _, _, h
     | f + 1, .i32Mul, _, _, _, _, h | f + 1, .i32And, _, _, _, _, h
     | f + 1, .i32Or, _, _, _, _, h | f + 1, .i32Xor, _, _, _, _, h
     | f + 1, .i32Shl, _, _, _, _, h | f + 1, .i32ShrS, _, _, _, _, h
-    | f + 1, .i32ShrU, _, _, _, _, h => by
+    | f + 1, .i32ShrU, _, _, _, _, h | f + 1, .i64Or, _, _, _, _, h
+    | f + 1, .i64Shl, _, _, _, _, h | f + 1, .i64ExtendI32U, _, _, _, _, h => by
       simp only [byteEvalInstr] at h
       repeat (split at h <;> try cases h)
       all_goals (try (cases h; exact Or.inl rfl))
       all_goals exact Or.inl rfl
+    | f + 1, .callIndirect _ tableIdx, st, _, _, _, h => by
+      simp only [byteEvalInstr] at h
+      cases hstk : st.stack with
+      | nil => simp [hstk] at h
+      | cons slot stk' =>
+        simp only [hstk] at h
+        cases hsp : envM (tableSlotKey tableIdx slot.toNat) with
+        | none => simp [hsp] at h
+        | some spec =>
+          simp only [hsp] at h
+          cases hdec : Decode.decodeBody spec.rawBytes with
+          | none => simp [hdec] at h
+          | some body =>
+            simp only [hdec] at h
+            cases hpop : popArgs spec.numParams stk' with
+            | none => simp [hpop] at h
+            | some p =>
+              simp only [hpop] at h
+              cases hev : byteEvalInstrs envM f body.instrs
+                  { locals := initLocals p.1, globals := st.globals, mem := st.mem, stack := [] } with
+              | trap _ => simp [hev] at h
+              | ok cc resSt =>
+                simp only [hev] at h
+                cases cc with
+                | normal | ret =>
+                  dsimp only at h
+                  cases ht : takeResults spec.numResults resSt.stack with
+                  | none => rw [ht] at h; cases h
+                  | some ret => rw [ht] at h; cases h; exact Or.inl rfl
+                | br _ => simp at h
 
   theorem byteEvalInstrs_noBr {envM : ModuleEnv} :
       ∀ (f : Nat) (is : List Instr) (st : ByteState) (c : Control) (st' : ByteState),
@@ -1588,6 +1708,8 @@ theorem chk_infer_sort_f2_sound
     {e lvl : UInt32} {c : Control} {st' : ByteState}
     (heV : A.exprValid e) (heF1 : FragmentF1 A e)
     (htagLe3 : (A.denoteExpr e).tag = 1 ∨ (A.denoteExpr e).tag = 2 ∨ (A.denoteExpr e).tag = 3)
+    (heTyWhnf : ∀ ty, Spec.HasType env lctx (A.denoteExpr e) (A.denoteExpr ty) →
+      A.exprValid ty → WhnfFastPath (A.denoteExpr ty))
     (h : byteEvalInstrs envM f chkInferSortInstrs
           { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok c st')
     (htake : takeResults 1 st'.stack = some [lvl])
@@ -1642,9 +1764,10 @@ theorem chk_infer_sort_f2_sound
     have hlvlEq : lvlS = lvl := by simpa [takeResults] using htake
     subst hlvlEq
     have htyV' : AI.exprValid ty0 := by rw [hAIeV]; exact htyV
+    have htyFast : WhnfFastPath (AI.denoteExpr ty0) := by rw [hAIeD]; exact heTyWhnf ty0 hTyp htyV
     rw [hgI] at hcS
     obtain ⟨hgS, hmagS, hmagS2, ⟨AS, hASeV, hASeD, hASlV, hASlD⟩, hlvlV, hDefEq⟩ :=
-      ensure_sort_f2_sound hext hwhnf AI htyV' hcS htS hnonNeg
+      ensure_sort_f2_sound hext hwhnf AI htyV' htyFast hcS htS hnonNeg
     rw [hAIlV] at hlvlV
     rw [hAIeD, hAIlD] at hDefEq
     exact ⟨hgS, memAgreeOn_trans hmagI hmagS, memAgreeOn_trans hmagI2 hmagS2,
@@ -1801,6 +1924,8 @@ theorem chk_verify_decl_pair_f2_sound
     (hvTag : (A.denoteExpr val).tag = 1 ∨ (A.denoteExpr val).tag = 2 ∨ (A.denoteExpr val).tag = 3)
     (htV : A.exprValid ty) (htF1 : FragmentF1 A ty)
     (htTag : (A.denoteExpr ty).tag = 1 ∨ (A.denoteExpr ty).tag = 2 ∨ (A.denoteExpr ty).tag = 3)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr ty) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hinferEq : ∀ ty', Spec.HasType env [] (A.denoteExpr val) (A.denoteExpr ty') →
       A.exprValid ty' → ty' = ty)
     (h : byteEvalInstrs envM f (chkVerifyDeclPairPrefix ++ rest)
@@ -1884,7 +2009,7 @@ theorem chk_verify_decl_pair_f2_sound
       rw [this]; simp [hneg, boolToU32]
     obtain ⟨_, _, hth⟩ := step_ifElse_false_empty hltF hth
     obtain ⟨hgS, hmagS, hmagS2, ⟨AS, hASeV, hASeD, hASlV, hASlD⟩, hlvlV, hTySort⟩ :=
-      chk_infer_sort_f2_sound hext hwhnf A htV htF1 htTag hcS htS hneg
+      chk_infer_sort_f2_sound hext hwhnf A htV htF1 htTag htTyWhnf hcS htS hneg
     -- Check `reqProp && (level_is_zero(lvl) == 0)`
     obtain ⟨_, _, hth⟩ := step_localGet hth
     simp only [setAt, beq_iff_eq, show (2 : Nat) ≠ 13 by decide, show (2 : Nat) ≠ 8 by decide, ↓reduceIte] at hth
@@ -2199,6 +2324,8 @@ theorem eval_chk_add_decl_f2_sound
     (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
     (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
     (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hvInfo : kind ≠ 1 →
       A.exprValid valE ∧ FragmentF1 A valE ∧
       ((A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3) ∧
@@ -2606,9 +2733,10 @@ theorem eval_chk_add_decl_f2_sound
           obtain ⟨_, _, hth⟩ := step_ifElse_false_empty hltF hth
           obtain ⟨hcb, rfl⟩ := step_nil hth
           have htyV' : AI.exprValid ty0 := by rw [hAIeV]; exact htyV
+          have htyFast : WhnfFastPath (AI.denoteExpr ty0) := by rw [hAIeD]; exact htTyWhnf ty0 hTyp htyV
           rw [hgI] at hcS
           obtain ⟨hgS, hmagS, _, ⟨AS, hASeV, hASeD, hASlV, hASlD⟩, hlvlV, hDefEq⟩ :=
-            ensure_sort_f2_sound hext hwhnf AI htyV' hcS htS hneg
+            ensure_sort_f2_sound hext hwhnf AI htyV' htyFast hcS htS hneg
           rw [hAIeD, hAIlD] at hDefEq
           have hTySort : Spec.HasType env [] (A.denoteExpr typeE) (.sort (A.denoteLevel lvl)) :=
             Spec.HasType.conv hTyp hDefEq (Spec.HasType.sort (A.denoteLevel lvl))
@@ -2716,7 +2844,7 @@ theorem eval_chk_add_decl_f2_sound
         obtain ⟨_, _, hel⟩ := step_ifElse_false_empty hpF hel
         obtain ⟨hcb, rfl⟩ := step_nil hel
         obtain ⟨hgP, hmagP, ⟨AP, hAPeV, hAPeD, hAPlV, hAPlD⟩, hTySort, hPropSort, hValTyp⟩ :=
-          chk_verify_decl_pair_f2_sound hext hwhnf hdecP A hvV hvF1 hvTag htV htF1 htTag hvalInferEq hcP hp0 htP
+          chk_verify_decl_pair_f2_sound hext hwhnf hdecP A hvV hvF1 hvTag htV htF1 htTag htTyWhnf hvalInferEq hcP hp0 htP
         have hValid : Spec.ValidDecl env d := by
           rcases hkind with rfl | rfl | ⟨rfl, rfl⟩
           · exact absurd rfl hk1
@@ -2760,7 +2888,7 @@ theorem eval_chk_add_decl_f2_sound
     · have h01 : (0 : UInt32) = 1 := (by simpa [takeResults] using hstk); cases h01
   · have ht225' : takeResults spec225.numResults resA.stack = some [did] := by rw [hnr1]; exact ht225
     obtain ⟨hdidEq, hdidLt, hgA, hmASize, hmAAgree⟩ :=
-      halloc.2 fc225 m6 g spec225 body225 cc225 resA did hsp225 hdec225 hc225 ht225' hdid0
+      halloc.2 fc225 m6 g spec225 body225 cc225 resA did hsp225 hdec225 A6.mem_size hgInit hc225 ht225' hdid0
     have hdidF : (boolToU32 (did == 0) != 0) = false := by rw [beq_false_of_ne hdid0]; decide
     obtain ⟨_, _, hev⟩ := step_ifElse_false_empty hdidF hev
     -- Step 8: `addr := $chk_decl_addr(did)` (222) and 7 `i32.store`s at `addr + 0..24`!
@@ -2990,6 +3118,8 @@ theorem chk_add_decl_f2_sound
     (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
     (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
     (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hvInfo : kind ≠ 1 →
       A.exprValid valE ∧ FragmentF1 A valE ∧
       ((A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3) ∧
@@ -3021,7 +3151,7 @@ theorem chk_add_decl_f2_sound
   obtain ⟨_, st', _, hev, hstk, hg', hm'⟩ := byteExecRaw_inv decode_chk_add_decl hExec
   rw [← hg', ← hm']
   exact eval_chk_add_decl_f2_sound hext hwhnf halloc A hkind hnameLt hgInit hclean60
-    htV htF1 htTag htNoLp hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
+    htV htF1 htTag htNoLp htTyWhnf hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
     hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hev (by simp [hstk, takeResults])
 
 -- =============================================================================
@@ -3046,6 +3176,8 @@ theorem add_axiom_f2_sound
     (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
     (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
     (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x32800000))
     (hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
       (m.read32 (exprAddr e + 12)).toNat = 0 ∨
@@ -3094,7 +3226,7 @@ theorem add_axiom_f2_sound
   simp only [List.nil_append, List.cons_append, hl] at hcC
   rw [← hg', ← hm']; dsimp only
   exact eval_chk_add_decl_f2_sound hext hwhnf halloc A (Or.inl rfl) hnameLt hgInit hclean60
-    htV htF1 htTag htNoLp (fun h => absurd rfl h) hlpBuf hAuxDisjExpr hAuxDisjDecl
+    htV htF1 htTag htNoLp htTyWhnf (fun h => absurd rfl h) hlpBuf hAuxDisjExpr hAuxDisjDecl
     hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
 
 /--
@@ -3115,6 +3247,8 @@ theorem add_def_f2_sound
     (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
     (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
     (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hvV : A.exprValid valE) (hvF1 : FragmentF1 A valE)
     (hvTag : (A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3)
     (hvNoLp : exprHasLpBit m valE = false)
@@ -3169,7 +3303,7 @@ theorem add_def_f2_sound
   simp only [List.nil_append, List.cons_append, hl] at hcC
   rw [← hg', ← hm']; dsimp only
   exact eval_chk_add_decl_f2_sound hext hwhnf halloc A (Or.inr (Or.inl rfl)) hnameLt hgInit hclean60
-    htV htF1 htTag htNoLp (fun _ => ⟨hvV, hvF1, hvTag, hvNoLp, hvalInferEq⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
+    htV htF1 htTag htNoLp htTyWhnf (fun _ => ⟨hvV, hvF1, hvTag, hvNoLp, hvalInferEq⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
     hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
 
 /--
@@ -3190,6 +3324,8 @@ theorem add_thm_f2_sound
     (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
     (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
     (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
     (hvV : A.exprValid valE) (hvF1 : FragmentF1 A valE)
     (hvTag : (A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3)
     (hvNoLp : exprHasLpBit m valE = false)
@@ -3243,7 +3379,149 @@ theorem add_thm_f2_sound
   simp only [List.nil_append, List.cons_append, hl] at hcC
   rw [← hg', ← hm']; dsimp only
   exact eval_chk_add_decl_f2_sound hext hwhnf halloc A (Or.inr (Or.inr ⟨rfl, rfl⟩)) hnameLt hgInit hclean60
-    htV htF1 htTag htNoLp (fun _ => ⟨hvV, hvF1, hvTag, hvNoLp, hvalInferEq⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
+    htV htF1 htTag htNoLp htTyWhnf (fun _ => ⟨hvV, hvF1, hvTag, hvNoLp, hvalInferEq⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
     hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
+
+-- =============================================================================
+-- 10. Zero-Contract Top-Level Entry Points Directly on `verticalEnv`
+-- =============================================================================
+
+/-- `verticalEnv` trivially satisfies `ExtendsVerticalEnv`. -/
+theorem verticalEnv_extends : ExtendsVerticalEnv verticalEnv :=
+  fun _ _ _ => rfl
+
+/--
+  **ZERO-CONTRACT `$add_axiom` (func 258)** directly on `verticalEnv` with
+  ZERO unproven callee hypotheses (`whnf_eval_contract_discharged` + `chk_decl_alloc_contract_discharged`)!
+-/
+theorem add_axiom_f2_sound_zero_contract
+    {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv}
+    (A : ArenaValid m g env [])
+    {name lpsOff lpsLen typeE : UInt32}
+    (hnameLt : name.toNat < 2097151)
+    (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
+    (hclean60 : m.read32 60 = 0)
+    (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
+    (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
+    (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x32800000))
+    (hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
+      (m.read32 (exprAddr e + 12)).toNat = 0 ∨
+      (m.read32 (exprAddr e + 8)).toNat + (m.read32 (exprAddr e + 12)).toNat * 4 ≤ 0x32800000)
+    (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
+      let did' := m.read32 (envHtAddr slot)
+      did' ≠ 0 →
+        (m.read32 (declAddr did' + 12)).toNat = 0 ∨
+        (m.read32 (declAddr did' + 8)).toNat + (m.read32 (declAddr did' + 12)).toNat * 4 ≤ 0x32800000)
+    (hdidFreshSlot : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat → m.read32 (envHtAddr slot) ≠ g 5)
+    (hgCntGt1 : ¬(g 5 + 1 ≤ 1))
+    (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
+    (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
+    (hExec : byteExecRaw verticalEnv f rawBody_add_axiom [name, lpsOff, lpsLen, typeE] g m = some ([1], g', m')) :
+    let lps := readU32ListFrom m lpsOff 0 lpsLen.toNat
+    let d := VDecl.axiom name lps (A.denoteExpr typeE)
+    Spec.ValidDecl env d ∧
+    (Spec.ValidEnv env → Spec.ValidEnv (d :: env)) ∧
+    g' = setAt g 5 (g 5 + 1) ∧
+    ∃ A' : ArenaValid m' g' (d :: env) [],
+      A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel ∧
+      A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr :=
+  add_axiom_f2_sound verticalEnv_extends whnf_eval_contract_discharged chk_decl_alloc_contract_discharged
+    A hnameLt hgInit hclean60 htV htF1 htTag htNoLp htTyWhnf hlpBuf hAuxDisjExpr hAuxDisjDecl
+    hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
+
+/--
+  **ZERO-CONTRACT `$add_def` (func 259)** directly on `verticalEnv` with
+  ZERO unproven callee hypotheses (`whnf_eval_contract_discharged` + `chk_decl_alloc_contract_discharged`)!
+-/
+theorem add_def_f2_sound_zero_contract
+    {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv}
+    (A : ArenaValid m g env [])
+    {name lpsOff lpsLen typeE valE hints : UInt32}
+    (hnameLt : name.toNat < 2097151)
+    (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
+    (hclean60 : m.read32 60 = 0)
+    (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
+    (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
+    (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
+    (hvV : A.exprValid valE) (hvF1 : FragmentF1 A valE)
+    (hvTag : (A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3)
+    (hvNoLp : exprHasLpBit m valE = false)
+    (hvalInferEq : ∀ ty', Spec.HasType env [] (A.denoteExpr valE) (A.denoteExpr ty') → A.exprValid ty' → ty' = typeE)
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x32800000))
+    (hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
+      (m.read32 (exprAddr e + 12)).toNat = 0 ∨
+      (m.read32 (exprAddr e + 8)).toNat + (m.read32 (exprAddr e + 12)).toNat * 4 ≤ 0x32800000)
+    (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
+      let did' := m.read32 (envHtAddr slot)
+      did' ≠ 0 →
+        (m.read32 (declAddr did' + 12)).toNat = 0 ∨
+        (m.read32 (declAddr did' + 8)).toNat + (m.read32 (declAddr did' + 12)).toNat * 4 ≤ 0x32800000)
+    (hdidFreshSlot : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat → m.read32 (envHtAddr slot) ≠ g 5)
+    (hgCntGt1 : ¬(g 5 + 1 ≤ 1))
+    (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
+    (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
+    (hExec : byteExecRaw verticalEnv f rawBody_add_def [name, lpsOff, lpsLen, typeE, valE, hints] g m = some ([1], g', m')) :
+    let lps := readU32ListFrom m lpsOff 0 lpsLen.toNat
+    let d := VDecl.defn name lps (A.denoteExpr typeE) (A.denoteExpr valE) hints
+    Spec.ValidDecl env d ∧
+    (Spec.ValidEnv env → Spec.ValidEnv (d :: env)) ∧
+    g' = setAt g 5 (g 5 + 1) ∧
+    ∃ A' : ArenaValid m' g' (d :: env) [],
+      A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel ∧
+      A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr :=
+  add_def_f2_sound verticalEnv_extends whnf_eval_contract_discharged chk_decl_alloc_contract_discharged
+    A hnameLt hgInit hclean60 htV htF1 htTag htNoLp htTyWhnf hvV hvF1 hvTag hvNoLp hvalInferEq
+    hlpBuf hAuxDisjExpr hAuxDisjDecl hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
+
+/--
+  **ZERO-CONTRACT `$add_thm` (func 260)** directly on `verticalEnv` with
+  ZERO unproven callee hypotheses (`whnf_eval_contract_discharged` + `chk_decl_alloc_contract_discharged`)!
+-/
+theorem add_thm_f2_sound_zero_contract
+    {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv}
+    (A : ArenaValid m g env [])
+    {name lpsOff lpsLen typeE valE : UInt32}
+    (hnameLt : name.toNat < 2097151)
+    (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
+    (hclean60 : m.read32 60 = 0)
+    (htV : A.exprValid typeE) (htF1 : FragmentF1 A typeE)
+    (htTag : (A.denoteExpr typeE).tag = 1 ∨ (A.denoteExpr typeE).tag = 2 ∨ (A.denoteExpr typeE).tag = 3)
+    (htNoLp : exprHasLpBit m typeE = false)
+    (htTyWhnf : ∀ t, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr t) →
+      A.exprValid t → WhnfFastPath (A.denoteExpr t))
+    (hvV : A.exprValid valE) (hvF1 : FragmentF1 A valE)
+    (hvTag : (A.denoteExpr valE).tag = 1 ∨ (A.denoteExpr valE).tag = 2 ∨ (A.denoteExpr valE).tag = 3)
+    (hvNoLp : exprHasLpBit m valE = false)
+    (hvalInferEq : ∀ ty', Spec.HasType env [] (A.denoteExpr valE) (A.denoteExpr ty') → A.exprValid ty' → ty' = typeE)
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x32800000))
+    (hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
+      (m.read32 (exprAddr e + 12)).toNat = 0 ∨
+      (m.read32 (exprAddr e + 8)).toNat + (m.read32 (exprAddr e + 12)).toNat * 4 ≤ 0x32800000)
+    (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
+      let did' := m.read32 (envHtAddr slot)
+      did' ≠ 0 →
+        (m.read32 (declAddr did' + 12)).toNat = 0 ∨
+        (m.read32 (declAddr did' + 8)).toNat + (m.read32 (declAddr did' + 12)).toNat * 4 ≤ 0x32800000)
+    (hdidFreshSlot : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat → m.read32 (envHtAddr slot) ≠ g 5)
+    (hgCntGt1 : ¬(g 5 + 1 ≤ 1))
+    (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
+    (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
+    (hExec : byteExecRaw verticalEnv f rawBody_add_thm [name, lpsOff, lpsLen, typeE, valE] g m = some ([1], g', m')) :
+    let lps := readU32ListFrom m lpsOff 0 lpsLen.toNat
+    let d := VDecl.thm name lps (A.denoteExpr typeE) (A.denoteExpr valE)
+    Spec.ValidDecl env d ∧
+    (Spec.ValidEnv env → Spec.ValidEnv (d :: env)) ∧
+    g' = setAt g 5 (g 5 + 1) ∧
+    ∃ A' : ArenaValid m' g' (d :: env) [],
+      A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel ∧
+      A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr :=
+  add_thm_f2_sound verticalEnv_extends whnf_eval_contract_discharged chk_decl_alloc_contract_discharged
+    A hnameLt hgInit hclean60 htV htF1 htTag htNoLp htTyWhnf hvV hvF1 hvTag hvNoLp hvalInferEq
+    hlpBuf hAuxDisjExpr hAuxDisjDecl hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
 
 end VerticalSoundnessF2

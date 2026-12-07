@@ -1,5 +1,6 @@
 import Kernel
 import Generated.DeepKernelBytes
+import Generated.VerticalBytes
 import Proofs.LevelAlgebra
 
 /-!
@@ -693,10 +694,14 @@ theorem eval_fuel_mono (env : ModuleEnv) :
       cases i with
       | nop | unreachable | drop | select | ret | br _ | brIf _
       | localGet _ | localSet _ | localTee _ | globalGet _ | globalSet _
-      | i32Const _ | i32Load _ _ | i32Load8U _ _ | i32Store _ _ | i32Store8 _ _ | memoryCopy
+      | i32Const _ | i64Const _
+      | i32Load _ _ | i64Load _ _ | i32Load8U _ _
+      | i32Store _ _ | i64Store _ _ | i32Store8 _ _ | memoryCopy | memoryFill
       | i32Eqz | i32Eq | i32Ne | i32LtS | i32LtU | i32GtS | i32GtU
-      | i32LeS | i32LeU | i32GeS | i32GeU | i32Add | i32Sub | i32Mul
-      | i32And | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU =>
+      | i32LeS | i32LeU | i32GeS | i32GeU | i64Eq | i64Ne
+      | i32Add | i32Sub | i32Mul
+      | i32And | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU
+      | i64Or | i64Shl | i64ExtendI32U =>
         simpa [byteEvalInstr] using h
       | block bt body =>
         simp only [byteEvalInstr] at h ⊢
@@ -755,6 +760,32 @@ theorem eval_fuel_mono (env : ModuleEnv) :
                 simp only [hb] at h
                 rw [ihIs _ _ c1 st1 f2' hle' hb]
                 exact h
+      | callIndirect _ tableIdx =>
+        simp only [byteEvalInstr] at h ⊢
+        cases hstk : st.stack with
+        | nil => simp [hstk] at h
+        | cons slot stkAfterSlot =>
+          simp only [hstk] at h ⊢
+          cases henv : env (tableSlotKey tableIdx slot.toNat) with
+          | none => simp [henv] at h
+          | some spec =>
+            simp only [henv] at h ⊢
+            cases hdec : Decode.decodeBody spec.rawBytes with
+            | none => simp [hdec] at h
+            | some body =>
+              simp only [hdec] at h ⊢
+              cases hpop : popArgs spec.numParams stkAfterSlot with
+              | none => simp [hpop] at h
+              | some pair =>
+                rcases pair with ⟨args, callerStack⟩
+                simp only [hpop] at h ⊢
+                cases hb : byteEvalInstrs env f1 body.instrs
+                    { locals := initLocals args, globals := st.globals, mem := st.mem, stack := [] } with
+                | trap _ => simp [hb] at h
+                | ok c1 st1 =>
+                  simp only [hb] at h
+                  rw [ihIs _ _ c1 st1 f2' hle' hb]
+                  exact h
     · intro is st ctrl st' f2 hle h
       obtain ⟨f2', rfl⟩ : ∃ f2', f2 = f2' + 1 := ⟨f2 - 1, by omega⟩
       have hle' : f1 ≤ f2' := by omega
@@ -2728,6 +2759,1354 @@ theorem level_is_equiv_refl (env : ModuleEnv) (l : UInt32) (gls : Nat → UInt32
   unfold byteExecRaw; rw [decode_level_is_equiv]
   simp only [levelIsEquivInstrs, byteEvalInstrs, byteEvalInstr, initLocals, List.getD, List.getElem?_cons_zero,
     List.getElem?_cons_succ, Option.getD_some, beq_self_eq_true, boolToU32_ne_zero, ↓reduceIte]
+
+-- =============================================================================
+-- 8. Wave 20 Track 1 (L0): Direct Real-Bytecode Discharge of `$level_mk_succ`
+--    (func 30, 10 bytes) & `$level_normalize` (func 39, 242 bytes) over `ByteMem`
+-- =============================================================================
+
+/-- Exact decoded AST of `$level_mk_succ` (func 30, 10 bytes, proved by `rfl`). -/
+def levelMkSuccInstrs : List Instr :=
+  [.i32Const 1, .localGet 0, .i32Const 0, .call 29]
+
+theorem decode_level_mk_succ :
+    Decode.decodeBody Generated.Vertical.rawBody_level_mk_succ = some ⟨0, levelMkSuccInstrs⟩ := rfl
+
+/-- Exact decoded AST of `$level_normalize` (func 39, 242 bytes, proved by `rfl`). -/
+def levelNormalizeInstrs : List Instr := [
+  .localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+  .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 1,
+  .localGet 1, .i32Load 2 0, .localSet 2,
+  .localGet 2, .i32Const 4, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+  .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 3,
+  .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [
+    .localGet 3, .call 39, .localSet 5,
+    .localGet 5, .localGet 3, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+    .localGet 5, .call 30, .ret
+  ] [],
+  .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .localSet 4,
+  .localGet 2, .i32Const 2, .i32Eq, .ifElse .empty [
+    .localGet 3, .call 39, .localGet 4, .call 39, .call 34, .ret
+  ] [],
+  .localGet 4, .call 39, .localSet 6,
+  .localGet 6, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+  .localGet 6, .call 33, .ifElse .empty [
+    .localGet 3, .call 39, .localGet 6, .call 34, .ret
+  ] [],
+  .localGet 3, .call 39, .localSet 5,
+  .i32Const 0x05000000, .localGet 6, .i32Const 4, .i32Shl, .i32Add, .localSet 7,
+  .localGet 7, .i32Load 2 0, .localSet 8,
+  .localGet 8, .i32Const 2, .i32Eq, .ifElse .empty [
+    .localGet 5, .localGet 7, .i32Const 4, .i32Add, .i32Load 2 0, .call 35, .call 39,
+    .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0, .call 35, .call 39,
+    .call 34, .ret
+  ] [],
+  .localGet 8, .i32Const 3, .i32Eq, .ifElse .empty [
+    .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0, .call 35, .call 39,
+    .localGet 6, .call 34, .ret
+  ] [],
+  .localGet 5, .localGet 6, .call 35
+]
+
+set_option maxRecDepth 8192 in
+theorem decode_level_normalize :
+    Decode.decodeBody rawBody_level_normalize = some ⟨8, levelNormalizeInstrs⟩ := rfl
+
+-- Algebraic `MathLevel.equiv` laws used by `$level_mk_max`, `$level_mk_imax`, `$level_normalize`
+private theorem equiv_succ_congr {a b : MathLevel} (h : a.equiv b) :
+    (MathLevel.succ a).equiv (MathLevel.succ b) := fun ρ => by
+  simp only [MathLevel.eval, h ρ]
+
+private theorem equiv_max_congr {a1 b1 a2 b2 : MathLevel} (h1 : a1.equiv b1) (h2 : a2.equiv b2) :
+    (MathLevel.max a1 a2).equiv (MathLevel.max b1 b2) := fun ρ => by
+  simp only [MathLevel.eval, h1 ρ, h2 ρ]
+
+private theorem equiv_imax_congr {a1 b1 a2 b2 : MathLevel} (h1 : a1.equiv b1) (h2 : a2.equiv b2) :
+    (MathLevel.imax a1 a2).equiv (MathLevel.imax b1 b2) := fun ρ => by
+  simp only [MathLevel.eval, h1 ρ, h2 ρ]
+
+private theorem equiv_max_zero_left (b : MathLevel) :
+    (MathLevel.max .zero b).equiv b := fun ρ => by
+  simp only [MathLevel.eval, Nat.zero_max]
+
+private theorem equiv_max_zero_right (a : MathLevel) :
+    (MathLevel.max a .zero).equiv a := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_zero]
+
+private theorem equiv_max_idem (a : MathLevel) :
+    (MathLevel.max a a).equiv a := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_self]
+
+private theorem equiv_max_succ_succ (a b : MathLevel) :
+    (MathLevel.succ (MathLevel.max a b)).equiv (MathLevel.max (MathLevel.succ a) (MathLevel.succ b)) := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_def]
+  split <;> split <;> omega
+
+private theorem equiv_imax_zero_right (a : MathLevel) :
+    (MathLevel.imax a .zero).equiv .zero := fun ρ => by
+  simp only [MathLevel.eval, ↓reduceIte]
+
+private theorem equiv_imax_zero_left (b : MathLevel) :
+    (MathLevel.imax .zero b).equiv b := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_def]
+  by_cases hb : b.eval ρ = 0 <;> simp [hb]
+
+private theorem equiv_imax_one_left (b : MathLevel) :
+    (MathLevel.imax (.succ .zero) b).equiv b := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_def]
+  by_cases hb : b.eval ρ = 0
+  · simp [hb]
+  · simp only [hb, ↓reduceIte]; split <;> omega
+
+private theorem equiv_imax_idem (a : MathLevel) :
+    (MathLevel.imax a a).equiv a := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_self]
+  by_cases ha : a.eval ρ = 0 <;> simp [ha]
+
+private theorem equiv_imax_nonzero {a b : MathLevel} (h : ∀ ρ, 0 < b.eval ρ) :
+    (MathLevel.imax a b).equiv (MathLevel.max a b) := fun ρ => by
+  have hb : b.eval ρ ≠ 0 := Nat.ne_of_gt (h ρ)
+  simp only [MathLevel.eval, hb, ↓reduceIte]
+
+private theorem equiv_imax_max (a x y : MathLevel) :
+    (MathLevel.imax a (MathLevel.max x y)).equiv (MathLevel.max (MathLevel.imax a x) (MathLevel.imax a y)) := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_def]
+  by_cases hx : x.eval ρ = 0 <;> by_cases hy : y.eval ρ = 0 <;> simp [hx, hy] <;>
+    repeat (split <;> try omega)
+
+private theorem equiv_imax_imax (a x y : MathLevel) :
+    (MathLevel.imax a (MathLevel.imax x y)).equiv (MathLevel.max (MathLevel.imax a y) (MathLevel.imax x y)) := fun ρ => by
+  simp only [MathLevel.eval, Nat.max_def]
+  by_cases hy : y.eval ρ = 0 <;> simp [hy] <;>
+    repeat (split <;> try omega)
+
+/--
+  Bytecode-level environment for `L0` (`LevelOrder`):
+  - ALL 11 level functions (`$level_is_geq_core`, `$level_is_geq`, `$level_is_equiv`,
+    `$level_get_base`, `$level_get_offset`, `$level_mk_succ_n`, **`$level_mk_succ`**,
+    **`$level_is_nonzero`**, **`$level_mk_max`**, **`$level_mk_imax`**, **`$level_normalize`**)
+    execute directly from their exact SHA-256-locked Wasm32 bytecode!
+  - Only the single leaf hash-consing allocator `$level_intern` (func 29) is parameterized
+    (separately proved in `Proofs.ArenaAlloc.level_intern_miss_sound`).
+-/
+structure LevelOrderBytecodeEnv (env : ModuleEnv) : Prop where
+  h_geq_core : env Deep.FuncId.level_is_geq_core =
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_is_geq_core }
+  h_geq : env Deep.FuncId.level_is_geq =
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_is_geq }
+  h_equiv : env Deep.FuncId.level_is_equiv =
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_is_equiv }
+  h_get_base : env Generated.FuncId.level_get_base =
+    some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_base }
+  h_get_offset : env Generated.FuncId.level_get_offset =
+    some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_get_offset }
+  h_mk_succ_n_code : env Deep.FuncId.level_mk_succ_n =
+    some { numParams := 2, numResults := 1, rawBytes := rawBody_level_mk_succ_n }
+  h_mk_succ_code : env Deep.FuncId.level_mk_succ =
+    some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_level_mk_succ }
+  h_is_nonzero_code : env Generated.FuncId.level_is_nonzero =
+    some { numParams := 1, numResults := 1, rawBytes := Generated.rawBody_level_is_nonzero }
+  h_mk_max_code : env Generated.FuncId.level_mk_max =
+    some { numParams := 2, numResults := 1, rawBytes := Generated.rawBody_level_mk_max }
+  h_mk_imax_code : env Generated.FuncId.level_mk_imax =
+    some { numParams := 2, numResults := 1, rawBytes := Generated.rawBody_level_mk_imax }
+  h_normalize_code : env Deep.FuncId.level_normalize =
+    some { numParams := 1, numResults := 1, rawBytes := rawBody_level_normalize }
+  h_intern_succ : ∀ fuel locs gls mem (A : LevelArena mem) a rest ctrl st',
+    A.valid a →
+    byteEvalInstr env fuel (.call 29)
+      { locals := locs, globals := gls, mem := mem, stack := 0 :: a :: 1 :: rest } = .ok ctrl st' →
+    ctrl = .normal ∧ st'.locals = locs ∧
+    ∃ (res : UInt32) (A' : LevelArena st'.mem),
+      st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+      A'.valid res ∧ A'.denote res = .succ (A.denote a)
+  h_intern_max : ∀ fuel locs gls mem (A : LevelArena mem) a b rest ctrl st',
+    A.valid a → A.valid b →
+    byteEvalInstr env fuel (.call 29)
+      { locals := locs, globals := gls, mem := mem, stack := b :: a :: 2 :: rest } = .ok ctrl st' →
+    ctrl = .normal ∧ st'.locals = locs ∧
+    ∃ (res : UInt32) (A' : LevelArena st'.mem),
+      st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+      A'.valid res ∧ A'.denote res = .max (A.denote a) (A.denote b)
+  h_intern_imax : ∀ fuel locs gls mem (A : LevelArena mem) a b rest ctrl st',
+    A.valid a → A.valid b →
+    byteEvalInstr env fuel (.call 29)
+      { locals := locs, globals := gls, mem := mem, stack := b :: a :: 3 :: rest } = .ok ctrl st' →
+    ctrl = .normal ∧ st'.locals = locs ∧
+    ∃ (res : UInt32) (A' : LevelArena st'.mem),
+      st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+      A'.valid res ∧ A'.denote res = .imax (A.denote a) (A.denote b)
+
+theorem LevelArena.load32_tag {mem : ByteMem} (A : LevelArena mem) {id : UInt32} (hval : A.valid id) :
+    mem.load32 (levelAddr id) = some (mem.read32 (levelAddr id)) :=
+  levelAddr_load0 mem id A.mem_ok (A.valid_bound id hval)
+
+theorem LevelArena.load32_a {mem : ByteMem} (A : LevelArena mem) {id : UInt32} (hval : A.valid id) :
+    mem.load32 (levelAddr id + 4) = some (mem.read32 (levelAddr id + 4)) :=
+  levelAddr_load4 mem id A.mem_ok (A.valid_bound id hval)
+
+theorem LevelArena.load32_b {mem : ByteMem} (A : LevelArena mem) {id : UInt32} (hval : A.valid id) :
+    mem.load32 (levelAddr id + 8) = some (mem.read32 (levelAddr id + 8)) :=
+  levelAddr_load8 mem id A.mem_ok (A.valid_bound id hval)
+
+private theorem levelAddr_fold (id : UInt32) : (0x05000000 : UInt32) + (id <<< 4) = levelAddr id := rfl
+
+private theorem byteEvalInstrs_ret_ne_normal {env : ModuleEnv} {fuel : Nat} {st st' : ByteState}
+    (h : byteEvalInstrs env fuel [.ret] st = .ok .normal st') : False := by
+  cases fuel with | zero => simp [byteEvalInstrs] at h | succ f1 =>
+  cases f1 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h | succ _ =>
+  simp [byteEvalInstrs, byteEvalInstr] at h
+
+private theorem byteEvalInstrs_snoc_ret_ne_normal {env : ModuleEnv} :
+    ∀ {xs : List Instr} {fuel : Nat} {st st' : ByteState},
+      byteEvalInstrs env fuel (xs ++ [.ret]) st = .ok .normal st' → False
+  | [], _, _, _, h => byteEvalInstrs_ret_ne_normal h
+  | i :: is, fuel, st, st', h => by
+    cases fuel with
+    | zero => simp [byteEvalInstrs] at h
+    | succ f =>
+      simp only [List.cons_append, byteEvalInstrs] at h
+      cases hi : byteEvalInstr env f i st with
+      | ok c st1 =>
+        rw [hi] at h
+        cases c with
+        | normal => exact byteEvalInstrs_snoc_ret_ne_normal h
+        | ret => simp at h
+        | br d => simp at h
+      | trap _ => rw [hi] at h; cases h
+
+private def instrNoBr : Instr → Bool
+  | .br _ | .brIf _ | .block _ _ | .loop _ _ => false
+  | .ifElse _ t e => t.all instrNoBr && e.all instrNoBr
+  | _ => true
+
+private theorem byteEval_noBr_ne_br {env : ModuleEnv} :
+    ∀ fuel,
+      (∀ i st d st', instrNoBr i = true → byteEvalInstr env fuel i st = .ok (.br d) st' → False) ∧
+      (∀ is st d st', is.all instrNoBr = true → byteEvalInstrs env fuel is st = .ok (.br d) st' → False)
+  | 0 => ⟨fun _ _ _ _ _ h => by simp [byteEvalInstr] at h,
+          fun is _ _ _ _ h => by cases is <;> simp [byteEvalInstrs] at h⟩
+  | fuel + 1 => by
+    obtain ⟨ihI, ihIs⟩ := byteEval_noBr_ne_br fuel
+    refine ⟨?_, ?_⟩
+    · intro i st d st' hnb h
+      cases i with
+      | br _ | brIf _ | block _ _ | loop _ _ => simp [instrNoBr] at hnb
+      | ifElse bt t e =>
+        simp only [instrNoBr, Bool.and_eq_true] at hnb
+        simp only [byteEvalInstr] at h
+        cases hst : st.stack with
+        | nil => rw [hst] at h; cases h
+        | cons c rest =>
+          rw [hst] at h; dsimp only at h
+          by_cases hc : (c != 0) = true
+          · simp only [hc, ↓reduceIte] at h
+            cases hr : byteEvalInstrs env fuel t { st with stack := rest } with
+            | ok ctrl st1 =>
+              rw [hr] at h
+              cases ctrl with
+              | normal => simp at h
+              | ret => simp at h
+              | br k => exact ihIs t _ k st1 hnb.1 hr
+            | trap _ => rw [hr] at h; cases h
+          · simp only [hc, Bool.false_eq_true, ↓reduceIte] at h
+            cases hr : byteEvalInstrs env fuel e { st with stack := rest } with
+            | ok ctrl st1 =>
+              rw [hr] at h
+              cases ctrl with
+              | normal => simp at h
+              | ret => simp at h
+              | br k => exact ihIs e _ k st1 hnb.2 hr
+            | trap _ => rw [hr] at h; cases h
+      | _ =>
+        simp only [byteEvalInstr] at h
+        repeat (first | cases h | (split at h))
+    · intro is st d st' hnb h
+      cases is with
+      | nil => simp [byteEvalInstrs] at h
+      | cons i rest =>
+        simp only [List.all_cons, Bool.and_eq_true] at hnb
+        simp only [byteEvalInstrs] at h
+        cases hi : byteEvalInstr env fuel i st with
+        | ok c st1 =>
+          rw [hi] at h
+          cases c with
+          | normal => exact ihIs rest st1 d st' hnb.2 h
+          | ret => simp at h
+          | br k => exact ihI i st k st1 hnb.1 hi
+        | trap _ => rw [hi] at h; cases h
+
+private theorem byteEvalInstrs_noBr_ne_br {env : ModuleEnv} {fuel d : Nat} {is : List Instr}
+    {st st' : ByteState}
+    (h : byteEvalInstrs env fuel is st = .ok (.br d) st')
+    (hnb : is.all instrNoBr = true := by simp [instrNoBr]) : False :=
+  (byteEval_noBr_ne_br fuel).2 is st d st' hnb h
+
+/-- Direct real-bytecode soundness of `$level_is_nonzero` (func 33, 91 bytes) in any `LevelOrderBytecodeEnv`. -/
+theorem level_is_nonzero_bytecode_sound {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l rest ctrl st',
+      A.valid l →
+      byteEvalInstr env fuel (.call Generated.FuncId.level_is_nonzero)
+        { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st' →
+      ctrl = .normal ∧ st'.locals = locs ∧ st'.globals = gls ∧ st'.mem = mem ∧
+      ∃ r : UInt32, st'.stack = r :: rest ∧ (r ≠ 0 → ∀ ρ, 0 < (A.denote l).eval ρ) := by
+  intro fuel
+  refine Nat.strongRecOn fuel (fun fuel ih => ?_)
+  · intro locs gls mem A l rest ctrl st' hl hcall
+    obtain ⟨rfl, fsub, spec, body, args, cs, ctrlC, resSt, rv, hfsub, henv, hdec, hpop, hctrlC, hevC, htake, hstEq⟩ :=
+      byteEvalInstr_call_elim hcall
+    rw [H.h_is_nonzero_code] at henv; cases henv
+    rw [decode_level_is_nonzero] at hdec; cases hdec
+    simp only [popArgs, List.nil_append] at hpop; cases hpop
+    have hlt := A.valid_bound l hl
+    have hmem := A.mem_ok
+    have hld0 := LevelArena.load32_tag A hl
+    have hld4 := LevelArena.load32_a A hl
+    have hld8 := LevelArena.load32_b A hl
+    have htag := LevelArena.read_tag A hl
+    have hshl4 : ((4 : UInt32) &&& 31) = 4 := by decide
+    have hpre : byteEvalInstrs env 18 [
+        .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 1,
+        .localGet 1, .i32Load 2 0, .localSet 2]
+        { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+        .ok .normal {
+          locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+          globals := gls, mem := mem, stack := [] } := by
+      simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hshl4, levelAddr_fold, setAt,
+        eff_add_zero, hld0, htag]
+    obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+    cases hden : A.denote l with
+    | succ u =>
+      have hdet2 : byteEvalInstrs env 25 ([.localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] []] ++
+          [.localGet 2, .i32Const 2, .i32Eq,
+           .ifElse .empty [
+             .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero,
+             .ifElse .empty [.i32Const 1, .ret] [],
+             .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+           .localGet 2, .i32Const 3, .i32Eq,
+           .ifElse .empty [
+             .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+           .i32Const 0])
+          { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+            globals := gls, mem := mem, stack := [] } =
+          .ok .ret {
+            locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 1,
+            globals := gls, mem := mem, stack := [1] } := by
+        simp [byteEvalInstrs, byteEvalInstr, hden, tagOf, setAt, boolToU32_ne_zero]
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet2 h1
+      simp only [takeResults, Option.some.injEq] at htake; subst htake
+      rw [hstEq]; exact ⟨rfl, rfl, rfl, rfl, 1, rfl, fun _ ρ => by simp [MathLevel.eval]⟩
+    | zero =>
+      have hdet : byteEvalInstrs env 40 [
+          .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
+          .localGet 2, .i32Const 2, .i32Eq,
+          .ifElse .empty [
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero,
+            .ifElse .empty [.i32Const 1, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+          .localGet 2, .i32Const 3, .i32Eq,
+          .ifElse .empty [
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+          .i32Const 0]
+          { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+            globals := gls, mem := mem, stack := [] } =
+          .ok .normal {
+            locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 0,
+            globals := gls, mem := mem, stack := [0] } := by
+        simp [byteEvalInstrs, byteEvalInstr, hden, tagOf, setAt, boolToU32_ne_zero]
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet h1
+      simp only [takeResults, Option.some.injEq] at htake; subst htake
+      rw [hstEq]; exact ⟨rfl, rfl, rfl, rfl, 0, rfl, fun h0 => absurd rfl h0⟩
+    | param p =>
+      have hdet : byteEvalInstrs env 40 [
+          .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
+          .localGet 2, .i32Const 2, .i32Eq,
+          .ifElse .empty [
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero,
+            .ifElse .empty [.i32Const 1, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+          .localGet 2, .i32Const 3, .i32Eq,
+          .ifElse .empty [
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+          .i32Const 0]
+          { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+            globals := gls, mem := mem, stack := [] } =
+          .ok .normal {
+            locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 4,
+            globals := gls, mem := mem, stack := [0] } := by
+        simp [byteEvalInstrs, byteEvalInstr, hden, tagOf, setAt, boolToU32_ne_zero]
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet h1
+      simp only [takeResults, Option.some.injEq] at htake; subst htake
+      rw [hstEq]; exact ⟨rfl, rfl, rfl, rfl, 0, rfl, fun h0 => absurd rfl h0⟩
+    | max u v =>
+      have hspec := A.node_spec l hl; rw [hden] at hspec
+      obtain ⟨_, hva, hvb, hda, hdb⟩ := hspec
+      have hpre2 : byteEvalInstrs env 20 [
+          .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
+          .localGet 2, .i32Const 2, .i32Eq]
+          { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+            globals := gls, mem := mem, stack := [] } =
+          .ok .normal {
+            locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2,
+            globals := gls, mem := mem, stack := [1] } := by
+        simp [byteEvalInstrs, byteEvalInstr, hden, tagOf, setAt, boolToU32, boolToU32_ne_zero]
+      obtain ⟨f2, hf2, h2⟩ := byteEvalInstrs_det_prefix hpre2 h1
+      rcases byteEvalInstrs_ifEmpty_elim h2 with ⟨_, f3, hf3, hbr⟩ | ⟨habs, _⟩
+      · have hloadA : byteEvalInstrs env 12 [
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0]
+            { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2,
+              globals := gls, mem := mem, stack := [] } =
+            .ok .normal {
+              locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2,
+              globals := gls, mem := mem, stack := [mem.read32 (levelAddr l + 4)] } := by
+          simp [byteEvalInstrs, byteEvalInstr, setAt, eff_add_zero, hld4]
+        rcases hbr with ⟨stM, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+        · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero,
+            .ifElse .empty [.i32Const 1, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero]) hbn)
+        · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+        · obtain ⟨f4, hf4, h4⟩ := byteEvalInstrs_det_prefix hloadA hbr
+          obtain ⟨f5, stA, hf5, hcA, h5⟩ := byteEvalInstrs_call_cons_elim h4
+          obtain ⟨_, hlocA, hgA, hmA, rA, hstkA, hnzA⟩ := ih f5 (by omega) _ gls mem A _ [] .normal stA hva hcA
+          have h5' : byteEvalInstrs env f5
+              [.ifElse .empty [.i32Const 1, .ret] [],
+               .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret]
+              { locals := stA.locals, globals := stA.globals, mem := stA.mem, stack := [rA] } = .ok .ret resSt := by
+            rcases stA with ⟨lA, gA, mA, sA⟩; dsimp only at hstkA; subst hstkA; exact h5
+          rcases byteEvalInstrs_ifEmpty_elim h5' with ⟨hrA, _, _, hth⟩ | ⟨_, f6, hf6, hcont⟩
+          · rcases hth with ⟨_, h0 | h0, _⟩ | ⟨_, h0⟩ | ⟨_, hc, _⟩
+            · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [.i32Const 1]) h0)
+            · exact False.elim (byteEvalInstrs_noBr_ne_br h0)
+            · obtain ⟨_, hstEq'⟩ := byteEvalInstrs_const_ret_elim h0
+              rw [hstEq'] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+              have hrAne0 : rA ≠ 0 := by intro h0'; subst h0'; simp at hrA
+              rw [hstEq, hstEq', hgA, hmA]
+              exact ⟨rfl, rfl, rfl, rfl, 1, rfl, fun _ ρ => by
+                have := hnzA hrAne0 ρ; rw [hda] at this; simp only [MathLevel.eval, Nat.max_def]; split <;> omega⟩
+            · cases hc
+          · rw [hlocA, hgA, hmA] at hcont
+            have hloadB : byteEvalInstrs env 12 [
+                .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0]
+                ⟨setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2, gls, mem, []⟩ =
+                .ok .normal ⟨setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 2, gls, mem, [mem.read32 (levelAddr l + 8)]⟩ := by
+              simp [byteEvalInstrs, byteEvalInstr, setAt, eff_add_zero, hld8]
+            obtain ⟨f7, hf7, h7⟩ := byteEvalInstrs_det_prefix hloadB hcont
+            obtain ⟨f8, stB, hf8, hcB, h8⟩ := byteEvalInstrs_call_cons_elim h7
+            obtain ⟨_, _, hgB, hmB, rB, hstkB, hnzB⟩ := ih f8 (by omega) _ gls mem A _ [] .normal stB hvb hcB
+            cases f8 with | zero => simp [byteEvalInstrs] at h8 | succ f9 =>
+            cases f9 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h8 | succ _ =>
+            simp only [byteEvalInstrs, byteEvalInstr] at h8; cases h8
+            rw [hstkB] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq, hgB, hmB]
+            exact ⟨rfl, rfl, rfl, rfl, rB, rfl, fun hrB ρ => by
+              have := hnzB hrB ρ; rw [hdb] at this; simp only [MathLevel.eval, Nat.max_def]; split <;> omega⟩
+        · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+      · simp at habs
+    | imax u v =>
+      have hspec := A.node_spec l hl; rw [hden] at hspec
+      obtain ⟨_, _, hvb, _, hdb⟩ := hspec
+      have hpre2 : byteEvalInstrs env 28 [
+          .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [.i32Const 1, .ret] [],
+          .localGet 2, .i32Const 2, .i32Eq,
+          .ifElse .empty [
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero,
+            .ifElse .empty [.i32Const 1, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero, .ret] [],
+          .localGet 2, .i32Const 3, .i32Eq]
+          { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l)),
+            globals := gls, mem := mem, stack := [] } =
+          .ok .normal {
+            locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 3,
+            globals := gls, mem := mem, stack := [1] } := by
+        simp [byteEvalInstrs, byteEvalInstr, hden, tagOf, setAt, boolToU32, boolToU32_ne_zero]
+      obtain ⟨f2, hf2, h2⟩ := byteEvalInstrs_det_prefix hpre2 h1
+      rcases byteEvalInstrs_ifEmpty_elim h2 with ⟨_, f3, hf3, hbr⟩ | ⟨habs, _⟩
+      · have hloadB : byteEvalInstrs env 12 [
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0]
+            { locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 3,
+              globals := gls, mem := mem, stack := [] } =
+            .ok .normal {
+              locals := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 3,
+              globals := gls, mem := mem, stack := [mem.read32 (levelAddr l + 8)] } := by
+          simp [byteEvalInstrs, byteEvalInstr, setAt, eff_add_zero, hld8]
+        rcases hbr with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+        · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .call Generated.FuncId.level_is_nonzero]) hbn)
+        · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+        · obtain ⟨f4, hf4, h4⟩ := byteEvalInstrs_det_prefix hloadB hbr
+          obtain ⟨f5, stB, hf5, hcB, h5⟩ := byteEvalInstrs_call_cons_elim h4
+          obtain ⟨_, _, hgB, hmB, rB, hstkB, hnzB⟩ := ih f5 (by omega) _ gls mem A _ [] .normal stB hvb hcB
+          cases f5 with | zero => simp [byteEvalInstrs] at h5 | succ f6 =>
+          cases f6 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h5 | succ _ =>
+          simp only [byteEvalInstrs, byteEvalInstr] at h5; cases h5
+          rw [hstkB] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+          rw [hstEq, hgB, hmB]
+          exact ⟨rfl, rfl, rfl, rfl, rB, rfl, fun hrB ρ => by
+            have hpos := hnzB hrB ρ; rw [hdb] at hpos
+            have hvne : v.eval ρ ≠ 0 := by omega
+            simp only [MathLevel.eval, hvne, ↓reduceIte, Nat.max_def]; split <;> omega⟩
+        · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+      · simp at habs
+
+/-- **DISCHARGED (`h_mk_succ`)**: Direct real-bytecode soundness of `$level_mk_succ` (func 30, 10 bytes). -/
+theorem LevelOrderBytecodeEnv.h_mk_succ {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l rest ctrl st',
+      A.valid l →
+      byteEvalInstr env fuel (.call Deep.FuncId.level_mk_succ)
+        { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st' →
+      ctrl = .normal ∧ st'.locals = locs ∧
+      ∃ (res : UInt32) (A' : LevelArena st'.mem),
+        st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+        A'.valid res ∧ A'.denote res = .succ (A.denote l) := by
+  intro fuel locs gls mem A l rest ctrl st' hl hcall
+  obtain ⟨rfl, fsub, spec, body, args, cs, ctrlC, resSt, rv, _, henv, hdec, hpop, _, hevC, htake, hstEq⟩ :=
+    byteEvalInstr_call_elim hcall
+  rw [H.h_mk_succ_code] at henv; cases henv
+  rw [decode_level_mk_succ] at hdec; cases hdec
+  simp only [popArgs, List.nil_append] at hpop; cases hpop
+  have hpre : byteEvalInstrs env 10 [.i32Const 1, .localGet 0, .i32Const 0]
+      { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+      .ok .normal { locals := initLocals [l], globals := gls, mem := mem, stack := [0, l, 1] } := by
+    simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD]
+  obtain ⟨f1, _, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+  obtain ⟨f2, stI, _, hcI, h2⟩ := byteEvalInstrs_call_cons_elim h1
+  obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h2
+  obtain ⟨_, _, res, A', hstkI, hextI, hvr, hdr⟩ := H.h_intern_succ f2 _ gls mem A l [] .normal resSt hl hcI
+  rw [hstkI] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+  rw [hstEq]
+  exact ⟨rfl, rfl, res, A', rfl, hextI, hvr, hdr⟩
+
+/-- Direct real-bytecode soundness of `$level_mk_max` (func 34, 108 bytes). -/
+theorem LevelOrderBytecodeEnv.h_mk_max {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l1 l2 rest ctrl st',
+      A.valid l1 → A.valid l2 →
+      byteEvalInstr env fuel (.call Generated.FuncId.level_mk_max)
+        { locals := locs, globals := gls, mem := mem, stack := l2 :: l1 :: rest } = .ok ctrl st' →
+      ctrl = .normal ∧ st'.locals = locs ∧
+      ∃ (res : UInt32) (A' : LevelArena st'.mem),
+        st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+        A'.valid res ∧ (A'.denote res).equiv (.max (A.denote l1) (A.denote l2)) := by
+  intro fuel
+  refine Nat.strongRecOn fuel (fun fuel ih => ?_)
+  · intro locs gls mem A l1 l2 rest ctrl st' hl1 hl2 hcall
+    obtain ⟨rfl, fsub, spec, body, args, cs, ctrlC, resSt, rv, hfsub, henv, hdec, hpop, hctrlC, hevC, htake, hstEq⟩ :=
+      byteEvalInstr_call_elim hcall
+    rw [H.h_mk_max_code] at henv; cases henv
+    rw [decode_level_mk_max] at hdec; cases hdec
+    simp only [popArgs, List.nil_append, List.cons_append] at hpop; cases hpop
+    by_cases h10 : l1 = 0
+    · subst h10
+      -- Fast-path `l1 == 0` returns `l2`
+      have hdetFull : byteEvalInstrs env 20 [
+          .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+          .localGet 1, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
+          .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+          .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+          .i32Const 0x05000000, .localGet 1, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
+          .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+          .localGet 3, .i32Load 2 0, .i32Const 1, .i32Eq, .i32And,
+          .ifElse .empty [
+            .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
+            .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
+            .call Generated.FuncId.level_mk_max, .call 30, .ret] [],
+          .i32Const 2, .localGet 0, .localGet 1, .call 29]
+          { locals := initLocals [0, l2], globals := gls, mem := mem, stack := [] } =
+          .ok .ret { locals := initLocals [0, l2], globals := gls, mem := mem, stack := [l2] } := by
+        simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, boolToU32_ne_zero]
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdetFull hevC
+      simp only [takeResults, Option.some.injEq] at htake; subst htake
+      rw [hstEq]
+      have hz0 : A.denote 0 = .zero := (A.zero_iff 0 A.zero_valid).mpr rfl
+      exact ⟨rfl, rfl, l2, A, rfl, ArenaExtends.refl A, hl2,
+        by rw [hz0]; exact MathLevel.equiv_symm (equiv_max_zero_left _)⟩
+    · have h10F : (l1 == 0) = false := beq_eq_false_iff_ne.mpr h10
+      by_cases h20 : l2 = 0
+      · subst h20
+        have hdetFull : byteEvalInstrs env 25 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+            .localGet 1, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
+            .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+            .i32Const 0x05000000, .localGet 1, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
+            .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+            .localGet 3, .i32Load 2 0, .i32Const 1, .i32Eq, .i32And,
+            .ifElse .empty [
+              .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
+              .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
+              .call Generated.FuncId.level_mk_max, .call 30, .ret] [],
+            .i32Const 2, .localGet 0, .localGet 1, .call 29]
+            { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [] } =
+            .ok .ret { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [l1] } := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h10F, boolToU32_ne_zero]
+        obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdetFull hevC
+        simp only [takeResults, Option.some.injEq] at htake; subst htake
+        rw [hstEq]
+        have hz0 : A.denote 0 = .zero := (A.zero_iff 0 A.zero_valid).mpr rfl
+        exact ⟨rfl, rfl, l1, A, rfl, ArenaExtends.refl A, hl1,
+          by rw [hz0]; exact MathLevel.equiv_symm (equiv_max_zero_right _)⟩
+      · have h20F : (l2 == 0) = false := beq_eq_false_iff_ne.mpr h20
+        by_cases heq : l1 = l2
+        · subst heq
+          have hdetFull : byteEvalInstrs env 30 [
+              .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+              .localGet 1, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
+              .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+              .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+              .i32Const 0x05000000, .localGet 1, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
+              .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+              .localGet 3, .i32Load 2 0, .i32Const 1, .i32Eq, .i32And,
+              .ifElse .empty [
+                .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
+                .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
+                .call Generated.FuncId.level_mk_max, .call 30, .ret] [],
+              .i32Const 2, .localGet 0, .localGet 1, .call 29]
+              { locals := initLocals [l1, l1], globals := gls, mem := mem, stack := [] } =
+              .ok .ret { locals := initLocals [l1, l1], globals := gls, mem := mem, stack := [l1] } := by
+            simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h10F, boolToU32_ne_zero]
+          obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdetFull hevC
+          simp only [takeResults, Option.some.injEq] at htake; subst htake
+          rw [hstEq]
+          exact ⟨rfl, rfl, l1, A, rfl, ArenaExtends.refl A, hl1,
+            MathLevel.equiv_symm (equiv_max_idem _)⟩
+        · have heqF : (l1 == l2) = false := beq_eq_false_iff_ne.mpr heq
+          have hld1 := LevelArena.load32_tag A hl1
+          have hld2 := LevelArena.load32_tag A hl2
+          have ht1 := LevelArena.read_tag A hl1
+          have ht2 := LevelArena.read_tag A hl2
+          have hshl4 : ((4 : UInt32) &&& 31) = 4 := by decide
+          let locs2 := setAt (setAt (initLocals [l1, l2]) 2 (levelAddr l1)) 3 (levelAddr l2)
+          have hpre : byteEvalInstrs env 50 [
+              .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+              .localGet 1, .i32Eqz, .ifElse .empty [.localGet 0, .ret] [],
+              .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+              .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+              .i32Const 0x05000000, .localGet 1, .i32Const 4, .i32Shl, .i32Add, .localSet 3,
+              .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+              .localGet 3, .i32Load 2 0, .i32Const 1, .i32Eq, .i32And]
+              { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
+              .ok .normal ⟨locs2, gls, mem,
+                [boolToU32 (tagOf (A.denote l1) == 1) &&& boolToU32 (tagOf (A.denote l2) == 1)]⟩ := by
+            simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h10F, h20F, heqF,
+              boolToU32_ne_zero, hshl4, levelAddr_fold, locs2, setAt, eff_add_zero, hld1, hld2, ht1, ht2]
+          obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+          rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨hboth, f2, hf2, hth⟩ | ⟨_, f2, hf2, hcont⟩
+          · -- Both are Succ!
+            have ht1_1 : tagOf (A.denote l1) = 1 := by
+              cases h : (tagOf (A.denote l1) == 1)
+              · simp [h, boolToU32] at hboth
+              · exact eq_of_beq h
+            have ht2_1 : tagOf (A.denote l2) = 1 := by
+              cases h : (tagOf (A.denote l2) == 1)
+              · simp [h, boolToU32] at hboth
+              · exact eq_of_beq h
+            obtain ⟨u1, hd1, hva1, hda1⟩ := LevelArena.succ_child A hl1 ht1_1
+            obtain ⟨u2, hd2, hva2, hda2⟩ := LevelArena.succ_child A hl2 ht2_1
+            have hld1a := LevelArena.load32_a A hl1
+            have hld2a := LevelArena.load32_a A hl2
+            have hload : byteEvalInstrs env 20 [
+                .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
+                .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0]
+                { locals := locs2, globals := gls, mem := mem, stack := [] } =
+                .ok .normal ⟨locs2, gls, mem, [mem.read32 (levelAddr l2 + 4), mem.read32 (levelAddr l1 + 4)]⟩ := by
+              simp [byteEvalInstrs, byteEvalInstr, locs2, setAt, eff_add_zero, hld1a, hld2a]
+            rcases hth with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+            · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+                .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0,
+                .localGet 3, .i32Const 4, .i32Add, .i32Load 2 0,
+                .call Generated.FuncId.level_mk_max, .call 30]) hbn)
+            · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+            · obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hload hbr
+              obtain ⟨f4, stM, hf4, hcM, h4⟩ := byteEvalInstrs_call_cons_elim h3
+              obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+                ih f4 (by omega) _ gls mem A _ _ [] .normal stM hva1 hva2 hcM
+              obtain ⟨f5, stS, hf5, hcS, h5⟩ := byteEvalInstrs_call_cons_elim h4
+              rcases stM with ⟨lMs, gMs, mMs, sMs⟩; dsimp only at hstkM; subst hstkM
+              obtain ⟨_, _, rS, AS, hstkS, hextS, hvrS, hdrS⟩ :=
+                H.h_mk_succ f5 lMs gMs mMs AM rM [] .normal stS hvrM hcS
+              cases f5 with | zero => simp [byteEvalInstrs] at h5 | succ f6 =>
+              cases f6 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h5 | succ _ =>
+              simp only [byteEvalInstrs, byteEvalInstr] at h5; cases h5
+              rw [hstkS] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+              rw [hstEq]
+              refine ⟨rfl, rfl, rS, AS, rfl, ArenaExtends.trans hextM hextS, hvrS, ?_⟩
+              rw [hdrS, hd1, hd2, hda1, hda2] at *
+              exact MathLevel.equiv_trans (equiv_succ_congr heqvM) (equiv_max_succ_succ u1 u2)
+            · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+          · -- Fallthrough: `call $level_intern(2, l1, l2)`
+            have hpreI : byteEvalInstrs env 10 [.i32Const 2, .localGet 0, .localGet 1]
+                { locals := locs2, globals := gls, mem := mem, stack := [] } =
+                .ok .normal { locals := locs2, globals := gls, mem := mem, stack := [l2, l1, 2] } := by
+              simp [byteEvalInstrs, byteEvalInstr, locs2, setAt, initLocals, List.getD]
+            obtain ⟨f3, _, h3⟩ := byteEvalInstrs_det_prefix hpreI hcont
+            obtain ⟨f4, stI, _, hcI, h4⟩ := byteEvalInstrs_call_cons_elim h3
+            obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h4
+            obtain ⟨_, _, res, A', hstkI, hextI, hvr, hdr⟩ :=
+              H.h_intern_max f4 _ gls mem A l1 l2 [] .normal resSt hl1 hl2 hcI
+            rw [hstkI] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq]
+            exact ⟨rfl, rfl, res, A', rfl, hextI, hvr, by rw [hdr]; exact MathLevel.equiv_refl _⟩
+
+/-- Direct real-bytecode soundness of `$level_mk_imax` (func 35, 92 bytes). -/
+theorem LevelOrderBytecodeEnv.h_mk_imax {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l1 l2 rest ctrl st',
+      A.valid l1 → A.valid l2 →
+      byteEvalInstr env fuel (.call Generated.FuncId.level_mk_imax)
+        { locals := locs, globals := gls, mem := mem, stack := l2 :: l1 :: rest } = .ok ctrl st' →
+      ctrl = .normal ∧ st'.locals = locs ∧
+      ∃ (res : UInt32) (A' : LevelArena st'.mem),
+        st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+        A'.valid res ∧ (A'.denote res).equiv (.imax (A.denote l1) (A.denote l2)) := by
+  intro fuel locs gls mem A l1 l2 rest ctrl st' hl1 hl2 hcall
+  obtain ⟨rfl, fsub, spec, body, args, cs, ctrlC, resSt, rv, _, henv, hdec, hpop, hctrlC, hevC, htake, hstEq⟩ :=
+    byteEvalInstr_call_elim hcall
+  rw [H.h_mk_imax_code] at henv; cases henv
+  rw [decode_level_mk_imax] at hdec; cases hdec
+  simp only [popArgs, List.nil_append, List.cons_append] at hpop; cases hpop
+  by_cases h20 : l2 = 0
+  · subst h20
+    have hdet : byteEvalInstrs env 15 [
+        .localGet 1, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+        .localGet 1, .call Generated.FuncId.level_is_nonzero,
+        .ifElse .empty [.localGet 0, .localGet 1, .call Generated.FuncId.level_mk_max, .ret] [],
+        .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+        .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+        .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+        .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .i32Eqz, .i32And,
+        .ifElse .empty [.localGet 1, .ret] [],
+        .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+        .i32Const 3, .localGet 0, .localGet 1, .call 29]
+        { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [] } =
+        .ok .ret { locals := initLocals [l1, 0], globals := gls, mem := mem, stack := [0] } := by
+      simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, boolToU32_ne_zero]
+    obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet hevC
+    simp only [takeResults, Option.some.injEq] at htake; subst htake
+    rw [hstEq]
+    have hz0 : A.denote 0 = .zero := (A.zero_iff 0 A.zero_valid).mpr rfl
+    exact ⟨rfl, rfl, 0, A, rfl, ArenaExtends.refl A, A.zero_valid,
+      by rw [hz0]; exact MathLevel.equiv_symm (equiv_imax_zero_right _)⟩
+  · have h20F : (l2 == 0) = false := beq_eq_false_iff_ne.mpr h20
+    have hpre1 : byteEvalInstrs env 15 [
+        .localGet 1, .i32Eqz, .ifElse .empty [.localGet 0, .ret] []]
+        { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
+        .ok .normal { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } := by
+      simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h20F, boolToU32_ne_zero]
+    have hpre1' : byteEvalInstrs env 18 [
+        .localGet 1, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [], .localGet 1]
+        { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
+        .ok .normal { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [l2] } := by
+      simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h20F, boolToU32_ne_zero]
+    obtain ⟨f1, _, h1⟩ := byteEvalInstrs_det_prefix hpre1' hevC
+    obtain ⟨f2, stNz, _, hcNz, h2⟩ := byteEvalInstrs_call_cons_elim h1
+    obtain ⟨_, hlocNz, hgNz, hmNz, rNz, hstkNz, hnz⟩ :=
+      level_is_nonzero_bytecode_sound H f2 _ gls mem A l2 [] .normal stNz hl2 hcNz
+    have h2' : byteEvalInstrs env f2
+        (.ifElse .empty [.localGet 0, .localGet 1, .call Generated.FuncId.level_mk_max, .ret] [] ::
+         [.localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+          .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+          .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+          .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .i32Eqz, .i32And,
+          .ifElse .empty [.localGet 1, .ret] [],
+          .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+          .i32Const 3, .localGet 0, .localGet 1, .call 29])
+        { locals := stNz.locals, globals := stNz.globals, mem := stNz.mem, stack := [rNz] } = .ok ctrlC resSt := by
+      rcases stNz with ⟨lNz, gNz, mNz, sNz⟩; dsimp only at hstkNz; subst hstkNz; exact h2
+    rcases byteEvalInstrs_ifEmpty_elim h2' with ⟨hrNz, _, _, hth⟩ | ⟨_, f3, _, hcont⟩
+    · have hrNzNe0 : rNz ≠ 0 := by intro h0; subst h0; simp at hrNz
+      have hpreM : byteEvalInstrs env 10 [.localGet 0, .localGet 1]
+          { stNz with stack := [] } =
+          .ok .normal { stNz with stack := [l2, l1] } := by
+        rw [hlocNz]; simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD]
+      rcases hth with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+      · obtain ⟨_, _, h3⟩ := byteEvalInstrs_det_prefix hpreM hbn
+        obtain ⟨f4, _, _, _, h4⟩ := byteEvalInstrs_call_cons_elim h3
+        cases f4 with | zero => simp [byteEvalInstrs] at h4 | succ f5 =>
+        cases f5 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h4 | succ _ =>
+        simp [byteEvalInstrs, byteEvalInstr] at h4
+      · obtain ⟨_, _, h3⟩ := byteEvalInstrs_det_prefix hpreM hbn
+        obtain ⟨f4, _, _, _, h4⟩ := byteEvalInstrs_call_cons_elim h3
+        cases f4 with | zero => simp [byteEvalInstrs] at h4 | succ f5 =>
+        cases f5 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h4 | succ _ =>
+        simp [byteEvalInstrs, byteEvalInstr] at h4
+      · obtain ⟨f3, _, h3⟩ := byteEvalInstrs_det_prefix hpreM hbr
+        obtain ⟨f4, stM, _, hcM, h4⟩ := byteEvalInstrs_call_cons_elim h3
+        have hcM' : byteEvalInstr env f4 (.call Generated.FuncId.level_mk_max)
+            { locals := stNz.locals, globals := gls, mem := mem, stack := [l2, l1] } = .ok .normal stM := by
+          rw [← hgNz, ← hmNz]; exact hcM
+        obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+          H.h_mk_max f4 _ gls mem A l1 l2 [] .normal stM hl1 hl2 hcM'
+        cases f4 with | zero => simp [byteEvalInstrs] at h4 | succ f5 =>
+        cases f5 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h4 | succ _ =>
+        simp only [byteEvalInstrs, byteEvalInstr] at h4; cases h4
+        rw [hstkM] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+        rw [hstEq]
+        exact ⟨rfl, rfl, rM, AM, rfl, hextM, hvrM,
+          MathLevel.equiv_trans heqvM (MathLevel.equiv_symm (equiv_imax_nonzero (hnz hrNzNe0)))⟩
+      · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+    · rw [hlocNz, hgNz, hmNz] at hcont
+      by_cases h10 : l1 = 0
+      · subst h10
+        have hdet : byteEvalInstrs env 15 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+            .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+            .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .i32Eqz, .i32And,
+            .ifElse .empty [.localGet 1, .ret] [],
+            .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+            .i32Const 3, .localGet 0, .localGet 1, .call 29]
+            { locals := initLocals [0, l2], globals := gls, mem := mem, stack := [] } =
+            .ok .ret { locals := initLocals [0, l2], globals := gls, mem := mem, stack := [l2] } := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, boolToU32_ne_zero]
+        obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet hcont
+        simp only [takeResults, Option.some.injEq] at htake; subst htake
+        rw [hstEq]
+        have hz0 : A.denote 0 = .zero := (A.zero_iff 0 A.zero_valid).mpr rfl
+        exact ⟨rfl, rfl, l2, A, rfl, ArenaExtends.refl A, hl2,
+          by rw [hz0]; exact MathLevel.equiv_symm (equiv_imax_zero_left _)⟩
+      · have h10F : (l1 == 0) = false := beq_eq_false_iff_ne.mpr h10
+        have hld1 := LevelArena.load32_tag A hl1
+        have hld1a := LevelArena.load32_a A hl1
+        have ht1 := LevelArena.read_tag A hl1
+        have hshl4 : ((4 : UInt32) &&& 31) = 4 := by decide
+        let locs2 := setAt (initLocals [l1, l2]) 2 (levelAddr l1)
+        have hpre2 : byteEvalInstrs env 40 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.localGet 1, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 2,
+            .localGet 2, .i32Load 2 0, .i32Const 1, .i32Eq,
+            .localGet 2, .i32Const 4, .i32Add, .i32Load 2 0, .i32Eqz, .i32And]
+            { locals := initLocals [l1, l2], globals := gls, mem := mem, stack := [] } =
+            .ok .normal ⟨locs2, gls, mem,
+              [boolToU32 (tagOf (A.denote l1) == 1) &&&
+                boolToU32 (mem.read32 (levelAddr l1 + 4) == 0)]⟩ := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, h10F,
+            boolToU32_ne_zero, hshl4, levelAddr_fold, locs2, setAt, eff_add_zero, hld1, hld1a, ht1]
+        obtain ⟨f4, _, h4⟩ := byteEvalInstrs_det_prefix hpre2 hcont
+        rcases byteEvalInstrs_ifEmpty_elim h4 with ⟨h1one, _, _, hth⟩ | ⟨_, f5, _, hcont2⟩
+        · have ht1_1 : tagOf (A.denote l1) = 1 := by
+            cases h : (tagOf (A.denote l1) == 1)
+            · simp [h, boolToU32] at h1one
+            · exact eq_of_beq h
+          have ha0 : mem.read32 (levelAddr l1 + 4) = 0 := by
+            cases h : (mem.read32 (levelAddr l1 + 4) == 0)
+            · simp [h, boolToU32] at h1one
+            · exact eq_of_beq h
+          obtain ⟨u, hdu, hvu, hduEq⟩ := LevelArena.succ_child A hl1 ht1_1
+          have hu0 : u = .zero := by
+            rw [← hduEq, ha0]; exact (A.zero_iff 0 A.zero_valid).mpr rfl
+          rcases hth with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+          · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [.localGet 1]) hbn)
+          · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+          · have hdet1 : byteEvalInstrs env 10 [.localGet 1, .ret]
+                { locals := locs2, globals := gls, mem := mem, stack := [] } =
+                .ok .ret { locals := locs2, globals := gls, mem := mem, stack := [l2] } := by
+              simp [byteEvalInstrs, byteEvalInstr, locs2, setAt, initLocals, List.getD]
+            obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet1 hbr
+            simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq]
+            exact ⟨rfl, rfl, l2, A, rfl, ArenaExtends.refl A, hl2,
+              by rw [hdu, hu0]; exact MathLevel.equiv_symm (equiv_imax_one_left _)⟩
+          · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+        · by_cases heq : l1 = l2
+          · subst heq
+            have hdetEq : byteEvalInstrs env 20 [
+                .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+                .i32Const 3, .localGet 0, .localGet 1, .call 29]
+                { locals := locs2, globals := gls, mem := mem, stack := [] } =
+                .ok .ret { locals := locs2, globals := gls, mem := mem, stack := [l1] } := by
+              simp [byteEvalInstrs, byteEvalInstr, locs2, setAt, initLocals, List.getD, boolToU32_ne_zero]
+            obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdetEq hcont2
+            simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq]
+            exact ⟨rfl, rfl, l1, A, rfl, ArenaExtends.refl A, hl1,
+              MathLevel.equiv_symm (equiv_imax_idem _)⟩
+          · have heqF : (l1 == l2) = false := beq_eq_false_iff_ne.mpr heq
+            have hpreI : byteEvalInstrs env 20 [
+                .localGet 0, .localGet 1, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+                .i32Const 3, .localGet 0, .localGet 1]
+                { locals := locs2, globals := gls, mem := mem, stack := [] } =
+                .ok .normal { locals := locs2, globals := gls, mem := mem, stack := [l2, l1, 3] } := by
+              simp [byteEvalInstrs, byteEvalInstr, locs2, setAt, initLocals, List.getD, heqF, boolToU32_ne_zero]
+            obtain ⟨f6, _, h6⟩ := byteEvalInstrs_det_prefix hpreI hcont2
+            obtain ⟨f7, stI, _, hcI, h7⟩ := byteEvalInstrs_call_cons_elim h6
+            obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h7
+            obtain ⟨_, _, res, A', hstkI, hextI, hvr, hdr⟩ :=
+              H.h_intern_imax f7 _ gls mem A l1 l2 [] .normal resSt hl1 hl2 hcI
+            rw [hstkI] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq]
+            exact ⟨rfl, rfl, res, A', rfl, hextI, hvr, by rw [hdr]; exact MathLevel.equiv_refl _⟩
+
+/-- **DISCHARGED (`h_normalize`)**: Direct real-bytecode soundness of `$level_normalize` (func 39, 242 bytes). -/
+theorem LevelOrderBytecodeEnv.h_normalize {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    ∀ fuel locs gls mem (A : LevelArena mem) l rest ctrl st',
+      A.valid l →
+      byteEvalInstr env fuel (.call Deep.FuncId.level_normalize)
+        { locals := locs, globals := gls, mem := mem, stack := l :: rest } = .ok ctrl st' →
+      ctrl = .normal ∧ st'.locals = locs ∧
+      ∃ (res : UInt32) (A' : LevelArena st'.mem),
+        st'.stack = res :: rest ∧ ArenaExtends A A' ∧
+        A'.valid res ∧ (A'.denote res).equiv (A.denote l) := by
+  intro fuel
+  refine Nat.strongRecOn fuel (fun fuel ih => ?_)
+  · intro locs gls mem A l rest ctrl st' hl hcall
+    obtain ⟨rfl, fsub, spec, body, args, cs, ctrlC, resSt, rv, hfsub, henv, hdec, hpop, hctrlC, hevC, htake, hstEq⟩ :=
+      byteEvalInstr_call_elim hcall
+    rw [H.h_normalize_code] at henv; cases henv
+    rw [decode_level_normalize] at hdec; cases hdec
+    simp only [popArgs, List.nil_append] at hpop; cases hpop
+    by_cases hl0 : l = 0
+    · subst hl0
+      have hdet : byteEvalInstrs env 15 levelNormalizeInstrs
+          { locals := initLocals [0], globals := gls, mem := mem, stack := [] } =
+          .ok .ret { locals := initLocals [0], globals := gls, mem := mem, stack := [0] } := by
+        unfold levelNormalizeInstrs
+        simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, boolToU32_ne_zero]
+      obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet hevC
+      simp only [takeResults, Option.some.injEq] at htake; subst htake
+      rw [hstEq]
+      exact ⟨rfl, rfl, 0, A, rfl, ArenaExtends.refl A, A.zero_valid, MathLevel.equiv_refl _⟩
+    · have hl0F : (l == 0) = false := beq_eq_false_iff_ne.mpr hl0
+      have hld0 := LevelArena.load32_tag A hl
+      have hld4 := LevelArena.load32_a A hl
+      have hld8 := LevelArena.load32_b A hl
+      have htag := LevelArena.read_tag A hl
+      have hshl4 : ((4 : UInt32) &&& 31) = 4 := by decide
+      let locs2 := setAt (setAt (initLocals [l]) 1 (levelAddr l)) 2 (tagOf (A.denote l))
+      cases hden : A.denote l with
+      | zero =>
+        exact absurd ((A.zero_iff l hl).mp hden) hl0
+      | param p =>
+        have hdet : byteEvalInstrs env 35 levelNormalizeInstrs
+            { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+            .ok .ret { locals := locs2, globals := gls, mem := mem, stack := [l] } := by
+          unfold levelNormalizeInstrs
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hl0F, boolToU32_ne_zero,
+            hshl4, levelAddr_fold, locs2, setAt, eff_add_zero, hld0, htag, hden, tagOf]
+        obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdet hevC
+        simp only [takeResults, Option.some.injEq] at htake; subst htake
+        rw [hstEq]
+        exact ⟨rfl, rfl, l, A, rfl, ArenaExtends.refl A, hl, by rw [hden]; exact MathLevel.equiv_refl _⟩
+      | succ u =>
+        have hspec := A.node_spec l hl; rw [hden] at hspec
+        obtain ⟨_, hva, hda⟩ := hspec
+        let locs3 := setAt locs2 3 (mem.read32 (levelAddr l + 4))
+        have hpre : byteEvalInstrs env 45 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 1,
+            .localGet 1, .i32Load 2 0, .localSet 2,
+            .localGet 2, .i32Const 4, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 3,
+            .localGet 2, .i32Const 1, .i32Eq]
+            { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+            .ok .normal { locals := locs3, globals := gls, mem := mem, stack := [1] } := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hl0F, boolToU32, boolToU32_ne_zero,
+            hshl4, levelAddr_fold, locs3, locs2, setAt, eff_add_zero, hld0, hld4, htag, hden, tagOf]
+        obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+        rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨_, f2, hf2, hth⟩ | ⟨habs, _⟩
+        · have hpreR1 : byteEvalInstrs env 5 [.localGet 3]
+              { locals := locs3, globals := gls, mem := mem, stack := [] } =
+              .ok .normal { locals := locs3, globals := gls, mem := mem, stack := [mem.read32 (levelAddr l + 4)] } := by
+            simp [byteEvalInstrs, byteEvalInstr, locs3, setAt]
+          rcases hth with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+          · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+              .localGet 3, .call 39, .localSet 5,
+              .localGet 5, .localGet 3, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+              .localGet 5, .call 30]) hbn)
+          · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+          · obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreR1 hbr
+            obtain ⟨f4, st1, hf4, hc1, h4⟩ := byteEvalInstrs_call_cons_elim h3
+            obtain ⟨_, hloc1, r1, A1, hstk1, hext1, hvr1, heqv1⟩ :=
+              ih f4 (by omega) _ gls mem A _ [] .normal st1 hva hc1
+            let locs5 := setAt locs3 5 r1
+            have hpreEq : byteEvalInstrs env 15 [.localSet 5, .localGet 5, .localGet 3, .i32Eq] st1 =
+                .ok .normal ⟨locs5, st1.globals, st1.mem,
+                  [boolToU32 (r1 == mem.read32 (levelAddr l + 4))]⟩ := by
+              rcases st1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
+              simp [byteEvalInstrs, byteEvalInstr, locs5, locs3, setAt]
+            obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreEq h4
+            rcases byteEvalInstrs_ifEmpty_elim h5 with ⟨hreq, _, _, hthEq⟩ | ⟨_, f6, hf6, hmk⟩
+            · rcases hthEq with ⟨_, h0 | h0, _⟩ | ⟨_, h0⟩ | ⟨_, hc, _⟩
+              · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [.localGet 0]) h0)
+              · exact False.elim (byteEvalInstrs_noBr_ne_br h0)
+              · have hdetL : byteEvalInstrs env 10 [.localGet 0, .ret]
+                    { locals := locs5, globals := st1.globals, mem := st1.mem, stack := [] } =
+                    .ok .ret { locals := locs5, globals := st1.globals, mem := st1.mem, stack := [l] } := by
+                  simp [byteEvalInstrs, byteEvalInstr, locs5, locs3, locs2, setAt, initLocals, List.getD]
+                obtain ⟨_, rfl⟩ := byteEvalInstrs_det hdetL h0
+                simp only [takeResults, Option.some.injEq] at htake; subst htake
+                rw [hstEq]
+                obtain ⟨hl1, hdl1⟩ := hext1 l hl
+                exact ⟨rfl, rfl, l, A1, rfl, hext1, hl1, by rw [hdl1, hden]; exact MathLevel.equiv_refl _⟩
+              · cases hc
+            · have hpreS : byteEvalInstrs env 5 [.localGet 5]
+                  { locals := locs5, globals := st1.globals, mem := st1.mem, stack := [] } =
+                  .ok .normal { locals := locs5, globals := st1.globals, mem := st1.mem, stack := [r1] } := by
+                simp [byteEvalInstrs, byteEvalInstr, locs5, setAt]
+              obtain ⟨f7, _, h7⟩ := byteEvalInstrs_det_prefix hpreS hmk
+              obtain ⟨f8, stS, _, hcS, h8⟩ := byteEvalInstrs_call_cons_elim h7
+              obtain ⟨_, _, rS, AS, hstkS, hextS, hvrS, hdrS⟩ :=
+                H.h_mk_succ f8 _ st1.globals st1.mem A1 r1 [] .normal stS hvr1 hcS
+              cases f8 with | zero => simp [byteEvalInstrs] at h8 | succ f9 =>
+              cases f9 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h8 | succ _ =>
+              simp only [byteEvalInstrs, byteEvalInstr] at h8; cases h8
+              rw [hstkS] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+              rw [hstEq]
+              refine ⟨rfl, rfl, rS, AS, rfl, ArenaExtends.trans hext1 hextS, hvrS, ?_⟩
+              rw [hdrS, ← hda]
+              exact equiv_succ_congr heqv1
+          · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+        · simp at habs
+      | max u v =>
+        have hspec := A.node_spec l hl; rw [hden] at hspec
+        obtain ⟨_, hva, hvb, hda, hdb⟩ := hspec
+        let locs4 := setAt (setAt locs2 3 (mem.read32 (levelAddr l + 4))) 4 (mem.read32 (levelAddr l + 8))
+        have hpre : byteEvalInstrs env 65 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 1,
+            .localGet 1, .i32Load 2 0, .localSet 2,
+            .localGet 2, .i32Const 4, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 3,
+            .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [
+              .localGet 3, .call 39, .localSet 5,
+              .localGet 5, .localGet 3, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+              .localGet 5, .call 30, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .localSet 4,
+            .localGet 2, .i32Const 2, .i32Eq]
+            { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+            .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [1] } := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hl0F, boolToU32, boolToU32_ne_zero,
+            hshl4, levelAddr_fold, locs4, locs2, setAt, eff_add_zero, hld0, hld4, hld8, htag, hden, tagOf]
+        obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+        rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨_, f2, hf2, hth⟩ | ⟨habs, _⟩
+        · have hpreA : byteEvalInstrs env 5 [.localGet 3]
+              { locals := locs4, globals := gls, mem := mem, stack := [] } =
+              .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [mem.read32 (levelAddr l + 4)] } := by
+            simp [byteEvalInstrs, byteEvalInstr, locs4, setAt]
+          rcases hth with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+          · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+              .localGet 3, .call 39, .localGet 4, .call 39, .call 34]) hbn)
+          · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+          · obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreA hbr
+            obtain ⟨f4, st1, hf4, hc1, h4⟩ := byteEvalInstrs_call_cons_elim h3
+            obtain ⟨_, hloc1, r1, A1, hstk1, hext1, hvr1, heqv1⟩ :=
+              ih f4 (by omega) _ gls mem A _ [] .normal st1 hva hc1
+            have hpreB : byteEvalInstrs env 5 [.localGet 4] st1 =
+                .ok .normal { st1 with stack := [mem.read32 (levelAddr l + 8), r1] } := by
+              rcases st1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hloc1 hstk1; subst hloc1; subst hstk1
+              simp [byteEvalInstrs, byteEvalInstr, locs4, setAt]
+            obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreB h4
+            obtain ⟨f6, st2, hf6, hc2, h6⟩ := byteEvalInstrs_call_cons_elim h5
+            obtain ⟨hvb1, hdb1⟩ := hext1 _ hvb
+            obtain ⟨_, _, r2, A2, hstk2, hext2, hvr2, heqv2⟩ :=
+              ih f6 (by omega) _ st1.globals st1.mem A1 _ [r1] .normal st2 hvb1 hc2
+            obtain ⟨hvr1_2, hdr1_2⟩ := hext2 r1 hvr1
+            obtain ⟨f7, stM, _, hcM, h7⟩ := byteEvalInstrs_call_cons_elim h6
+            rcases st2 with ⟨l2s, g2s, m2s, s2s⟩; dsimp only at hstk2; subst hstk2
+            obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+              H.h_mk_max f7 l2s g2s m2s A2 r1 r2 [] .normal stM hvr1_2 hvr2 hcM
+            cases f7 with | zero => simp [byteEvalInstrs] at h7 | succ f8 =>
+            cases f8 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h7 | succ _ =>
+            simp only [byteEvalInstrs, byteEvalInstr] at h7; cases h7
+            rw [hstkM] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq]
+            refine ⟨rfl, rfl, rM, AM, rfl, ArenaExtends.trans (ArenaExtends.trans hext1 hext2) hextM, hvrM, ?_⟩
+            rw [hdr1_2] at heqvM
+            rw [hdb1] at heqv2
+            rw [← hda, ← hdb]
+            exact MathLevel.equiv_trans heqvM (equiv_max_congr heqv1 heqv2)
+          · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+        · simp at habs
+      | imax u v =>
+        have hspec := A.node_spec l hl; rw [hden] at hspec
+        obtain ⟨_, hva, hvb, hda, hdb⟩ := hspec
+        let locs4 := setAt (setAt locs2 3 (mem.read32 (levelAddr l + 4))) 4 (mem.read32 (levelAddr l + 8))
+        have hpre : byteEvalInstrs env 75 [
+            .localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+            .i32Const 0x05000000, .localGet 0, .i32Const 4, .i32Shl, .i32Add, .localSet 1,
+            .localGet 1, .i32Load 2 0, .localSet 2,
+            .localGet 2, .i32Const 4, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+            .localGet 1, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 3,
+            .localGet 2, .i32Const 1, .i32Eq, .ifElse .empty [
+              .localGet 3, .call 39, .localSet 5,
+              .localGet 5, .localGet 3, .i32Eq, .ifElse .empty [.localGet 0, .ret] [],
+              .localGet 5, .call 30, .ret] [],
+            .localGet 1, .i32Const 8, .i32Add, .i32Load 2 0, .localSet 4,
+            .localGet 2, .i32Const 2, .i32Eq, .ifElse .empty [
+              .localGet 3, .call 39, .localGet 4, .call 39, .call 34, .ret] [],
+            .localGet 4]
+            { locals := initLocals [l], globals := gls, mem := mem, stack := [] } =
+            .ok .normal ⟨locs4, gls, mem, [mem.read32 (levelAddr l + 8)]⟩ := by
+          simp [byteEvalInstrs, byteEvalInstr, initLocals, List.getD, hl0F, boolToU32_ne_zero,
+            hshl4, levelAddr_fold, locs4, locs2, setAt, eff_add_zero, hld0, hld4, hld8, htag, hden, tagOf]
+        obtain ⟨f1, hf1, h1⟩ := byteEvalInstrs_det_prefix hpre hevC
+        obtain ⟨f2, stR2, hf2, hcR2, h2⟩ := byteEvalInstrs_call_cons_elim h1
+        obtain ⟨_, hlocR2, r2, A2, hstkR2, hext2, hvr2, heqv2⟩ :=
+          ih f2 (by omega) _ gls mem A _ [] .normal stR2 hvb hcR2
+        rw [hdb] at heqv2
+        let locs6 := setAt locs4 6 r2
+        have hpreR2z : byteEvalInstrs env 12 [.localSet 6, .localGet 6, .i32Eqz] stR2 =
+            .ok .normal ⟨locs6, stR2.globals, stR2.mem, [boolToU32 (r2 == 0)]⟩ := by
+          rcases stR2 with ⟨l2s, g2s, m2s, s2s⟩; dsimp only at hlocR2 hstkR2; subst hlocR2; subst hstkR2
+          simp [byteEvalInstrs, byteEvalInstr, locs6, setAt]
+        obtain ⟨f3, hf3, h3⟩ := byteEvalInstrs_det_prefix hpreR2z h2
+        rcases byteEvalInstrs_ifEmpty_elim h3 with ⟨hr2z, _, _, hth0⟩ | ⟨_, f4, hf4, h4⟩
+        · -- `r2 == 0` -> returns `0`
+          have hr2Eq0 : r2 = 0 := eq_of_beq (by cases h : (r2 == 0) <;> simp [h, boolToU32] at hr2z ⊢)
+          rcases hth0 with ⟨_, h0 | h0, _⟩ | ⟨_, h0⟩ | ⟨_, hc, _⟩
+          · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [.i32Const 0]) h0)
+          · exact False.elim (byteEvalInstrs_noBr_ne_br h0)
+          · obtain ⟨_, hstEq'⟩ := byteEvalInstrs_const_ret_elim h0
+            rw [hstEq'] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+            rw [hstEq, hstEq']
+            have hz0 : A2.denote 0 = .zero := (A2.zero_iff 0 A2.zero_valid).mpr rfl
+            rw [hr2Eq0, hz0] at heqv2
+            refine ⟨rfl, rfl, 0, A2, rfl, hext2, A2.zero_valid, ?_⟩
+            rw [hz0]
+            exact MathLevel.equiv_trans (MathLevel.equiv_symm (equiv_imax_zero_right u))
+              (equiv_imax_congr (MathLevel.equiv_refl u) heqv2)
+          · rw [hc] at hctrlC; rcases hctrlC with h | h <;> cases h
+        · -- Call `$level_is_nonzero(r2)` (33)
+          have hpreNz : byteEvalInstrs env 5 [.localGet 6]
+              { locals := locs6, globals := stR2.globals, mem := stR2.mem, stack := [] } =
+              .ok .normal { locals := locs6, globals := stR2.globals, mem := stR2.mem, stack := [r2] } := by
+            simp [byteEvalInstrs, byteEvalInstr, locs6, setAt]
+          obtain ⟨f5, hf5, h5⟩ := byteEvalInstrs_det_prefix hpreNz h4
+          obtain ⟨f6, stNz, hf6, hcNz, h6⟩ := byteEvalInstrs_call_cons_elim h5
+          obtain ⟨_, hlocNz, hgNz, hmNz, rNz, hstkNz, hnz⟩ :=
+            level_is_nonzero_bytecode_sound H f6 _ stR2.globals stR2.mem A2 r2 [] .normal stNz hvr2 hcNz
+          obtain ⟨hva2, hda2⟩ := hext2 _ hva
+          rcases stNz with ⟨lNz, gNz, mNz, sNz⟩
+          dsimp only at hlocNz hgNz hmNz hstkNz; subst hstkNz
+          rcases byteEvalInstrs_ifEmpty_elim h6 with ⟨hrNz, f7, hf7, hthNz⟩ | ⟨_, f7, hf7, h7⟩
+          · -- `r2` is nonzero -> returns `mk_max(normalize(a), r2)`
+            have hrNzNe0 : rNz ≠ 0 := by intro h0; subst h0; simp at hrNz
+            have hpreA : byteEvalInstrs env 5 [.localGet 3]
+                ⟨lNz, gNz, mNz, []⟩ =
+                .ok .normal ⟨lNz, gNz, mNz, [mem.read32 (levelAddr l + 4)]⟩ := by
+              rw [hlocNz]; simp [byteEvalInstrs, byteEvalInstr, locs6, locs4, setAt]
+            rcases hthNz with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+            · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+                .localGet 3, .call 39, .localGet 6, .call 34]) hbn)
+            · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+            · obtain ⟨f8, hf8, h8⟩ := byteEvalInstrs_det_prefix hpreA hbr
+              obtain ⟨f9, stR1, hf9, hcR1, h9⟩ := byteEvalInstrs_call_cons_elim h8
+              have hcR1' : byteEvalInstr env f9 (.call Deep.FuncId.level_normalize)
+                  ⟨lNz, stR2.globals, stR2.mem, [mem.read32 (levelAddr l + 4)]⟩ = .ok .normal stR1 := by
+                rw [← hgNz, ← hmNz]; exact hcR1
+              obtain ⟨_, hlocR1, r1, A1, hstkR1, hext1, hvr1, heqv1⟩ :=
+                ih f9 (by omega) _ stR2.globals stR2.mem A2 _ [] .normal stR1 hva2 hcR1'
+              rw [hda2, hda] at heqv1
+              have hpre6 : byteEvalInstrs env 5 [.localGet 6] stR1 =
+                  .ok .normal { stR1 with stack := [r2, r1] } := by
+                rcases stR1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hlocR1 hstkR1; subst hlocR1; subst hstkR1
+                rw [hlocNz]; simp [byteEvalInstrs, byteEvalInstr, locs6, setAt]
+              obtain ⟨f10, _, h10⟩ := byteEvalInstrs_det_prefix hpre6 h9
+              obtain ⟨f11, stM, _, hcM, h11⟩ := byteEvalInstrs_call_cons_elim h10
+              obtain ⟨hvr2_1, hdr2_1⟩ := hext1 r2 hvr2
+              obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+                H.h_mk_max f11 _ stR1.globals stR1.mem A1 r1 r2 [] .normal stM hvr1 hvr2_1 hcM
+              cases f11 with | zero => simp [byteEvalInstrs] at h11 | succ f12 =>
+              cases f12 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h11 | succ _ =>
+              simp only [byteEvalInstrs, byteEvalInstr] at h11; cases h11
+              rw [hstkM] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+              rw [hstEq]
+              refine ⟨rfl, rfl, rM, AM, rfl, ArenaExtends.trans (ArenaExtends.trans hext2 hext1) hextM, hvrM, ?_⟩
+              rw [hdr2_1] at heqvM
+              exact MathLevel.equiv_trans heqvM
+                (MathLevel.equiv_trans (equiv_max_congr heqv1 (MathLevel.equiv_refl _))
+                  (MathLevel.equiv_trans (MathLevel.equiv_symm (equiv_imax_nonzero (hnz hrNzNe0)))
+                    (equiv_imax_congr (MathLevel.equiv_refl u) heqv2)))
+            · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+          · -- Compute `r1 := normalize(a)` and inspect `tag(r2)`
+            rw [hlocNz, hgNz, hmNz] at h7
+            have hpreA : byteEvalInstrs env 5 [.localGet 3]
+                ⟨locs6, stR2.globals, stR2.mem, []⟩ =
+                .ok .normal ⟨locs6, stR2.globals, stR2.mem, [mem.read32 (levelAddr l + 4)]⟩ := by
+              simp [byteEvalInstrs, byteEvalInstr, locs6, locs4, setAt]
+            obtain ⟨f8, hf8, h8⟩ := byteEvalInstrs_det_prefix hpreA h7
+            obtain ⟨f9, stR1, hf9, hcR1, h9⟩ := byteEvalInstrs_call_cons_elim h8
+            obtain ⟨_, hlocR1, r1, A1, hstkR1, hext1, hvr1, heqv1⟩ :=
+              ih f9 (by omega) _ stR2.globals stR2.mem A2 _ [] .normal stR1 hva2 hcR1
+            rw [hda2, hda] at heqv1
+            obtain ⟨hvr2_1, hdr2_1⟩ := hext1 r2 hvr2
+            have hldR2 := LevelArena.load32_tag A1 hvr2_1
+            have htagR2 := LevelArena.read_tag A1 hvr2_1
+            let locs8 := setAt (setAt (setAt locs6 5 r1) 7 (levelAddr r2)) 8 (tagOf (A1.denote r2))
+            have hpreR2tag : byteEvalInstrs env 25 [
+                .localSet 5,
+                .i32Const 0x05000000, .localGet 6, .i32Const 4, .i32Shl, .i32Add, .localSet 7,
+                .localGet 7, .i32Load 2 0, .localSet 8,
+                .localGet 8, .i32Const 2, .i32Eq] stR1 =
+                .ok .normal ⟨locs8, stR1.globals, stR1.mem, [boolToU32 (tagOf (A1.denote r2) == 2)]⟩ := by
+              rcases stR1 with ⟨l1s, g1s, m1s, s1s⟩; dsimp only at hlocR1 hstkR1; subst hlocR1; subst hstkR1
+              simp [byteEvalInstrs, byteEvalInstr, locs8, locs6, setAt, hshl4, levelAddr_fold,
+                eff_add_zero, hldR2, htagR2]
+            obtain ⟨f10, hf10, h10⟩ := byteEvalInstrs_det_prefix hpreR2tag h9
+            rcases byteEvalInstrs_ifEmpty_elim h10 with ⟨ht2, f11, hf11, hth2⟩ | ⟨_, f11, hf11, h11⟩
+            · -- `r2 = max(x, y)`: `mk_max(normalize(mk_imax(r1, x)), normalize(mk_imax(r1, y)))`
+              have ht2Eq : tagOf (A1.denote r2) = 2 := eq_of_beq (by
+                cases h : (tagOf (A1.denote r2) == 2) <;> simp [h, boolToU32] at ht2 ⊢)
+              obtain ⟨x, y, hdR2, hvx, hvy, hdx, hdy⟩ := LevelArena.max_children A1 hvr2_1 ht2Eq
+              have hldX := LevelArena.load32_a A1 hvr2_1
+              have hldY := LevelArena.load32_b A1 hvr2_1
+              have hpreX : byteEvalInstrs env 15 [
+                  .localGet 5, .localGet 7, .i32Const 4, .i32Add, .i32Load 2 0]
+                  ⟨locs8, stR1.globals, stR1.mem, []⟩ =
+                  .ok .normal ⟨locs8, stR1.globals, stR1.mem, [stR1.mem.read32 (levelAddr r2 + 4), r1]⟩ := by
+                simp [byteEvalInstrs, byteEvalInstr, locs8, setAt, eff_add_zero, hldX]
+              rcases hth2 with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+              · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+                  .localGet 5, .localGet 7, .i32Const 4, .i32Add, .i32Load 2 0, .call 35, .call 39,
+                  .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0, .call 35, .call 39,
+                  .call 34]) hbn)
+              · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+              · obtain ⟨f12, hf12, h12⟩ := byteEvalInstrs_det_prefix hpreX hbr
+                obtain ⟨f13, stIx, hf13, hcIx, h13⟩ := byteEvalInstrs_call_cons_elim h12
+                obtain ⟨_, hlocIx, rIx, AIx, hstkIx, hextIx, hvrIx, heqvIx⟩ :=
+                  H.h_mk_imax f13 _ stR1.globals stR1.mem A1 r1 _ [] .normal stIx hvr1 hvx hcIx
+                obtain ⟨f14, stNx, hf14, hcNx, h14⟩ := byteEvalInstrs_call_cons_elim h13
+                rcases stIx with ⟨lIx, gIx, mIx, sIx⟩; dsimp only at hlocIx hstkIx; subst hstkIx
+                obtain ⟨_, hlocNx, rNx, ANx, hstkNx, hextNx, hvrNx, heqvNx⟩ :=
+                  ih f14 (by omega) lIx gIx mIx AIx rIx [] .normal stNx hvrIx hcNx
+                obtain ⟨hvr2_nx, hdr2_nx⟩ := (ArenaExtends.trans hextIx hextNx) r2 hvr2_1
+                have ht2Nx : tagOf (ANx.denote r2) = 2 := by rw [hdr2_nx]; exact ht2Eq
+                obtain ⟨x', y', hdR2', _, hvy', _, hdy'⟩ := LevelArena.max_children ANx hvr2_nx ht2Nx
+                have hyEq : y' = y := by rw [hdr2_nx, hdR2] at hdR2'; cases hdR2'; rfl
+                rw [hyEq] at hdy'
+                have hldYn := LevelArena.load32_b ANx hvr2_nx
+                have hpreY : byteEvalInstrs env 15 [
+                    .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0] stNx =
+                    .ok .normal { stNx with stack := [stNx.mem.read32 (levelAddr r2 + 8), r1, rNx] } := by
+                  rcases stNx with ⟨lNx, gNx, mNx, sNx⟩; dsimp only at hlocNx hstkNx hldYn ⊢
+                  subst hlocNx; subst hlocIx; subst hstkNx
+                  simp [byteEvalInstrs, byteEvalInstr, locs8, setAt, eff_add_zero, hldYn]
+                obtain ⟨f15, hf15, h15⟩ := byteEvalInstrs_det_prefix hpreY h14
+                obtain ⟨f16, stIy, hf16, hcIy, h16⟩ := byteEvalInstrs_call_cons_elim h15
+                obtain ⟨hvr1_nx, hdr1_nx⟩ := (ArenaExtends.trans hextIx hextNx) r1 hvr1
+                obtain ⟨_, _, rIy, AIy, hstkIy, hextIy, hvrIy, heqvIy⟩ :=
+                  H.h_mk_imax f16 _ stNx.globals stNx.mem ANx r1 _ [rNx] .normal stIy hvr1_nx hvy' hcIy
+                obtain ⟨f17, stNy, hf17, hcNy, h17⟩ := byteEvalInstrs_call_cons_elim h16
+                rcases stIy with ⟨lIy, gIy, mIy, sIy⟩; dsimp only at hstkIy; subst hstkIy
+                obtain ⟨_, _, rNy, ANy, hstkNy, hextNy, hvrNy, heqvNy⟩ :=
+                  ih f17 (by omega) lIy gIy mIy AIy rIy [rNx] .normal stNy hvrIy hcNy
+                obtain ⟨f18, stM, _, hcM, h18⟩ := byteEvalInstrs_call_cons_elim h17
+                rcases stNy with ⟨lNy, gNy, mNy, sNy⟩; dsimp only at hstkNy; subst hstkNy
+                obtain ⟨hvrNx_y, hdrNx_y⟩ := (ArenaExtends.trans hextIy hextNy) rNx hvrNx
+                obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+                  H.h_mk_max f18 lNy gNy mNy ANy rNx rNy [] .normal stM hvrNx_y hvrNy hcM
+                cases f18 with | zero => simp [byteEvalInstrs] at h18 | succ f19 =>
+                cases f19 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h18 | succ _ =>
+                simp only [byteEvalInstrs, byteEvalInstr] at h18; cases h18
+                rw [hstkM] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+                rw [hstEq]
+                have hextAll : ArenaExtends A AM :=
+                  ArenaExtends.trans (ArenaExtends.trans (ArenaExtends.trans (ArenaExtends.trans
+                    (ArenaExtends.trans (ArenaExtends.trans hext2 hext1) hextIx) hextNx) hextIy) hextNy) hextM
+                refine ⟨rfl, rfl, rM, AM, rfl, hextAll, hvrM, ?_⟩
+                rw [hdrNx_y] at heqvM
+                have hNxEqv : (ANx.denote rNx).equiv (.imax (A1.denote r1) x) := by
+                  rw [hdx] at heqvIx; exact MathLevel.equiv_trans heqvNx heqvIx
+                have hNyEqv : (ANy.denote rNy).equiv (.imax (A1.denote r1) y) := by
+                  rw [hdr1_nx, hdy'] at heqvIy; exact MathLevel.equiv_trans heqvNy heqvIy
+                have hR2Eqv : (MathLevel.max x y).equiv v := by
+                  rw [← hdR2, hdr2_1]; exact heqv2
+                exact MathLevel.equiv_trans heqvM
+                  (MathLevel.equiv_trans (equiv_max_congr hNxEqv hNyEqv)
+                    (MathLevel.equiv_trans (MathLevel.equiv_symm (equiv_imax_max _ x y))
+                      (equiv_imax_congr heqv1 hR2Eqv)))
+              · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+            · -- Check `tag(r2) == 3` (`IMax`) vs default `mk_imax(r1, r2)`
+              have hpre3 : byteEvalInstrs env 10 [.localGet 8, .i32Const 3, .i32Eq]
+                  ⟨locs8, stR1.globals, stR1.mem, []⟩ =
+                  .ok .normal ⟨locs8, stR1.globals, stR1.mem, [boolToU32 (tagOf (A1.denote r2) == 3)]⟩ := by
+                simp [byteEvalInstrs, byteEvalInstr, locs8, setAt]
+              obtain ⟨f12, hf12, h12⟩ := byteEvalInstrs_det_prefix hpre3 h11
+              rcases byteEvalInstrs_ifEmpty_elim h12 with ⟨ht3, f13, hf13, hth3⟩ | ⟨_, f13, _, h13⟩
+              · -- `r2 = imax(x, y)`: `mk_max(normalize(mk_imax(r1, y)), r2)`
+                have ht3Eq : tagOf (A1.denote r2) = 3 := eq_of_beq (by
+                  cases h : (tagOf (A1.denote r2) == 3) <;> simp [h, boolToU32] at ht3 ⊢)
+                obtain ⟨x, y, hdR2, _, hvy, _, hdy⟩ := LevelArena.imax_children A1 hvr2_1 ht3Eq
+                have hldY := LevelArena.load32_b A1 hvr2_1
+                have hpreY : byteEvalInstrs env 15 [
+                    .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0]
+                    ⟨locs8, stR1.globals, stR1.mem, []⟩ =
+                    .ok .normal ⟨locs8, stR1.globals, stR1.mem, [stR1.mem.read32 (levelAddr r2 + 8), r1]⟩ := by
+                  simp [byteEvalInstrs, byteEvalInstr, locs8, setAt, eff_add_zero, hldY]
+                rcases hth3 with ⟨_, hbn | hbn, _⟩ | ⟨rfl, hbr⟩ | ⟨_, hbrC, _⟩
+                · exact False.elim (byteEvalInstrs_snoc_ret_ne_normal (xs := [
+                    .localGet 5, .localGet 7, .i32Const 8, .i32Add, .i32Load 2 0, .call 35, .call 39,
+                    .localGet 6, .call 34]) hbn)
+                · exact False.elim (byteEvalInstrs_noBr_ne_br hbn)
+                · obtain ⟨f14, hf14, h14⟩ := byteEvalInstrs_det_prefix hpreY hbr
+                  obtain ⟨f15, stIy, hf15, hcIy, h15⟩ := byteEvalInstrs_call_cons_elim h14
+                  obtain ⟨_, hlocIy, rIy, AIy, hstkIy, hextIy, hvrIy, heqvIy⟩ :=
+                    H.h_mk_imax f15 _ stR1.globals stR1.mem A1 r1 _ [] .normal stIy hvr1 hvy hcIy
+                  obtain ⟨f16, stNy, hf16, hcNy, h16⟩ := byteEvalInstrs_call_cons_elim h15
+                  rcases stIy with ⟨lIy, gIy, mIy, sIy⟩; dsimp only at hlocIy hstkIy; subst hstkIy
+                  obtain ⟨_, hlocNy, rNy, ANy, hstkNy, hextNy, hvrNy, heqvNy⟩ :=
+                    ih f16 (by omega) lIy gIy mIy AIy rIy [] .normal stNy hvrIy hcNy
+                  have hpre6 : byteEvalInstrs env 5 [.localGet 6] stNy =
+                      .ok .normal { stNy with stack := [r2, rNy] } := by
+                    rcases stNy with ⟨lNy, gNy, mNy, sNy⟩; dsimp only at hlocNy hstkNy
+                    subst hlocNy; subst hlocIy; subst hstkNy
+                    simp [byteEvalInstrs, byteEvalInstr, locs8, locs6, setAt]
+                  obtain ⟨f17, _, h17⟩ := byteEvalInstrs_det_prefix hpre6 h16
+                  obtain ⟨f18, stM, _, hcM, h18⟩ := byteEvalInstrs_call_cons_elim h17
+                  obtain ⟨hvr2_ny, hdr2_ny⟩ := (ArenaExtends.trans hextIy hextNy) r2 hvr2_1
+                  obtain ⟨_, _, rM, AM, hstkM, hextM, hvrM, heqvM⟩ :=
+                    H.h_mk_max f18 _ stNy.globals stNy.mem ANy rNy r2 [] .normal stM hvrNy hvr2_ny hcM
+                  cases f18 with | zero => simp [byteEvalInstrs] at h18 | succ f19 =>
+                  cases f19 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h18 | succ _ =>
+                  simp only [byteEvalInstrs, byteEvalInstr] at h18; cases h18
+                  rw [hstkM] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+                  rw [hstEq]
+                  have hextAll : ArenaExtends A AM :=
+                    ArenaExtends.trans (ArenaExtends.trans (ArenaExtends.trans
+                      (ArenaExtends.trans hext2 hext1) hextIy) hextNy) hextM
+                  refine ⟨rfl, rfl, rM, AM, rfl, hextAll, hvrM, ?_⟩
+                  rw [hdr2_ny, hdR2] at heqvM
+                  have hNyEqv : (ANy.denote rNy).equiv (.imax (A1.denote r1) y) := by
+                    rw [hdy] at heqvIy; exact MathLevel.equiv_trans heqvNy heqvIy
+                  have hR2Eqv : (MathLevel.imax x y).equiv v := by
+                    rw [← hdR2, hdr2_1]; exact heqv2
+                  exact MathLevel.equiv_trans heqvM
+                    (MathLevel.equiv_trans (equiv_max_congr hNyEqv (MathLevel.equiv_refl _))
+                      (MathLevel.equiv_trans (MathLevel.equiv_symm (equiv_imax_imax _ x y))
+                        (equiv_imax_congr heqv1 hR2Eqv)))
+                · rw [hbrC] at hctrlC; rcases hctrlC with hc | hc <;> cases hc
+              · -- Default: `mk_imax(r1, r2)`
+                have hpreDef : byteEvalInstrs env 10 [.localGet 5, .localGet 6]
+                    ⟨locs8, stR1.globals, stR1.mem, []⟩ =
+                    .ok .normal ⟨locs8, stR1.globals, stR1.mem, [r2, r1]⟩ := by
+                  simp [byteEvalInstrs, byteEvalInstr, locs8, locs6, setAt]
+                obtain ⟨f14, _, h14⟩ := byteEvalInstrs_det_prefix hpreDef h13
+                obtain ⟨f15, stI, _, hcI, h15⟩ := byteEvalInstrs_call_cons_elim h14
+                obtain ⟨rfl, rfl⟩ := byteEvalInstrs_nil_elim h15
+                obtain ⟨_, _, rI, AI, hstkI, hextI, hvrI, heqvI⟩ :=
+                  H.h_mk_imax f15 _ stR1.globals stR1.mem A1 r1 r2 [] .normal resSt hvr1 hvr2_1 hcI
+                rw [hstkI] at htake; simp only [takeResults, Option.some.injEq] at htake; subst htake
+                rw [hstEq]
+                refine ⟨rfl, rfl, rI, AI, rfl, ArenaExtends.trans (ArenaExtends.trans hext2 hext1) hextI, hvrI, ?_⟩
+                rw [hdr2_1] at heqvI
+                exact MathLevel.equiv_trans heqvI (equiv_imax_congr heqv1 heqv2)
+
+/--
+  **L0 DISCHARGED (`LevelOrderEnv.ofBytecode`)**:
+  Constructs a full `LevelOrderEnv env` directly from `LevelOrderBytecodeEnv env`,
+  discharging BOTH `h_mk_succ` (`$level_mk_succ`, 10 bytes) AND `h_normalize`
+  (`$level_normalize`, 242 bytes) — plus `$level_mk_max` (108 bytes), `$level_mk_imax`
+  (92 bytes), and `$level_is_nonzero` (91 bytes) — directly from real Wasm32 bytecode!
+-/
+theorem LevelOrderEnv.ofBytecode {env : ModuleEnv} (H : LevelOrderBytecodeEnv env) :
+    LevelOrderEnv env := {
+  h_geq_core := H.h_geq_core
+  h_geq := H.h_geq
+  h_equiv := H.h_equiv
+  h_get_base := H.h_get_base
+  h_get_offset := H.h_get_offset
+  h_mk_succ_n_code := H.h_mk_succ_n_code
+  h_mk_succ := H.h_mk_succ
+  h_normalize := H.h_normalize
+}
 
 end Proofs.LevelOrder
 

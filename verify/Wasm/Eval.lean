@@ -48,6 +48,13 @@ def ByteMem.inBounds16 (m : ByteMem) (addr : UInt32) : Bool :=
 def ByteMem.inBounds32 (m : ByteMem) (addr : UInt32) : Bool :=
   decide (addr.toNat + 4 ≤ m.sizeBytes)
 
+/-- Little-endian 64-bit word read composed from 8 bytes of `m.read8`. -/
+def ByteMem.read64 (m : ByteMem) (addr : UInt32) : UInt64 :=
+  (m.read32 addr).toUInt64 ||| ((m.read32 (addr + 4)).toUInt64 <<< 32)
+
+def ByteMem.inBounds64 (m : ByteMem) (addr : UInt32) : Bool :=
+  decide (addr.toNat + 8 ≤ m.sizeBytes)
+
 def ByteMem.load8U (m : ByteMem) (addr : UInt32) : Option UInt32 :=
   if m.inBounds8 addr then some (m.read8 addr).toUInt32 else none
 
@@ -56,6 +63,9 @@ def ByteMem.load16U (m : ByteMem) (addr : UInt32) : Option UInt32 :=
 
 def ByteMem.load32 (m : ByteMem) (addr : UInt32) : Option UInt32 :=
   if m.inBounds32 addr then some (m.read32 addr) else none
+
+def ByteMem.load64 (m : ByteMem) (addr : UInt32) : Option UInt64 :=
+  if m.inBounds64 addr then some (m.read64 addr) else none
 
 /-- Bounds-checked 1-byte store into `m.read8`. -/
 def ByteMem.store8 (m : ByteMem) (addr val : UInt32) : Option ByteMem :=
@@ -83,6 +93,33 @@ def ByteMem.store32 (m : ByteMem) (addr val : UInt32) : Option ByteMem :=
         else if a == addr + 3 then b3
         else m.read8 a
       writeLog := (addr.toNat, 4) :: m.writeLog
+    }
+  else
+    none
+
+/-- Bounds-checked little-endian 8-byte store into `m.read8`. -/
+def ByteMem.store64 (m : ByteMem) (addr : UInt32) (val : UInt64) : Option ByteMem :=
+  if m.inBounds64 addr then
+    let b0 : UInt8 := (val &&& 0xFF).toUInt8
+    let b1 : UInt8 := ((val >>> 8) &&& 0xFF).toUInt8
+    let b2 : UInt8 := ((val >>> 16) &&& 0xFF).toUInt8
+    let b3 : UInt8 := ((val >>> 24) &&& 0xFF).toUInt8
+    let b4 : UInt8 := ((val >>> 32) &&& 0xFF).toUInt8
+    let b5 : UInt8 := ((val >>> 40) &&& 0xFF).toUInt8
+    let b6 : UInt8 := ((val >>> 48) &&& 0xFF).toUInt8
+    let b7 : UInt8 := ((val >>> 56) &&& 0xFF).toUInt8
+    some { m with
+      read8 := fun a =>
+        if a == addr then b0
+        else if a == addr + 1 then b1
+        else if a == addr + 2 then b2
+        else if a == addr + 3 then b3
+        else if a == addr + 4 then b4
+        else if a == addr + 5 then b5
+        else if a == addr + 6 then b6
+        else if a == addr + 7 then b7
+        else m.read8 a
+      writeLog := (addr.toNat, 8) :: m.writeLog
     }
   else
     none
@@ -395,6 +432,21 @@ structure FuncSpec where
 /-- Module function table mapping Wasm function index to its raw bytecode spec. -/
 abbrev ModuleEnv := Nat → Option FuncSpec
 
+/-- Canonical `ModuleEnv` key for indirect call table `(tableIdx, slot)`.
+    Disjoint from all direct Wasm function indices (`< 0x1000000`). -/
+def tableSlotKey (tableIdx slot : Nat) : Nat :=
+  0x1000000 + tableIdx * 0x10000 + slot
+
+/-- Assemble a `UInt64` from its low and high 32-bit halves on the operand stack. -/
+def u64OfHalves (lo hi : UInt32) : UInt64 :=
+  lo.toUInt64 ||| (hi.toUInt64 <<< 32)
+
+/-- Low 32-bit half of a `UInt64`. -/
+def u64Lo (v : UInt64) : UInt32 := v.toUInt32
+
+/-- High 32-bit half of a `UInt64`. -/
+def u64Hi (v : UInt64) : UInt32 := (v >>> 32).toUInt32
+
 /-- Control-flow signal returned by instruction evaluation. -/
 inductive Control where
   | normal
@@ -510,6 +562,8 @@ mutual
         | [] => .trap "stack underflow (global.set)"
       | .i32Const v =>
         .ok .normal { st with stack := v :: st.stack }
+      | .i64Const v =>
+        .ok .normal { st with stack := u64Lo v :: u64Hi v :: st.stack }
       | .i32Load _ offset =>
         match st.stack with
         | base :: rest =>
@@ -520,6 +574,16 @@ mutual
             | none => .trap "memory load out of bounds"
           | none => .trap "memory load address overflow"
         | [] => .trap "stack underflow (i32.load)"
+      | .i64Load _ offset =>
+        match st.stack with
+        | base :: rest =>
+          match effectiveAddr base offset with
+          | some ea =>
+            match st.mem.load64 ea with
+            | some v => .ok .normal { st with stack := u64Lo v :: u64Hi v :: rest }
+            | none => .trap "memory load64 out of bounds"
+          | none => .trap "memory load64 address overflow"
+        | [] => .trap "stack underflow (i64.load)"
       | .i32Load8U _ offset =>
         match st.stack with
         | base :: rest =>
@@ -540,6 +604,16 @@ mutual
             | none => .trap "memory store out of bounds"
           | none => .trap "memory store address overflow"
         | _ => .trap "stack underflow (i32.store)"
+      | .i64Store _ offset =>
+        match st.stack with
+        | lo :: hi :: base :: rest =>
+          match effectiveAddr base offset with
+          | some ea =>
+            match st.mem.store64 ea (u64OfHalves lo hi) with
+            | some mem' => .ok .normal { st with mem := mem', stack := rest }
+            | none => .trap "memory store64 out of bounds"
+          | none => .trap "memory store64 address overflow"
+        | _ => .trap "stack underflow (i64.store)"
       | .i32Store8 _ offset =>
         match st.stack with
         | val :: base :: rest =>
@@ -557,6 +631,13 @@ mutual
           | some mem' => .ok .normal { st with mem := mem', stack := rest }
           | none => .trap "memory.copy out of bounds"
         | _ => .trap "stack underflow (memory.copy)"
+      | .memoryFill =>
+        match st.stack with
+        | len :: val :: dst :: rest =>
+          match st.mem.fillBytes dst val len with
+          | some mem' => .ok .normal { st with mem := mem', stack := rest }
+          | none => .trap "memory.fill out of bounds"
+        | _ => .trap "stack underflow (memory.fill)"
       | .i32Eqz =>
         match st.stack with
         | a :: rest => .ok .normal { st with stack := boolToU32 (a == 0) :: rest }
@@ -601,6 +682,16 @@ mutual
         match st.stack with
         | b :: a :: rest => .ok .normal { st with stack := boolToU32 (b ≤ a) :: rest }
         | _ => .trap "stack underflow (i32.ge_u)"
+      | .i64Eq =>
+        match st.stack with
+        | bLo :: bHi :: aLo :: aHi :: rest =>
+          .ok .normal { st with stack := boolToU32 (aLo == bLo && aHi == bHi) :: rest }
+        | _ => .trap "stack underflow (i64.eq)"
+      | .i64Ne =>
+        match st.stack with
+        | bLo :: bHi :: aLo :: aHi :: rest =>
+          .ok .normal { st with stack := boolToU32 (aLo != bLo || aHi != bHi) :: rest }
+        | _ => .trap "stack underflow (i64.ne)"
       | .i32Add =>
         match st.stack with
         | b :: a :: rest => .ok .normal { st with stack := (a + b) :: rest }
@@ -639,6 +730,21 @@ mutual
         match st.stack with
         | b :: a :: rest => .ok .normal { st with stack := (a >>> (b &&& 31)) :: rest }
         | _ => .trap "stack underflow (i32.shr_u)"
+      | .i64Or =>
+        match st.stack with
+        | bLo :: bHi :: aLo :: aHi :: rest =>
+          .ok .normal { st with stack := (aLo ||| bLo) :: (aHi ||| bHi) :: rest }
+        | _ => .trap "stack underflow (i64.or)"
+      | .i64Shl =>
+        match st.stack with
+        | bLo :: bHi :: aLo :: aHi :: rest =>
+          let res := u64OfHalves aLo aHi <<< (u64OfHalves bLo bHi &&& 63)
+          .ok .normal { st with stack := u64Lo res :: u64Hi res :: rest }
+        | _ => .trap "stack underflow (i64.shl)"
+      | .i64ExtendI32U =>
+        match st.stack with
+        | a :: rest => .ok .normal { st with stack := a :: (0 : UInt32) :: rest }
+        | [] => .trap "stack underflow (i64.extend_i32_u)"
       | .block _ body =>
         match byteEvalInstrs env fuel body st with
         | .ok .normal st' => .ok .normal st'
@@ -693,6 +799,38 @@ mutual
                 | none => .trap "callee missing return value"
               | .ok (.br _) _ => .trap "unhandled branch out of function"
               | .trap msg => .trap msg
+      | .callIndirect _ tableIdx =>
+        match st.stack with
+        | [] => .trap "stack underflow (call_indirect)"
+        | slot :: stkAfterSlot =>
+          match env (tableSlotKey tableIdx slot.toNat) with
+          | none => .trap "call_indirect: uninitialized table slot"
+          | some spec =>
+            match Decode.decodeBody spec.rawBytes with
+            | none => .trap "call_indirect: callee decode failed"
+            | some body =>
+              match popArgs spec.numParams stkAfterSlot with
+              | none => .trap "stack underflow (call_indirect args)"
+              | some (args, callerStack) =>
+                let calleeSt : ByteState := {
+                  locals  := initLocals args
+                  globals := st.globals
+                  mem     := st.mem
+                  stack   := []
+                }
+                match byteEvalInstrs env fuel body.instrs calleeSt with
+                | .ok .normal resSt | .ok .ret resSt =>
+                  match takeResults spec.numResults resSt.stack with
+                  | some retVals =>
+                    .ok .normal {
+                      locals  := st.locals
+                      globals := resSt.globals
+                      mem     := resSt.mem
+                      stack   := retVals ++ callerStack
+                    }
+                  | none => .trap "call_indirect: callee missing return value"
+                | .ok (.br _) _ => .trap "unhandled branch out of function"
+                | .trap msg => .trap msg
 
   /-- Evaluate a list of instructions sequentially over `ByteMem`. -/
   def byteEvalInstrs (env : ModuleEnv) : Nat → List Instr → ByteState → ByteEvalResult

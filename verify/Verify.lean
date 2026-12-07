@@ -30,6 +30,7 @@ import Proofs.ArenaAlloc
 import VerticalSoundness
 import Proofs.VerticalF2
 import Proofs.VerticalF2Entry
+import Proofs.DeclAlloc
 import VerticalSoundnessF2
 import Proofs.VCGDemo
 

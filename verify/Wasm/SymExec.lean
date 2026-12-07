@@ -1222,14 +1222,16 @@ theorem byteEval_preserves_unwritten (env : ModuleEnv) (idx : Nat) :
         byteEvalInstr env (fuel + 1) i st = .ok ctrl st' → st'.locals idx = st.locals idx := by
       intro i st ctrl st' hnot hev
       cases i with
-      | nop | unreachable | ret | br _ | localGet _ | globalGet _ | i32Const _ =>
+      | nop | unreachable | ret | br _ | localGet _ | globalGet _ | i32Const _ | i64Const _ =>
         simp only [byteEvalInstr] at hev
         first | (cases hev; rfl) | cases hev
-      | drop | brIf _ | globalSet _ | i32Load _ _ | i32Load8U _ _
-      | i32Store _ _ | i32Store8 _ _ | memoryCopy | i32Eqz | i32Eq | i32Ne
-      | i32LtS | i32LtU | i32GtS | i32GtU | i32LeS | i32LeU | i32GeS | i32GeU
+      | drop | brIf _ | globalSet _ | i32Load _ _ | i64Load _ _ | i32Load8U _ _
+      | i32Store _ _ | i64Store _ _ | i32Store8 _ _ | memoryCopy | memoryFill
+      | i32Eqz | i32Eq | i32Ne
+      | i32LtS | i32LtU | i32GtS | i32GtU | i32LeS | i32LeU | i32GeS | i32GeU | i64Eq | i64Ne
       | i32Add | i32Sub | i32Mul | i32And
-      | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU | select =>
+      | i32Or | i32Xor | i32Shl | i32ShrS | i32ShrU | i64Or | i64Shl | i64ExtendI32U
+      | select | callIndirect _ _ =>
         simp only [byteEvalInstr] at hev
         repeat (first | (cases hev; rfl) | cases hev | split at hev)
       | localSet lidx | localTee lidx =>
@@ -1407,6 +1409,9 @@ mutual
         some ⟨some as3, 0⟩
       else
         none
+    | .memoryFill, _ | .i64Load _ _, _ | .i64Store _ _, _ | .i64Const _, _
+    | .i64Eq, _ | .i64Ne, _ | .i64Or, _ | .i64Shl, _ | .i64ExtendI32U, _
+    | .callIndirect _ _, _ => none
     | .i32Eqz, as =>
       let (_, as1) := as.pop
       some ⟨some (as1.push (.range 0 1)), 0⟩
@@ -1766,6 +1771,9 @@ theorem regionEval_sound
                   have hdisj := byteRegionDisjointB_sound hbase hea hdisjB
                   exact ⟨byteStore8_safe hdisj hst8, hgb, ⟨_, rfl, hp2⟩⟩
         · cases hchk
+      | memoryFill | i64Load _ _ | i64Store _ _ | i64Const _
+      | i64Eq | i64Ne | i64Or | i64Shl | i64ExtendI32U | callIndirect _ _ =>
+        simp [checkRegionInstr] at hchk
       | memoryCopy =>
         simp only [checkRegionInstr] at hchk
         split at hchk
