@@ -4,7 +4,7 @@ import Kernel
 
 /-!
   `Proofs.AutoMemSafe` — Automated Unified Byte-Addressed Frame-Preservation &
-  Canary-Preservation Verification across **147 real Wasm32 functions** (8,429 bytes)
+  Canary-Preservation Verification across **136 real Wasm32 functions** (7,451 bytes)
   in `build/lean_kernel_wasi.wasm`!
 
   Applies `Wasm.SymExec.regionSafeList_uncond_sound` and `Wasm.SymExec.regionSafeList_sound`
@@ -21,13 +21,13 @@ import Kernel
   - All 19 canary 4-byte words in `Kernel.canaryAddrs`
 
   Verified sets:
-  1. `coreFrameUncondIds`: **140 / 417** real kernel functions (**8,108** bytes),
+  1. `coreFrameUncondIds`: **129 / 405** real kernel functions (**7,130** bytes),
      proved **unconditionally** frame- & canary-preserving for ALL `fuel`, ALL `args`,
      ALL `globals`, and ALL initial `ByteMem`s.
-  2. `coreFrameArenaIds`: **145 / 417** real kernel functions (**8,368** bytes),
+  2. `coreFrameArenaIds`: **134 / 405** real kernel functions (**7,390** bytes),
      adding stack/VM-code-emitter functions under the 3 standard work-stack/VM-buffer
      pointer invariants (`g_sp_a`, `g_sp_b`, `vm_code_ptr`).
-  Union of both sets: **147 / 417** distinct auto-verified functions (**8,429** bytes).
+  Union of both sets: **136 / 405** distinct auto-verified functions (**7,451** bytes).
 -/
 
 namespace Proofs.AutoMemSafe
@@ -70,34 +70,34 @@ def arenaGlobalBounds : List (Nat × Nat × Nat) := [
 ]
 
 -- =============================================================================
--- 1. Unconditionally Frame- & Canary-Preserving Set (140 Functions, Zero Preconditions)
+-- 1. Unconditionally Frame- & Canary-Preserving Set (129 Functions, Zero Preconditions)
 -- =============================================================================
 
 private def coreUncondChunk0 : List Nat :=
-  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 32]
+  [4, 5, 6, 9, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23]
 
 private def coreUncondChunk1 : List Nat :=
-  [33, 37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 92, 93, 114]
+  [32, 33, 37, 38, 44, 45, 48, 49, 51, 56, 57, 58, 80, 81, 82, 92]
 
 private def coreUncondChunk2 : List Nat :=
-  [115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 133, 134]
+  [93, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128]
 
 private def coreUncondChunk3 : List Nat :=
-  [137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 153, 154, 155, 156, 157, 158]
+  [129, 133, 134, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 153, 154]
 
 private def coreUncondChunk4 : List Nat :=
-  [159, 160, 161, 162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205, 206]
+  [155, 156, 157, 158, 159, 160, 161, 162, 163, 175, 176, 179, 185, 189, 190, 191]
 
 private def coreUncondChunk5 : List Nat :=
-  [215, 216, 217, 218, 219, 220, 221, 222, 223, 226, 227, 228, 232, 239, 240, 247, 248]
+  [196, 197, 206, 207, 208, 209, 210, 211, 212, 213, 214, 217, 218, 219, 223, 230]
 
 private def coreUncondChunk6 : List Nat :=
-  [267, 270, 280, 282, 292, 294, 296, 298, 300, 304, 305, 306, 307, 308, 309, 310, 318]
+  [231, 238, 239, 258, 261, 271, 273, 283, 285, 287, 289, 291, 295, 296, 297, 298]
 
 private def coreUncondChunk7 : List Nat :=
-  [353, 354, 355, 358, 359, 360, 381, 382, 384, 386, 403, 404, 406, 409, 412]
+  [299, 300, 301, 309, 344, 345, 346, 349, 350, 351, 371, 372, 391, 392, 394, 397, 400]
 
-/-- All **140** functions unconditionally preserving all 7 core read-only arena segments
+/-- All **129** functions unconditionally preserving all 7 core read-only arena segments
     AND all 19 canary words over the unified byte-addressed `ByteMem` model. -/
 def coreFrameUncondIds : List Nat :=
   coreUncondChunk0 ++ coreUncondChunk1 ++ coreUncondChunk2 ++ coreUncondChunk3 ++
@@ -170,7 +170,7 @@ theorem auto_core_arenas_preserved_uncond :
   regionSafeList_uncond_sound coreAndCanaryRegions allKernelEnv coreFrameUncondIds checkRegionSafeList_coreUncond
 
 -- =============================================================================
--- 2. Arena-Pointer-Invariant Frame- & Canary-Preserving Set (145 Functions)
+-- 2. Arena-Pointer-Invariant Frame- & Canary-Preserving Set (134 Functions)
 -- =============================================================================
 
 private def coreArenaChunk0 : List Nat :=
@@ -186,18 +186,18 @@ private def coreArenaChunk3 : List Nat :=
   [138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 149, 151, 153, 154, 155, 156, 157]
 
 private def coreArenaChunk4 : List Nat :=
-  [158, 159, 160, 161, 162, 163, 164, 165, 166, 184, 185, 188, 194, 198, 199, 200, 205]
+  [158, 159, 160, 161, 162, 163, 175, 176, 179, 185, 189, 190, 191, 196, 197, 206, 207]
 
 private def coreArenaChunk5 : List Nat :=
-  [206, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 226, 227, 228, 232, 239, 240]
+  [208, 209, 210, 211, 212, 213, 214, 215, 217, 218, 219, 223, 230, 231, 238, 258, 261]
 
 private def coreArenaChunk6 : List Nat :=
-  [247, 267, 270, 280, 282, 284, 292, 294, 296, 298, 300, 304, 305, 306, 307, 308, 309]
+  [271, 273, 275, 283, 285, 287, 289, 291, 295, 296, 297, 298, 299, 300, 301, 309, 344]
 
 private def coreArenaChunk7 : List Nat :=
-  [310, 318, 353, 354, 355, 358, 359, 360, 381, 382, 384, 386, 387, 388, 389, 403, 404, 406, 409, 412]
+  [345, 346, 349, 350, 351, 371, 372, 374, 375, 376, 391, 392, 394, 397, 400]
 
-/-- All **145** functions preserving all 7 core read-only arena segments + all 19 canaries
+/-- All **134** functions preserving all 7 core read-only arena segments + all 19 canaries
     under the 3 work-stack/VM-code pointer invariants (`arenaGlobalBounds`). -/
 def coreFrameArenaIds : List Nat :=
   coreArenaChunk0 ++ coreArenaChunk1 ++ coreArenaChunk2 ++ coreArenaChunk3 ++
@@ -269,17 +269,17 @@ theorem auto_core_arenas_preserved_arena :
   regionSafeList_sound coreAndCanaryRegions arenaGlobalBounds allKernelEnv coreFrameArenaIds checkRegionSafeList_coreArena
 
 /-- Exact unified `ByteMem` verified counts. -/
-theorem core_frame_uncond_count : coreFrameUncondIds.length = 134 := by rfl
-theorem core_frame_arena_count : coreFrameArenaIds.length = 139 := by rfl
+theorem core_frame_uncond_count : coreFrameUncondIds.length = 129 := by rfl
+theorem core_frame_arena_count : coreFrameArenaIds.length = 134 := by rfl
 
 def coreFrameAllIds : List Nat :=
   coreFrameUncondIds ++ coreFrameArenaIds.filter (fun f => !coreFrameUncondIds.contains f)
 
 set_option maxRecDepth 16384 in
-theorem core_frame_all_count : coreFrameAllIds.length = 141 := by rfl
+theorem core_frame_all_count : coreFrameAllIds.length = 136 := by rfl
 
 set_option maxRecDepth 16384 in
 theorem core_frame_all_body_bytes :
-    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 7653 := by rfl
+    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 7451 := by rfl
 
 end Proofs.AutoMemSafe

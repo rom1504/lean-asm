@@ -2812,7 +2812,7 @@ private def parEnvFindLoopBody : List Instr :=
   [.localGet 3, .localGet 1, .i32GtU, .brIf 1,
    .i32Const 0x34800000, .localGet 2, .i32Const 2, .i32Shl, .i32Add, .i32Load 2 0, .localSet 4,
    .localGet 4, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-   .localGet 4, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
+   .localGet 4, .call 213, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
    .localGet 5, .localGet 0, .i32Eq, .ifElse .empty [.localGet 4, .ret] [],
    .localGet 2, .i32Const 1, .i32Add, .localGet 1, .i32And, .localSet 2,
    .localGet 3, .i32Const 1, .i32Add, .localSet 3,
@@ -2822,7 +2822,7 @@ private def parEnvFindInstrs : List Instr :=
   [.globalGet 5, .i32Const 1, .i32LeU,
    .ifElse .empty [.i32Const 0xFFFF, .globalSet 40, .i32Const 0, .ret] [],
    .globalGet 40, .localSet 1,
-   .localGet 0, .call 223, .localGet 1, .i32And, .localSet 2,
+   .localGet 0, .call 214, .localGet 1, .i32And, .localSet 2,
    .i32Const 0, .localSet 3,
    .block .empty [.loop .empty parEnvFindLoopBody],
    .i32Const 0]
@@ -2890,7 +2890,7 @@ private theorem eval_par_chk_name_hash {env : ModuleEnv} {f : Nat} {nm : UInt32}
     exact ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem eval_par_env_find_loop {env : ModuleEnv}
-    (henv222 : env 222 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_decl_addr })
+    (henv222 : env 213 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_decl_addr })
     (gls : Nat → UInt32) (mem : ByteMem) (nm mask : UInt32)
     (hmaskLt : mask.toNat < 2 ^ 32 - 1) :
     ∀ (f : Nat) (locs : Nat → UInt32) (c : Control) (st' : ByteState),
@@ -2948,7 +2948,7 @@ private theorem eval_par_env_find_loop {env : ModuleEnv}
           · have hdet : byteEvalInstrs env 15 (
                 .i32Load 2 0 :: .localSet 4 :: .localGet 4 :: .i32Eqz ::
                 .ifElse .empty [.i32Const 0, .ret] [] ::
-                [.localGet 4, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
+                [.localGet 4, .call 213, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
                  .localGet 5, .localGet 0, .i32Eq, .ifElse .empty [.localGet 4, .ret] [],
                  .localGet 2, .i32Const 1, .i32Add, .localGet 1, .i32And, .localSet 2,
                  .localGet 3, .i32Const 1, .i32Add, .localSet 3, .br 0])
@@ -3079,8 +3079,8 @@ private theorem eval_env_find_pre2 {env : ModuleEnv} {locs1 gls : Nat → UInt32
   `parEnvFindMem gls mem nm`!
 -/
 theorem eval_env_find_bytecode_sound {env : ModuleEnv}
-    (henv222 : env 222 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_decl_addr })
-    (henv223 : env 223 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_name_hash })
+    (henv222 : env 213 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_decl_addr })
+    (henv223 : env 214 = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_name_hash })
     (henv232 : env Deep.FuncId.env_find = some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_env_find })
     {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem} {nm : UInt32}
     {rest : List UInt32} {ctrl : Control} {st' : ByteState}

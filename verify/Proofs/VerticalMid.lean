@@ -33,7 +33,7 @@ def envFindLoopBody : List Instr :=
   [.localGet 3, .localGet 1, .i32GtU, .brIf 1,
    .i32Const 0x34800000, .localGet 2, .i32Const 2, .i32Shl, .i32Add, .i32Load 2 0, .localSet 4,
    .localGet 4, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-   .localGet 4, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
+   .localGet 4, .call 213, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 5,
    .localGet 5, .localGet 0, .i32Eq, .ifElse .empty [.localGet 4, .ret] [],
    .localGet 2, .i32Const 1, .i32Add, .localGet 1, .i32And, .localSet 2,
    .localGet 3, .i32Const 1, .i32Add, .localSet 3,
@@ -43,7 +43,7 @@ def envFindInstrs : List Instr :=
   [.globalGet 5, .i32Const 1, .i32LeU,
    .ifElse .empty [.i32Const 0xFFFF, .globalSet 40, .i32Const 0, .ret] [],
    .globalGet 40, .localSet 1,
-   .localGet 0, .call 223, .localGet 1, .i32And, .localSet 2,
+   .localGet 0, .call 214, .localGet 1, .i32And, .localSet 2,
    .i32Const 0, .localSet 3,
    .block .empty [.loop .empty envFindLoopBody],
    .i32Const 0]
@@ -298,7 +298,7 @@ theorem eval_env_find_loop {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx
         rcases hcont1 with ⟨_, hb⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
         · obtain ⟨fb, _, hb⟩ := step_localGet hb; rw [hl4_4] at hb
           obtain ⟨_, fb, _, _, _, _, _, _, _, hpop, _, hev209, htake, hb⟩ :=
-            step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hb
+            step_call (show verticalEnv 213 = some _ from rfl) decode_chk_decl_addr hb
           simp only [popArgs] at hpop; cases hpop
           obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
           rw [hs209] at htake; simp only [takeResults] at htake; cases htake
@@ -420,7 +420,7 @@ theorem eval_env_find_found {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
       rw [hl0] at h
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev210, htake, h⟩ :=
-        step_call (show verticalEnv 223 = some _ from rfl) decode_chk_name_hash h
+        step_call (show verticalEnv 214 = some _ from rfl) decode_chk_name_hash h
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs210, hg210, hm210⟩ := eval_chk_name_hash hev210
       rw [hs210] at htake; simp only [takeResults] at htake; cases htake
@@ -529,7 +529,7 @@ theorem eval_env_find_loop_fresh {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
       rcases hcont1 with ⟨_, hb⟩ | ⟨h0, _⟩ | ⟨_, h0, _, _⟩ | ⟨h0, _, _⟩
       · obtain ⟨fb, _, hb⟩ := step_localGet hb; rw [hl4_4] at hb
         obtain ⟨_, fb, _, _, _, _, _, _, _, hpop, _, hev209, htake, hb⟩ :=
-          step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hb
+          step_call (show verticalEnv 213 = some _ from rfl) decode_chk_decl_addr hb
         simp only [popArgs] at hpop; cases hpop
         obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
         rw [hs209] at htake; simp only [takeResults] at htake; cases htake
@@ -641,7 +641,7 @@ theorem env_find_zero_fresh {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
       rw [hl0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, _, hpop, _, hev210, htake210, hev⟩ :=
-        step_call (show verticalEnv 223 = some _ from rfl) decode_chk_name_hash hev
+        step_call (show verticalEnv 214 = some _ from rfl) decode_chk_name_hash hev
       simp only [popArgs] at hpop; cases hpop
       obtain ⟨_, hs210, hg210, hm210⟩ := eval_chk_name_hash hev210
       rw [hs210] at htake210; simp only [takeResults] at htake210; cases htake210

@@ -2150,41 +2150,56 @@ theorem u32_max_triple (env : ModuleEnv) (a b : UInt32) (g : Nat → UInt32) (m 
 theorem decode_spec_44 :
     Decode.decodeBody spec_44.rawBytes = some ⟨0,
       [.localGet 0, .i32Const 0x02E00000, .i32GeU,
-       .ifElse .i32 [.localGet 0, .i32Const 0x01800010, .i32Sub] [.localGet 0]]⟩ := rfl
+       .ifElse .i32 [.localGet 0, .i32Const 0x01280020, .i32Sub]
+         [.localGet 0, .i32Const 0x02140000, .i32GeU,
+          .ifElse .i32 [.localGet 0, .i32Const 0x00B40010, .i32Sub] [.localGet 0]]]⟩ := rfl
 
 theorem expr_live_count_triple (env : ModuleEnv) (cnt : UInt32) (g : Nat → UInt32) (m : ByteMem) :
     WasmTriple env
       (fun st => st = ⟨initLocals [cnt], g, m, []⟩)
       [.localGet 0, .i32Const 0x02E00000, .i32GeU,
-       .ifElse .i32 [.localGet 0, .i32Const 0x01800010, .i32Sub] [.localGet 0]]
+       .ifElse .i32 [.localGet 0, .i32Const 0x01280020, .i32Sub]
+         [.localGet 0, .i32Const 0x02140000, .i32GeU,
+          .ifElse .i32 [.localGet 0, .i32Const 0x00B40010, .i32Sub] [.localGet 0]]]
       (FuncPost (fun st' =>
-        st'.stack = [if (0x02E00000 : UInt32) ≤ cnt then cnt - 0x01800010 else cnt] ∧
+        st'.stack = [if (0x02E00000 : UInt32) ≤ cnt then cnt - 0x01280020
+                     else if (0x02140000 : UInt32) ≤ cnt then cnt - 0x00B40010 else cnt] ∧
         st'.globals = g ∧ st'.mem = m)) := by
   rintro _ rfl; unfold FuncPost; wasm_vcg
   · rename_i h; simp at h; simp [h]
-  · rename_i h; simp at h; simp [UInt32.not_le.mpr h]
+  · rename_i h1 h2; simp at h1 h2; simp [UInt32.not_le.mpr h1, h2]
+  · rename_i h1 h2; simp at h1 h2; simp [UInt32.not_le.mpr h1, UInt32.not_le.mpr h2]
 
 /-- Exact Hoare triple for `$expr_span_count` (func 45, `Generated.All.spec_45`). -/
 theorem decode_spec_45 :
-    Decode.decodeBody spec_45.rawBytes = some ⟨1,
-      [.localGet 1, .localGet 0, .i32Sub, .localSet 2,
-       .localGet 0, .i32Const 0x015FFFF0, .i32LtU,
-       .localGet 1, .i32Const 0x02E00000, .i32GeU, .i32And,
-       .ifElse .empty [.localGet 2, .i32Const 0x01800010, .i32Sub, .localSet 2] [],
-       .localGet 2]⟩ := rfl
+    Decode.decodeBody spec_45.rawBytes = some ⟨0,
+      [.localGet 1, .call 44, .localGet 0, .call 44, .i32Sub]⟩ := rfl
 
-theorem expr_span_count_triple (env : ModuleEnv) (mark cnt : UInt32) (g : Nat → UInt32) (m : ByteMem)
-    (hcnt : cnt.toNat < 0x02E00000) :
+theorem expr_span_count_triple (env : ModuleEnv) (h44 : env 44 = some spec_44)
+    (mark cnt : UInt32) (g : Nat → UInt32) (m : ByteMem)
+    (hmark : mark.toNat < 0x02140000) (hcnt : cnt.toNat < 0x02140000) :
     WasmTriple env
       (fun st => st = ⟨initLocals [mark, cnt], g, m, []⟩)
-      [.localGet 1, .localGet 0, .i32Sub, .localSet 2,
-       .localGet 0, .i32Const 0x015FFFF0, .i32LtU,
-       .localGet 1, .i32Const 0x02E00000, .i32GeU, .i32And,
-       .ifElse .empty [.localGet 2, .i32Const 0x01800010, .i32Sub, .localSet 2] [],
-       .localGet 2]
+      [.localGet 1, .call 44, .localGet 0, .call 44, .i32Sub]
       (FuncPost (fun st' => st'.stack = [cnt - mark] ∧ st'.globals = g ∧ st'.mem = m)) := by
-  rintro _ rfl; unfold FuncPost; wasm_vcg
-  · rename_i h; simp at h; have := h.2; simp [UInt32.le_iff_toNat_le] at this; omega
+  have h1 : ¬ ((0x02E00000 : UInt32) ≤ cnt) := by rw [UInt32.le_iff_toNat_le]; simp; omega
+  have h2 : ¬ ((0x02140000 : UInt32) ≤ cnt) := by rw [UInt32.le_iff_toNat_le]; simp; omega
+  have h3 : ¬ ((0x02E00000 : UInt32) ≤ mark) := by rw [UInt32.le_iff_toNat_le]; simp; omega
+  have h4 : ¬ ((0x02140000 : UInt32) ≤ mark) := by rw [UInt32.le_iff_toNat_le]; simp; omega
+  rintro _ rfl; unfold FuncPost
+  apply wp_localGet
+  wasm_call h44 decode_spec_44 (expr_live_count_triple env cnt g m)
+  · simp [initLocals]
+  · intro st1 ⟨hstk1, hg1, hm1⟩
+    simp only [h1, h2, ↓reduceIte] at hstk1
+    refine ⟨[cnt], by rw [hstk1]; rfl, ?_⟩
+    rw [hg1, hm1]; apply wp_localGet
+    wasm_call h44 decode_spec_44 (expr_live_count_triple env mark g m)
+    · simp [initLocals]
+    · intro st2 ⟨hstk2, hg2, hm2⟩
+      simp only [h3, h4, ↓reduceIte] at hstk2
+      refine ⟨[mark], by rw [hstk2]; rfl, ?_⟩
+      rw [hg2, hm2]; wasm_vcg
 
 /-- Exact Hoare triple for `$expr_get_has_lp` (func 49, `Generated.All.spec_49`). -/
 theorem decode_spec_49 :
@@ -2601,9 +2616,12 @@ def exprAllocWriteInstrs : List Instr :=
   [.i32Const 20, .i32Const 20, .i32Load 2 0, .i32Const 1, .i32Add, .i32Store 2 0,
    .globalGet 3, .localSet 8,
    .localGet 8, .i32Const 0x015FFFF0, .i32Eq,
-   .ifElse .empty [.i32Const 0x02E00000, .localSet 8] [
-     .localGet 8, .i32Const 0x03CBFFF0, .i32GeU,
-     .ifElse .empty [.i32Const 1, .localGet 8, .i32Const 4, .call 4, .i32Const 0, .ret] []
+   .ifElse .empty [.i32Const 0x02140000, .localSet 8] [
+     .localGet 8, .i32Const 0x026BFFF0, .i32Eq,
+     .ifElse .empty [.i32Const 0x02E00000, .localSet 8] [
+       .localGet 8, .i32Const 0x03CBFFF0, .i32GeU,
+       .ifElse .empty [.i32Const 1, .localGet 8, .i32Const 4, .call 4, .i32Const 0, .ret] []
+     ]
    ],
    .localGet 8, .i32Const 1, .i32Add, .globalSet 3,
    .localGet 8, .i32Const 5, .i32Shl, .localSet 9,
@@ -3090,6 +3108,11 @@ theorem expr_alloc_write_triple (tag a b c d h lbr' fmax' hasLp' : UInt32)
     have h1 := congrArg UInt32.toNat h0
     have h2 : (0x015FFFF0 : UInt32).toNat = 0x015FFFF0 := by decide
     unfold exprMaxEntries at hidLt'; omega
+  have hneSeg1 : (id == 0x026BFFF0) = false := by
+    apply beq_false_of_ne; intro h0
+    have h1 := congrArg UInt32.toNat h0
+    have h2 : (0x026BFFF0 : UInt32).toNat = 0x026BFFF0 := by decide
+    unfold exprMaxEntries at hidLt'; omega
   have hltOom : decide ((0x03CBFFF0 : UInt32) ≤ id) = false := by
     apply decide_eq_false; rw [UInt32.le_iff_toNat_le]
     have h2 : (0x03CBFFF0 : UInt32).toNat = 0x03CBFFF0 := by decide
@@ -3105,10 +3128,13 @@ theorem expr_alloc_write_triple (tag a b c d h lbr' fmax' hasLp' : UInt32)
   apply wp_ifElse
   · intro hEq; simp only [Wasm.VCG.boolToU32_ne_zero] at hEq; rw [hneSeg] at hEq; cases hEq
   · intro _
+    apply wp_localGet; wasm_norm; apply wp_i32Const; apply wp_i32Eq; wasm_norm
+    apply wp_ifElse_false (by simp only [Wasm.VCG.boolToU32_ne_zero]; rw [hneSeg1])
     apply wp_localGet; wasm_norm; apply wp_i32Const; apply wp_i32GeU; wasm_norm
     apply wp_ifElse
     · intro hGe; simp only [Wasm.VCG.boolToU32_ne_zero] at hGe; rw [hltOom] at hGe; cases hGe
     · intro _
+      apply wp_nil; dsimp only
       apply wp_nil; dsimp only
       apply wp_nil; dsimp only
       apply wp_localGet; wasm_norm; apply wp_i32Const; apply wp_i32Add; apply wp_globalSet
@@ -3496,7 +3522,6 @@ def exprInternTransientBranch : List Instr :=
              [.localGet 1, .localGet 8, .i32LtU, .localSet 9] []]]]],
    .localGet 9, .ifElse .empty
      [.globalGet 19, .localSet 15, .localGet 5, .localGet 15, .i32And, .localSet 11,
-      .localGet 11, .i32Const 67108863, .i32Eq, .ifElse .empty [.i32Const 0, .localSet 11] [],
       .localGet 11, .i32Const 2, .i32Shl, .i32Load 2 1140850688, .localSet 13,
       .localGet 13, .ifElse .empty
         [.localGet 13, .i32Const 4227858432, .i32And, .localGet 14, .i32Eq, .ifElse .empty
@@ -3504,7 +3529,6 @@ def exprInternTransientBranch : List Instr :=
            .localGet 16, .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 51,
            .ifElse .empty [.i32Const 16, .i32Const 16, .i32Load 2 0, .i32Const 1, .i32Add, .i32Store 2 0, .localGet 16, .ret] []] [],
          .localGet 11, .i32Const 1, .i32Add, .localGet 15, .i32And, .localSet 11,
-         .localGet 11, .i32Const 67108863, .i32Eq, .ifElse .empty [.i32Const 0, .localSet 11] [],
          .i32Const 1140850688, .localGet 15, .localGet 14, .localGet 11,
          .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 53, .localSet 16,
          .localGet 16, .i32Const 0, .i32GeS, .ifElse .empty
@@ -3520,7 +3544,6 @@ def exprInternTransientBranch : List Instr :=
 /-- Persistent-mode body of `$expr_intern`. -/
 def exprInternPersistentInstrs : List Instr :=
   [.globalGet 19, .localSet 10, .localGet 5, .localGet 10, .i32And, .localSet 11,
-   .localGet 11, .i32Const 67108863, .i32Eq, .ifElse .empty [.i32Const 0, .localSet 11] [],
    .localGet 11, .i32Const 2, .i32Shl, .localSet 12,
    .localGet 12, .i32Load 2 1140850688, .localSet 13,
    .localGet 13, .ifElse .empty
@@ -3529,7 +3552,6 @@ def exprInternPersistentInstrs : List Instr :=
         .localGet 15, .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 51,
         .ifElse .empty [.i32Const 16, .i32Const 16, .i32Load 2 0, .i32Const 1, .i32Add, .i32Store 2 0, .localGet 15, .ret] []] [],
       .localGet 11, .i32Const 1, .i32Add, .localGet 10, .i32And, .localSet 11,
-      .localGet 11, .i32Const 67108863, .i32Eq, .ifElse .empty [.i32Const 0, .localSet 11] [],
       .i32Const 1140850688, .localGet 10, .localGet 14, .localGet 11,
       .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 53, .localSet 15,
       .localGet 15, .i32Const 0, .i32GeS, .ifElse .empty
@@ -3539,7 +3561,7 @@ def exprInternPersistentInstrs : List Instr :=
    .localGet 16, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .globalGet 3, .call 44,
    .localGet 10, .localGet 10, .i32Const 2, .i32ShrU, .i32Sub, .i32GeU,
-   .localGet 10, .i32Const 67108863, .i32LtU, .i32And, .ifElse .empty
+   .localGet 10, .i32Const 16777215, .i32LtU, .i32And, .ifElse .empty
      [.call 46]
      [.localGet 12, .localGet 14, .localGet 16, .i32Or, .i32Store 2 1140850688],
    .localGet 16]
@@ -3555,22 +3577,17 @@ theorem decode_spec_55 :
 
 /-- Persistent hash-table slot index for hash `h` and mask `mask`. -/
 def exprHtSlotIdx (h mask : UInt32) : UInt32 :=
-  if (h &&& mask) == 67108863 then 0 else (h &&& mask)
+  h &&& mask
 
 private theorem u32_eq_of_toNat {a b : UInt32} (h : a.toNat = b.toNat) : a = b :=
   UInt32.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq h)
 
-private theorem exprHtSlotIdx_lt (h mask : UInt32) (hmask : mask.toNat ≤ 67108863) :
+private theorem exprHtSlotIdx_lt (h mask : UInt32) (hmask : mask.toNat ≤ 16777215) :
     (exprHtSlotIdx h mask).toNat < 67108863 := by
   unfold exprHtSlotIdx
   have hle : (h &&& mask).toNat ≤ mask.toNat := by
     rw [UInt32.toNat_and]; exact Nat.and_le_right
-  by_cases heq : (h &&& mask) == 67108863
-  · simp [heq]
-  · simp only [heq, Bool.false_eq_true, ↓reduceIte]
-    have hne : (h &&& mask).toNat ≠ 67108863 := fun h1 => heq (by
-      simp only [beq_iff_eq]; exact u32_eq_of_toNat h1)
-    omega
+  omega
 
 private theorem exprHtSlot_shl2_toNat (idx : UInt32) (hLt : idx.toNat < 67108863) :
     (idx <<< (2 &&& 31)).toNat = idx.toNat * 4 := by
@@ -3604,7 +3621,6 @@ def exprInternPersistentTail : List Instr :=
         .localGet 15, .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 51,
         .ifElse .empty [.i32Const 16, .i32Const 16, .i32Load 2 0, .i32Const 1, .i32Add, .i32Store 2 0, .localGet 15, .ret] []] [],
       .localGet 11, .i32Const 1, .i32Add, .localGet 10, .i32And, .localSet 11,
-      .localGet 11, .i32Const 67108863, .i32Eq, .ifElse .empty [.i32Const 0, .localSet 11] [],
       .i32Const 1140850688, .localGet 10, .localGet 14, .localGet 11,
       .localGet 0, .localGet 1, .localGet 2, .localGet 3, .localGet 4, .localGet 5, .call 53, .localSet 15,
       .localGet 15, .i32Const 0, .i32GeS, .ifElse .empty
@@ -3614,7 +3630,7 @@ def exprInternPersistentTail : List Instr :=
    .localGet 16, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .globalGet 3, .call 44,
    .localGet 10, .localGet 10, .i32Const 2, .i32ShrU, .i32Sub, .i32GeU,
-   .localGet 10, .i32Const 67108863, .i32LtU, .i32And, .ifElse .empty
+   .localGet 10, .i32Const 16777215, .i32LtU, .i32And, .ifElse .empty
      [.call 46]
      [.localGet 12, .localGet 14, .localGet 16, .i32Or, .i32Store 2 1140850688],
    .localGet 16]
@@ -3624,7 +3640,7 @@ def exprInternPersistentTail : List Instr :=
 private theorem wp_expr_intern_slot {env : ModuleEnv} {Q}
     {tag a b c d h lbr flags : UInt32} {g : Nat → UInt32} {m : ByteMem}
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hmem : Kernel.memSizeBytes ≤ m.sizeBytes)
     (hRest : ∀ loc : Nat → UInt32,
       loc 0 = tag → loc 1 = a → loc 2 = b → loc 3 = c → loc 4 = d →
@@ -3643,62 +3659,38 @@ private theorem wp_expr_intern_slot {env : ModuleEnv} {Q}
       ((exprHtSlotIdx h (g 19)) <<< 2).toNat + (1140850688 : UInt32).toNat + 4 ≤ m.sizeBytes := by
     rw [hSh2]; have : (1140850688 : UInt32).toNat = 0x44000000 := rfl
     unfold Kernel.memSizeBytes at hmem; omega
+  have hIdxEq : exprHtSlotIdx h (g 19) = h &&& g 19 := rfl
   apply wp_expr_intern_pers hPers
   unfold exprInternPersistentInstrs
   apply wp_globalGet; apply wp_localSet; apply wp_localGet; apply wp_localGet; apply wp_i32And; apply wp_localSet
-  apply wp_localGet; apply wp_i32Const; apply wp_i32Eq
-  by_cases hWrap : (h &&& g 19) == 67108863
-  · have hIdx0 : exprHtSlotIdx h (g 19) = 0 := by simp [exprHtSlotIdx, hWrap]
-    apply wp_ifElse_true (by simp [setAt, initLocals, hWrap, Wasm.boolToU32])
-    apply wp_i32Const; apply wp_localSet; apply wp_nil
-    apply wp_localGet; apply wp_i32Const; apply wp_i32Shl; apply wp_localSet
-    apply wp_localGet
-    apply Wasm.VCG.wp_i32Load_add
-    · simp only [setAt, h2, show ((12 : Nat) == 12) = true by decide, ↓reduceIte]; rw [← hIdx0]; exact hSlotBnd.1
-    · simp only [setAt, h2, show ((12 : Nat) == 12) = true by decide, ↓reduceIte]; rw [← hIdx0]; exact hSlotBnd.2
-    apply wp_localSet; apply wp_localGet
-    let loc1 := setAt (setAt (setAt (setAt (setAt (setAt (setAt (initLocals [tag, a, b, c, d, h, lbr, flags])
-        14 (h &&& 4227858432)) 8 2147483647) 10 (g 19)) 11 (h &&& g 19)) 11 0) 12 ((0 : UInt32) <<< (2 &&& 31))) 13
-        (m.read32 (((0 : UInt32) <<< (2 &&& 31)) + 1140850688))
-    have hRes := hRest loc1 (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt, initLocals])
-      (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt, initLocals])
-      (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt, initLocals]) (by simp [loc1, setAt])
-      (by simp [loc1, setAt, hIdx0, h2]) (by simp [loc1, setAt, hIdx0, h2]) (by simp [loc1, setAt])
-    have hStk : loc1 13 = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) := by simp [loc1, setAt, hIdx0, h2]
-    have hW : ∀ x, x = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) →
-        WasmWP env exprInternPersistentTail ⟨loc1, g, m, [x]⟩ Q := by rintro _ rfl; exact hRes
-    exact hW _ hStk
-  · have hIdxEq : exprHtSlotIdx h (g 19) = h &&& g 19 := by simp [exprHtSlotIdx, hWrap]
-    apply wp_ifElse_false (by simp [setAt, initLocals, hWrap, Wasm.boolToU32])
-    apply wp_nil
-    apply wp_localGet; apply wp_i32Const; apply wp_i32Shl; apply wp_localSet
-    apply wp_localGet
-    apply Wasm.VCG.wp_i32Load_add
-    · simp only [setAt, initLocals, h2, show ((12 : Nat) == 12) = true by decide,
-                 show ((11 : Nat) == 11) = true by decide, show ((5 : Nat) == 14) = false by decide,
-                 show ((5 : Nat) == 8) = false by decide, show ((5 : Nat) == 10) = false by decide,
-                 show ((10 : Nat) == 10) = true by decide, Bool.false_eq_true, ↓reduceIte,
-                 List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
-      rw [← hIdxEq]; exact hSlotBnd.1
-    · simp only [setAt, initLocals, h2, show ((12 : Nat) == 12) = true by decide,
-                 show ((11 : Nat) == 11) = true by decide, show ((5 : Nat) == 14) = false by decide,
-                 show ((5 : Nat) == 8) = false by decide, show ((5 : Nat) == 10) = false by decide,
-                 show ((10 : Nat) == 10) = true by decide, Bool.false_eq_true, ↓reduceIte,
-                 List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
-      rw [← hIdxEq]; exact hSlotBnd.2
-    apply wp_localSet; apply wp_localGet
-    let loc2 := setAt (setAt (setAt (setAt (setAt (setAt (initLocals [tag, a, b, c, d, h, lbr, flags])
-        14 (h &&& 4227858432)) 8 2147483647) 10 (g 19)) 11 (h &&& g 19))
-        12 ((h &&& g 19) <<< (2 &&& 31))) 13
-        (m.read32 ((h &&& g 19) <<< (2 &&& 31) + 1140850688))
-    have hRes := hRest loc2 (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals])
-      (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals])
-      (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt])
-      (by simp [loc2, setAt, initLocals, hIdxEq, h2]) (by simp [loc2, setAt, initLocals, hIdxEq, h2]) (by simp [loc2, setAt])
-    have hStk : loc2 13 = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) := by simp [loc2, setAt, initLocals, hIdxEq, h2]
-    have hW : ∀ x, x = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) →
-        WasmWP env exprInternPersistentTail ⟨loc2, g, m, [x]⟩ Q := by rintro _ rfl; exact hRes
-    exact hW _ hStk
+  apply wp_localGet; apply wp_i32Const; apply wp_i32Shl; apply wp_localSet
+  apply wp_localGet
+  apply Wasm.VCG.wp_i32Load_add
+  · simp only [setAt, initLocals, h2, show ((12 : Nat) == 12) = true by decide,
+               show ((11 : Nat) == 11) = true by decide, show ((5 : Nat) == 14) = false by decide,
+               show ((5 : Nat) == 8) = false by decide, show ((5 : Nat) == 10) = false by decide,
+               show ((10 : Nat) == 10) = true by decide, Bool.false_eq_true, ↓reduceIte,
+               List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
+    rw [← hIdxEq]; exact hSlotBnd.1
+  · simp only [setAt, initLocals, h2, show ((12 : Nat) == 12) = true by decide,
+               show ((11 : Nat) == 11) = true by decide, show ((5 : Nat) == 14) = false by decide,
+               show ((5 : Nat) == 8) = false by decide, show ((5 : Nat) == 10) = false by decide,
+               show ((10 : Nat) == 10) = true by decide, Bool.false_eq_true, ↓reduceIte,
+               List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
+    rw [← hIdxEq]; exact hSlotBnd.2
+  apply wp_localSet; apply wp_localGet
+  let loc2 := setAt (setAt (setAt (setAt (setAt (setAt (initLocals [tag, a, b, c, d, h, lbr, flags])
+      14 (h &&& 4227858432)) 8 2147483647) 10 (g 19)) 11 (h &&& g 19))
+      12 ((h &&& g 19) <<< (2 &&& 31))) 13
+      (m.read32 ((h &&& g 19) <<< (2 &&& 31) + 1140850688))
+  have hRes := hRest loc2 (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals])
+    (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals])
+    (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt, initLocals]) (by simp [loc2, setAt])
+    (by simp [loc2, setAt, initLocals, hIdxEq, h2]) (by simp [loc2, setAt, initLocals, hIdxEq, h2]) (by simp [loc2, setAt])
+  have hStk : loc2 13 = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) := by simp [loc2, setAt, initLocals, hIdxEq, h2]
+  have hW : ∀ x, x = m.read32 (exprHtSlotIdx h (g 19) <<< 2 + 1140850688) →
+      WasmWP env exprInternPersistentTail ⟨loc2, g, m, [x]⟩ Q := by rintro _ rfl; exact hRes
+  exact hW _ hStk
 
 /-- Positive equality triple for `$expr_node_eq` (func 51): when all 6 fields match, returns `1`. -/
 private theorem expr_node_eq_true_triple (env : ModuleEnv) {m g envV lctx} (A : ArenaValid m g envV lctx)
@@ -3760,7 +3752,7 @@ theorem expr_intern_hit_triple {m g envV lctx} (A : ArenaValid m g envV lctx)
     (tag a b c d h lbr flags : UInt32) {newExpr : VExpr}
     (hspec : ValidNewExpr A tag a b c d lbr flags newExpr)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hHit : let slotOff := (exprHtSlotIdx h (g 19)) <<< 2
             let entry := m.read32 (slotOff + 0x44000000)
             let cand := entry &&& 67108863
@@ -3823,7 +3815,7 @@ theorem expr_intern_hit_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     {newExpr : VExpr}
     (hspec : ValidNewExpr A tag a b c d lbr flags newExpr)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hHit : let slotOff := (exprHtSlotIdx h (g 19)) <<< 2
             let entry := m.read32 (slotOff + 0x44000000)
             let cand := entry &&& 67108863
@@ -3875,9 +3867,9 @@ theorem expr_intern_miss_triple {m g envV lctx} (A : ArenaValid m g envV lctx)
     (hspec : ValidNewExpr A tag a b c d lbr flags newExpr)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx h (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat) :
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat) :
     let id := g 3
     WasmTriple allKernelEnv
       (fun st => st = ⟨initLocals [tag, a, b, c, d, h, lbr, flags], g, m, []⟩)
@@ -3909,19 +3901,22 @@ theorem expr_intern_miss_triple {m g envV lctx} (A : ArenaValid m g envV lctx)
       ((exprHtSlotIdx h (g 19)) <<< 2).toNat + (1140850688 : UInt32).toNat + 4 ≤ m.sizeBytes := by
     rw [hSh2]; have : (1140850688 : UInt32).toNat = 0x44000000 := rfl
     unfold Kernel.memSizeBytes at hmem; omega
-  have hLive : (if 48234496 ≤ g 3 + 1 then (g 3 + 1) - 25165840 else g 3 + 1) = g 3 + 1 := by
+  have hLive : (if (0x02E00000 : UInt32) ≤ g 3 + 1 then (g 3 + 1) - 0x01280020
+                else if (0x02140000 : UInt32) ≤ g 3 + 1 then (g 3 + 1) - 0x00B40010 else g 3 + 1) = g 3 + 1 := by
     have hsum : (g 3 + 1).toNat = (g 3).toNat + 1 := by
       rw [UInt32.toNat_add]; have : (1 : UInt32).toNat = 1 := rfl
       unfold exprMaxEntries at hidLt; omega
-    have hnot : ¬ (48234496 ≤ g 3 + 1) := by
+    have hnot1 : ¬ ((0x02E00000 : UInt32) ≤ g 3 + 1) := by
       rw [UInt32.le_iff_toNat_le, hsum]; unfold exprMaxEntries at hidLt; simp only [UInt32.toNat_ofNat]; omega
-    simp [hnot]
+    have hnot2 : ¬ ((0x02140000 : UInt32) ≤ g 3 + 1) := by
+      rw [UInt32.le_iff_toNat_le, hsum]; unfold exprMaxEntries at hidLt; simp only [UInt32.toNat_ofNat]; omega
+    simp [hnot1, hnot2]
   have hRehashFalse : (Wasm.boolToU32 (decide (g 19 - g 19 >>> (2 &&& 31) ≤ g 3 + 1)) &&&
-      Wasm.boolToU32 (decide (g 19 < 67108863))) = 0 := by
+      Wasm.boolToU32 (decide (g 19 < 16777215))) = 0 := by
     have h2' : (2 : UInt32) &&& 31 = 2 := by decide
     rw [h2']
     rcases hNoRehash with hEq | hLt
-    · have hnot : ¬ (g 19 < 67108863) := by
+    · have hnot : ¬ (g 19 < 16777215) := by
         rw [UInt32.lt_iff_toNat_lt]; simp only [UInt32.toNat_ofNat]; omega
       simp [hnot, Wasm.boolToU32]
     · have hnot : ¬ (g 19 - g 19 >>> 2 ≤ g 3 + 1) := by
@@ -4136,9 +4131,9 @@ theorem expr_intern_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (hspec : ValidNewExpr A tag a b c d lbr flags newExpr)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx h (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_55.rawBytes
                [tag, a, b, c, d, h, lbr, flags] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
@@ -4255,9 +4250,9 @@ theorem expr_mk_unary_cached_miss_triple {m g envV lctx} (A : ArenaValid m g env
     (hspec : ValidNewExpr A tag a0 0 0 0 lbr flags newExpr)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (unaryHash tag a0) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hL1Range : l1Base.toNat = 0x35201000 ∨ l1Base.toNat = 0x35201800)
     (hCap : cap = 256)
     (hL1Miss : a0 < cap →
@@ -4489,9 +4484,9 @@ theorem expr_mk_bvar_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (hlt32 : idx.toNat + 1 < 2 ^ 32)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (unaryHash 0 idx) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hL1Miss : idx < 256 →
       let caddr := (891293696 : UInt32) + (idx <<< 3)
       m.read32 caddr ≠ 1 ∧ m.read32 caddr ≠ (g 14 <<< 1))
@@ -4606,9 +4601,9 @@ theorem expr_mk_sort_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (hlp01 : (m.read8 (0x37400000 + lvl)).toNat ≤ 1)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (unaryHash 2 lvl) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hL1Miss : lvl < 256 →
       let caddr := sortL1Addr lvl
       m.read32 caddr ≠ 1 ∧ m.read32 caddr ≠ (g 14 <<< 1))
@@ -4790,9 +4785,9 @@ private theorem expr_mk_quad_miss_triple {m g envV lctx} (A : ArenaValid m g env
     (hspec : ValidNewExpr A tag a b c d 0 0 newExpr)
     (hReady : ExprAllocReady A)
     (hPers : g 13 = 2147483647)
-    (hMask : (g 19).toNat ≤ 67108863)
+    (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (quadHash seed a b c d) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat) :
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat) :
     let id := g 3
     WasmTriple allKernelEnv
       (fun st => st = ⟨initLocals [a, b, c, d], g, m, []⟩)
@@ -4853,9 +4848,9 @@ private theorem expr_mk_quad_miss_triple {m g envV lctx} (A : ArenaValid m g env
 theorem expr_mk_lam_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (name ty body bi res : UInt32) (fuel : Nat) (g' : Nat → UInt32) (m' : ByteMem)
     (htyV : A.exprValid ty) (hbodyV : A.exprValid body)
-    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 67108863)
+    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (quadHash 261 name ty body bi) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_72.rawBytes [name, ty, body, bi] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
     ∃ A' : ArenaValid m' g' envV lctx,
@@ -4879,9 +4874,9 @@ theorem expr_mk_lam_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
 theorem expr_mk_forall_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (name ty body bi res : UInt32) (fuel : Nat) (g' : Nat → UInt32) (m' : ByteMem)
     (htyV : A.exprValid ty) (hbodyV : A.exprValid body)
-    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 67108863)
+    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (quadHash 262 name ty body bi) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_73.rawBytes [name, ty, body, bi] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
     ∃ A' : ArenaValid m' g' envV lctx,
@@ -4905,9 +4900,9 @@ theorem expr_mk_forall_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
 theorem expr_mk_let_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (name ty val body res : UInt32) (fuel : Nat) (g' : Nat → UInt32) (m' : ByteMem)
     (htyV : A.exprValid ty) (hvalV : A.exprValid val) (hbodyV : A.exprValid body)
-    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 67108863)
+    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (quadHash 263 name ty val body) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_74.rawBytes [name, ty, val, body] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
     ∃ A' : ArenaValid m' g' envV lctx,
@@ -4932,9 +4927,9 @@ set_option maxRecDepth 8192 in
 theorem expr_mk_proj_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (sName idx struct res : UInt32) (fuel : Nat) (g' : Nat → UInt32) (m' : ByteMem)
     (hsV : A.exprValid struct)
-    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 67108863)
+    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (projHash sName idx struct) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_78.rawBytes [sName, idx, struct] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
     ∃ A' : ArenaValid m' g' envV lctx,
@@ -5005,9 +5000,9 @@ set_option maxRecDepth 8192 in
 theorem expr_mk_mdata_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
     (inner res : UInt32) (fuel : Nat) (g' : Nat → UInt32) (m' : ByteMem)
     (hiV : A.exprValid inner)
-    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 67108863)
+    (hReady : ExprAllocReady A) (hPers : g 13 = 2147483647) (hMask : (g 19).toNat ≤ 16777215)
     (hEmpty : m.read32 (((exprHtSlotIdx (hashMixVal 267 inner) (g 19)) <<< 2) + 0x44000000) = 0)
-    (hNoRehash : (g 19).toNat = 67108863 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
+    (hNoRehash : (g 19).toNat = 16777215 ∨ (g 3 + 1).toNat < (g 19 - (g 19 >>> 2)).toNat)
     (hExec : byteExecRaw allKernelEnv fuel spec_79.rawBytes [inner] g m = some ([res], g', m')) :
     res = g 3 ∧ g' = setAt g 3 (g 3 + 1) ∧
     ∃ A' : ArenaValid m' g' envV lctx,

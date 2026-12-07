@@ -28,27 +28,27 @@ theorem decode_bump_cache_epoch :
 
 def addAxiomInstrs : List Instr :=
   [.i32Const 1, .localGet 0, .localGet 1, .localGet 2, .localGet 3,
-   .i32Const 0, .i32Const 0, .i32Const 0, .call 257]
+   .i32Const 0, .i32Const 0, .i32Const 0, .call 248]
 
 theorem decode_add_axiom :
     Decode.decodeBody rawBody_add_axiom = some ⟨0, addAxiomInstrs⟩ := rfl
 
 def addDefInstrs : List Instr :=
   [.i32Const 2, .localGet 0, .localGet 1, .localGet 2, .localGet 3,
-   .localGet 4, .localGet 5, .i32Const 0, .call 257]
+   .localGet 4, .localGet 5, .i32Const 0, .call 248]
 
 theorem decode_add_def :
     Decode.decodeBody rawBody_add_def = some ⟨0, addDefInstrs⟩ := rfl
 
 def addThmInstrs : List Instr :=
   [.i32Const 3, .localGet 0, .localGet 1, .localGet 2, .localGet 3,
-   .localGet 4, .i32Const 0, .i32Const 1, .call 257]
+   .localGet 4, .i32Const 0, .i32Const 1, .call 248]
 
 theorem decode_add_thm :
     Decode.decodeBody rawBody_add_thm = some ⟨0, addThmInstrs⟩ := rfl
 
 def whnfInstrs : List Instr :=
-  [.localGet 0, .i32Const 1, .call 192]
+  [.localGet 0, .i32Const 1, .call 183]
 
 theorem decode_whnf :
     Decode.decodeBody rawBody_whnf = some ⟨0, whnfInstrs⟩ := rfl
@@ -56,20 +56,20 @@ theorem decode_whnf :
 def ensureSortInstrs : List Instr :=
   [.localGet 0, .i32Eqz,
    .ifElse .empty [.i32Const 5, .localGet 0, .i32Const 0, .call 4, .i32Const 4294967295, .ret] [],
-   .localGet 0, .call 196, .localSet 1,
+   .localGet 0, .call 187, .localSet 1,
    .localGet 1, .i32Eqz,
    .ifElse .empty [.i32Const 5, .localGet 0, .i32Const 0, .call 4, .i32Const 4294967295, .ret] [],
-   .localGet 1, .call 215, .i32Const 2, .i32Eq,
-   .ifElse .empty [.localGet 1, .call 216, .ret] [],
+   .localGet 1, .call 206, .i32Const 2, .i32Eq,
+   .ifElse .empty [.localGet 1, .call 207, .ret] [],
    .i32Const 5, .localGet 0, .localGet 1, .call 4, .i32Const 4294967295]
 
 theorem decode_ensure_sort :
     Decode.decodeBody rawBody_ensure_sort = some ⟨1, ensureSortInstrs⟩ := rfl
 
 def chkInferSortInstrs : List Instr :=
-  [.localGet 0, .call 253, .localSet 1,
+  [.localGet 0, .call 244, .localSet 1,
    .localGet 1, .i32Eqz, .ifElse .empty [.i32Const 4294967295, .ret] [],
-   .localGet 1, .call 235]
+   .localGet 1, .call 226]
 
 theorem decode_chk_infer_sort :
     Decode.decodeBody rawBody_chk_infer_sort = some ⟨1, chkInferSortInstrs⟩ := rfl
@@ -77,7 +77,7 @@ theorem decode_chk_infer_sort :
 def chkRequireDefEqTypesInstrs : List Instr :=
   [.localGet 0, .localGet 1, .i32Ne,
    .ifElse .empty
-     [.localGet 0, .localGet 1, .call 213, .i32Eqz,
+     [.localGet 0, .localGet 1, .call 204, .i32Eqz,
       .ifElse .empty [.i32Const 3, .localGet 0, .localGet 1, .call 4, .i32Const 0, .ret] []]
      [],
    .i32Const 1]
@@ -86,11 +86,11 @@ theorem decode_chk_require_def_eq_types :
     Decode.decodeBody rawBody_chk_require_def_eq_types = some ⟨0, chkRequireDefEqTypesInstrs⟩ := rfl
 
 def chkCountLamForallLoop : List Instr :=
-  [.localGet 0, .call 215, .i32Const 5, .i32Ne,
-   .localGet 1, .call 215, .i32Const 6, .i32Ne, .i32Or, .brIf 1,
+  [.localGet 0, .call 206, .i32Const 5, .i32Ne,
+   .localGet 1, .call 206, .i32Const 6, .i32Ne, .i32Or, .brIf 1,
    .localGet 2, .i32Const 1, .i32Add, .localSet 2,
-   .localGet 0, .call 218, .localSet 0,
-   .localGet 1, .call 218, .localSet 1,
+   .localGet 0, .call 209, .localSet 0,
+   .localGet 1, .call 209, .localSet 1,
    .br 0]
 
 def chkCountLamForallInstrs : List Instr :=
@@ -101,7 +101,7 @@ theorem decode_chk_count_lam_forall :
 
 def chkInstIfLooseInstrs : List Instr :=
   [.localGet 2, .i32Const 0, .i32Ne,
-   .localGet 0, .call 220, .i32Const 0, .i32Ne, .i32And,
+   .localGet 0, .call 211, .i32Const 0, .i32Ne, .i32And,
    .ifElse .empty [.localGet 0, .localGet 1, .localGet 2, .i32Const 0, .call 132, .ret] [],
    .localGet 0]
 
@@ -129,7 +129,7 @@ theorem decode_r2_lctx_restore :
 
 def r2DefEqLeafInstrs : List Instr :=
   [.localGet 2, .i32Const 2, .i32Eq,
-   .ifElse .empty [.localGet 0, .call 124, .localGet 1, .call 124, .call 186, .ret] [],
+   .ifElse .empty [.localGet 0, .call 124, .localGet 1, .call 124, .call 177, .ret] [],
    .localGet 2, .i32Const 8, .i32Eq,
    .ifElse .empty [.localGet 0, .localGet 1, .call 96, .ret] [],
    .localGet 2, .i32Const 9, .i32Eq,
@@ -143,7 +143,7 @@ theorem decode_r2_def_eq_leaf :
 
 def chkAppCheckDomInstrs : List Instr :=
   [.localGet 3, .localGet 4, .i32GtU,
-   .localGet 1, .call 220, .i32Const 0, .i32GtU, .i32And,
+   .localGet 1, .call 211, .i32Const 0, .i32GtU, .i32And,
    .ifElse .empty
      [.localGet 1, .localGet 2, .localGet 4, .i32Const 2, .i32Shl, .i32Add,
       .localGet 3, .localGet 4, .i32Sub, .i32Const 0, .localGet 0, .call 134,
@@ -151,7 +151,7 @@ def chkAppCheckDomInstrs : List Instr :=
       .localGet 1, .localGet 2, .localGet 4, .i32Const 2, .i32Shl, .i32Add,
       .localGet 3, .localGet 4, .i32Sub, .i32Const 0, .call 132, .localSet 1]
      [],
-   .localGet 0, .localGet 1, .call 246]
+   .localGet 0, .localGet 1, .call 237]
 
 theorem decode_chk_app_check_dom :
     Decode.decodeBody rawBody_chk_app_check_dom = some ⟨0, chkAppCheckDomInstrs⟩ := rfl
@@ -162,7 +162,7 @@ def envInsertLoop : List Instr :=
    .localGet 7, .i32Load 2 0, .localSet 5,
    .localGet 5, .i32Eqz,
    .ifElse .empty [.localGet 7, .localGet 0, .i32Store 2 0, .i32Const 1, .ret] [],
-   .localGet 5, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 6,
+   .localGet 5, .call 213, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 6,
    .localGet 6, .localGet 1, .i32Eq,
    .ifElse .empty [.i32Const 8, .localGet 1, .localGet 0, .call 4, .i32Const 0, .ret] [],
    .localGet 3, .i32Const 1, .i32Add, .localGet 2, .i32And, .localSet 3,
@@ -173,10 +173,10 @@ def envInsertInstrs : List Instr :=
   [.globalGet 5, .i32Const 1, .i32LeU, .ifElse .empty [.i32Const 65535, .globalSet 40] [],
    .globalGet 40, .i32Const 1048575, .i32LtU,
    .globalGet 5, .globalGet 40, .i32Const 1, .i32ShrU, .i32GtU, .i32And,
-   .ifElse .empty [.call 231] [],
+   .ifElse .empty [.call 222] [],
    .globalGet 40, .localSet 2,
-   .localGet 0, .call 222, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 1,
-   .localGet 1, .call 223, .localGet 2, .i32And, .localSet 3,
+   .localGet 0, .call 213, .i32Const 4, .i32Add, .i32Load 2 0, .localSet 1,
+   .localGet 1, .call 214, .localGet 2, .i32And, .localSet 3,
    .i32Const 0, .localSet 4,
    .block .empty [.loop .empty envInsertLoop],
    .i32Const 1, .localGet 1, .localGet 0, .call 4, .i32Const 0]
@@ -186,23 +186,23 @@ theorem decode_env_insert :
     Decode.decodeBody rawBody_env_insert = some ⟨7, envInsertInstrs⟩ := rfl
 
 def chkAddDeclInstrs : List Instr :=
-  [.localGet 1, .call 232,
+  [.localGet 1, .call 223,
    .ifElse .empty [.i32Const 8, .localGet 1, .i32Const 0, .call 4, .i32Const 0, .ret] [],
-   .localGet 4, .call 226, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+   .localGet 4, .call 217, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .localGet 0, .i32Const 1, .i32Ne,
-   .ifElse .empty [.localGet 5, .call 226, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []] [],
-   .localGet 2, .localGet 3, .call 227, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-   .localGet 4, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+   .ifElse .empty [.localGet 5, .call 217, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []] [],
+   .localGet 2, .localGet 3, .call 218, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+   .localGet 4, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .localGet 0, .i32Const 1, .i32Eq,
    .ifElse .empty
-     [.localGet 4, .call 253, .localSet 8,
+     [.localGet 4, .call 244, .localSet 8,
       .localGet 8, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-      .localGet 8, .call 235, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
-     [.localGet 5, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-      .localGet 5, .localGet 4, .localGet 7, .call 256, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
-   .call 225, .localSet 9,
+      .localGet 8, .call 226, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
+     [.localGet 5, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+      .localGet 5, .localGet 4, .localGet 7, .call 247, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
+   .call 216, .localSet 9,
    .localGet 9, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-   .localGet 9, .call 222, .localSet 10,
+   .localGet 9, .call 213, .localSet 10,
    .localGet 10, .localGet 0, .i32Store 2 0,
    .localGet 10, .localGet 1, .i32Store 2 4,
    .localGet 10, .localGet 2, .i32Store 2 8,
@@ -210,7 +210,7 @@ def chkAddDeclInstrs : List Instr :=
    .localGet 10, .localGet 4, .i32Store 2 16,
    .localGet 10, .localGet 5, .i32Store 2 20,
    .localGet 10, .localGet 6, .i32Store 2 24,
-   .localGet 9, .call 233, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+   .localGet 9, .call 224, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .i32Const 60, .i32Load 2 0,
    .ifElse .empty [.i32Const 60, .i32Const 0, .i32Store 2 0, .call 11] [],
    .i32Const 1]

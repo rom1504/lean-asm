@@ -107,9 +107,9 @@ theorem decode_set_error : Decode.decodeBody rawBody_set_error = some ⟨0, setE
 def chkIsClosedInstrs : List Instr :=
   [.localGet 0, .i32Eqz,
    .ifElse .empty [.i32Const 12, .i32Const 0, .i32Const 0, .call 4, .i32Const 0, .ret] [],
-   .localGet 0, .call 220,
-   .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 220, .call 4, .i32Const 0, .ret] [],
-   .localGet 0, .call 221, .i32Const 1, .i32And,
+   .localGet 0, .call 211,
+   .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 211, .call 4, .i32Const 0, .ret] [],
+   .localGet 0, .call 212, .i32Const 1, .i32And,
    .ifElse .empty [.i32Const 7, .localGet 0, .i32Const 1, .call 4, .i32Const 0, .ret] [],
    .i32Const 1]
 
@@ -807,7 +807,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
   · obtain ⟨fuel, _, h⟩ := step_localGet h
     simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at h
     obtain ⟨fc1, fuel, args1, cs1, res1, rv1, cc1, _, _, hpop1, _, hev1, htake1, h⟩ :=
-      step_call (show verticalEnv 220 = some _ from rfl) decode_chk_expr_loose_bvar h
+      step_call (show verticalEnv 211 = some _ from rfl) decode_chk_expr_loose_bvar h
     simp only [popArgs] at hpop1; cases hpop1
     obtain ⟨_, hs1, hg1, hm1⟩ := eval_exprField (off := 24) (by decide) hev1
     rw [hs1] at htake1; simp only [takeResults] at htake1; cases htake1
@@ -821,7 +821,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       obtain ⟨fb1, _, hb1⟩ := step_localGet hb1
       simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at hb1
       obtain ⟨_, fb1, _, _, _, _, _, _, _, hpop2, _, hev2, htake2, hb1⟩ :=
-        step_call (show verticalEnv 220 = some _ from rfl) decode_chk_expr_loose_bvar hb1
+        step_call (show verticalEnv 211 = some _ from rfl) decode_chk_expr_loose_bvar hb1
       simp only [popArgs] at hpop2; cases hpop2
       obtain ⟨_, hs2, _, _⟩ := eval_exprField (off := 24) (by decide) hev2
       rw [hs2] at htake2; simp only [takeResults] at htake2; cases htake2
@@ -847,7 +847,7 @@ theorem eval_chk_is_closed_sound {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
       · obtain ⟨fuel, _, h⟩ := step_localGet h
         simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some] at h
         obtain ⟨fc2, fuel, args2, cs2, res2, rv2, cc2, _, _, hpop2, _, hev2, htake2, h⟩ :=
-          step_call (show verticalEnv 221 = some _ from rfl) decode_chk_expr_flags h
+          step_call (show verticalEnv 212 = some _ from rfl) decode_chk_expr_flags h
         simp only [popArgs] at hpop2; cases hpop2
         obtain ⟨_, hs2, hg2, hm2⟩ := eval_exprField (off := 28) (by decide) hev2
         rw [hs2] at htake2; simp only [takeResults] at htake2; cases htake2

@@ -173,7 +173,7 @@ private theorem eval_infer_type_prefix_gt1
   -- `$chk_expr_tag(e)`
   obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
   obtain ⟨_, _, _, _, st2, _, _, _, _, hp215, _, hc215, ht215, h⟩ :=
-    step_call (by rfl : verticalEnv 215 = some _) decode_chk_expr_tag h
+    step_call (by rfl : verticalEnv 206 = some _) decode_chk_expr_tag h
   simp only [popArgs] at hp215; cases hp215
   obtain ⟨_, hs215, hg215, hm215⟩ := eval_exprField (off := 0) (by decide) hc215
   rw [hs215] at ht215; simp only [takeResults] at ht215; cases ht215
@@ -208,7 +208,7 @@ private theorem eval_infer_type_prefix_gt1
   obtain ⟨_, _, h⟩ := step_localGet h
   simp only [setAt, beq_self_eq_true, ↓reduceIte] at h
   obtain ⟨_, _, args239, _, st4, _, _, _, _, hp239, _, hc239, ht239, h⟩ :=
-    step_call (by rfl : verticalEnv 239 = some _) decode_chk_infer_cache_get h
+    step_call (by rfl : verticalEnv 230 = some _) decode_chk_infer_cache_get h
   simp only [popArgs] at hp239
   obtain ⟨hargs239, hcs239⟩ := Prod.mk.inj (Option.some.inj hp239)
   rw [← hargs239] at hc239; rw [← hcs239] at h
@@ -227,7 +227,7 @@ private theorem eval_infer_type_prefix_gt1
     simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 3 by decide, show (0 : Nat) ≠ 1 by decide,
       show (0 : Nat) ≠ 2 by decide, ↓reduceIte, hl0] at h
     obtain ⟨_, _, _, _, stA, _, _, _, _, hpA, _, hcA, htA, h⟩ :=
-      step_call (by rfl : verticalEnv 216 = some _) decode_chk_expr_a h
+      step_call (by rfl : verticalEnv 207 = some _) decode_chk_expr_a h
     simp only [popArgs] at hpA; cases hpA
     obtain ⟨_, hsA, hgA, hmA⟩ := eval_exprField (off := 4) (by decide) hcA
     rw [hsA] at htA; simp only [takeResults] at htA; cases htA
@@ -237,7 +237,7 @@ private theorem eval_infer_type_prefix_gt1
     simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 4 by decide, show (0 : Nat) ≠ 3 by decide,
       show (0 : Nat) ≠ 1 by decide, show (0 : Nat) ≠ 2 by decide, ↓reduceIte, hl0] at h
     obtain ⟨_, _, _, _, stB, _, _, _, _, hpB, _, hcB, htB, h⟩ :=
-      step_call (by rfl : verticalEnv 217 = some _) decode_chk_expr_b h
+      step_call (by rfl : verticalEnv 208 = some _) decode_chk_expr_b h
     simp only [popArgs] at hpB; cases hpB
     obtain ⟨_, hsB, hgB, hmB⟩ := eval_exprField (off := 8) (by decide) hcB
     rw [hsB] at htB; simp only [takeResults] at htB; cases htB
@@ -247,7 +247,7 @@ private theorem eval_infer_type_prefix_gt1
     simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 5 by decide, show (0 : Nat) ≠ 4 by decide,
       show (0 : Nat) ≠ 3 by decide, show (0 : Nat) ≠ 1 by decide, show (0 : Nat) ≠ 2 by decide, ↓reduceIte, hl0] at h
     obtain ⟨_, _, _, _, stC, _, _, _, _, hpC, _, hcC, htC, h⟩ :=
-      step_call (by rfl : verticalEnv 218 = some _) decode_chk_expr_c h
+      step_call (by rfl : verticalEnv 209 = some _) decode_chk_expr_c h
     simp only [popArgs] at hpC; cases hpC
     obtain ⟨_, hsC, hgC, hmC⟩ := eval_exprField (off := 12) (by decide) hcC
     rw [hsC] at htC; simp only [takeResults] at htC; cases htC
@@ -258,7 +258,7 @@ private theorem eval_infer_type_prefix_gt1
       show (0 : Nat) ≠ 4 by decide, show (0 : Nat) ≠ 3 by decide, show (0 : Nat) ≠ 1 by decide,
       show (0 : Nat) ≠ 2 by decide, ↓reduceIte, hl0] at h
     obtain ⟨_, _, _, _, stD, _, _, _, _, hpD, _, hcD, htD, h⟩ :=
-      step_call (by rfl : verticalEnv 219 = some _) decode_chk_expr_d h
+      step_call (by rfl : verticalEnv 210 = some _) decode_chk_expr_d h
     simp only [popArgs] at hpD; cases hpD
     obtain ⟨_, hsD, hgD, hmD⟩ := eval_exprField (off := 16) (by decide) hcD
     rw [hsD] at htD; simp only [takeResults] at htD; cases htD
@@ -335,7 +335,7 @@ private theorem eval_infer_type_epilogue_ext
     obtain ⟨_, _, hb0⟩ := step_localGet hb0; rw [hl1] at hb0
     obtain ⟨_, _, hb0⟩ := step_localGet hb0; rw [hl3] at hb0
     obtain ⟨_, _, _, _, _, _, _, _, _, hpop240, _, hev240, htake240, hb0⟩ :=
-      step_call (show verticalEnv 240 = some _ from rfl) decode_chk_infer_cache_put hb0
+      step_call (show verticalEnv 231 = some _ from rfl) decode_chk_infer_cache_put hb0
     simp only [popArgs] at hpop240; cases hpop240
     obtain ⟨_, hs240, hg240, hagLo, _, A', hA'eV, hA'eD, hA'lV, hA'lD⟩ :=
       eval_chk_infer_cache_put_sound A hresV htyp hev240
@@ -518,8 +518,8 @@ theorem eval_infer_type_f3
         obtain ⟨_, _, _, _, _, _, hth, hrest5⟩ := step_ifElse_true (by decide) hdisp
         unfold inferTypeLamBranch at hth
         obtain ⟨_, _, hth⟩ := step_localGet hth; rw [hl0] at hth
-        have henv250 : envM 250 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_lam } := by
-          rw [hext 250 (by decide) (by decide)]; rfl
+        have henv250 : envM 241 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_lam } := by
+          rw [hext 241 (by decide) (by decide)]; rfl
         obtain ⟨fcL, _, argsL, _, resStL, retL, ccL, _, _, hpL, _, hcL, htL, hth⟩ :=
           step_call henv250 decode_chk_infer_lam hth
         simp only [popArgs] at hpL
@@ -627,8 +627,8 @@ theorem eval_infer_type_f3
         obtain ⟨_, _, _, _, _, _, hth, hrest6⟩ := step_ifElse_true (by decide) hdisp
         unfold inferTypePiBranch at hth
         obtain ⟨_, _, hth⟩ := step_localGet hth; rw [hl0] at hth
-        have henv251 : envM 251 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_forall } := by
-          rw [hext 251 (by decide) (by decide)]; rfl
+        have henv251 : envM 242 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_forall } := by
+          rw [hext 242 (by decide) (by decide)]; rfl
         obtain ⟨fcP, _, argsP, _, resStP, retP, ccP, _, _, hpP, _, hcP, htP, hth⟩ :=
           step_call henv251 decode_chk_infer_forall hth
         simp only [popArgs] at hpP
@@ -862,8 +862,8 @@ theorem eval_infer_type_f3
         obtain ⟨ft1, _, _, _, hft1, _, hth, hrest11⟩ := step_ifElse_true (by decide) hdisp
         unfold inferTypeMdataBranch at hth
         obtain ⟨ft2, hft2, hth⟩ := step_localGet hth; rw [hl4] at hth
-        have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-          rw [hext 253 (by decide) (by decide)]; rfl
+        have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+          rw [hext 244 (by decide) (by decide)]; rfl
         obtain ⟨fcM, _, argsM, _, resStM, retM, ccM, hfcMLt, _, hpM, _, hcM, htM, hth⟩ :=
           step_call henv253 hdec hth
         simp only [popArgs] at hpM
@@ -1034,8 +1034,8 @@ theorem infer_type_only_f3_sound
   have hl0 : setAt (initLocals [e]) 1 (g 41) 0 = e := by simp [setAt, initLocals]
   rw [hl0] at hev
   obtain ⟨litNatB, litStrB, projB, hdecInf⟩ := decode_infer_type_f3
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
   obtain ⟨fcI, _, argsI, _, resStI, retI, ccI, _, _, hpI, _, hcI, htI, hev⟩ :=
     step_call henv253 hdecInf hev
   simp only [popArgs] at hpI; cases hpI
@@ -1105,6 +1105,8 @@ theorem chk_infer_sort_f3_sound
     {f : Nat} {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx) {e lvl : UInt32} {cc : Control} {st' : ByteState}
     (heV : A.exprValid e) (heF3 : FragmentF3 A e)
+    (heTyWhnf : ∀ ty, Spec.HasType env lctx (A.denoteExpr e) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (h : byteEvalInstrs envM f chkInferSortInstrs
           { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok cc st')
     (htake : takeResults 1 st'.stack = some [lvl])
@@ -1122,8 +1124,8 @@ theorem chk_infer_sort_f3_sound
   have hl0 : initLocals [e] 0 = e := rfl
   rw [hl0] at h
   obtain ⟨litNatB, litStrB, projB, hdecInf⟩ := decode_infer_type_f3
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
   obtain ⟨fcI, _, argsI, _, resStI, retI, ccI, _, _, hpI, _, hcI, htI, h⟩ :=
     step_call henv253 hdecInf h
   simp only [popArgs] at hpI; cases hpI
@@ -1150,8 +1152,8 @@ theorem chk_infer_sort_f3_sound
     obtain ⟨_, _, h⟩ := step_ifElse_false_empty hty0F h
     obtain ⟨_, _, h⟩ := step_localGet h
     simp only [setAt, beq_self_eq_true, ↓reduceIte] at h
-    have henv235 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
-      rw [hext 235 (by decide) (by decide)]; rfl
+    have henv235 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
+      rw [hext 226 (by decide) (by decide)]; rfl
     obtain ⟨fcE, _, argsE, _, resStE, retE, ccE, _, _, hpE, _, hcE, htE, h⟩ :=
       step_call henv235 decode_ensure_sort h
     simp only [popArgs] at hpE; cases hpE
@@ -1164,7 +1166,8 @@ theorem chk_infer_sort_f3_sound
       eval_infer_type_f3 hext hc hdecInf A heV heF3 hcI htI hty0
     rw [hgI] at hcE
     obtain ⟨hgE, hm1E, hm2E, ⟨AE, hAEeV, hAEeD, hAElV, hAElD⟩, hlvlV, hDeq⟩ :=
-      ensure_sort_f2_sound hext hc.whnfEval AI (by rw [hAIeV]; exact htyV) hcE htE (by omega)
+      ensure_sort_f2_sound hext hc.whnfEval AI (by rw [hAIeV]; exact htyV)
+        (by rw [hAIeD]; exact heTyWhnf ty0 hTyp htyV) hcE htE (by omega)
     rw [hAIlV] at hlvlV
     rw [hAIeD, hAIlD] at hDeq
     have hSortTyp : Spec.HasType env lctx (.sort (A.denoteLevel rE)) (.sort (.succ (A.denoteLevel rE))) :=
@@ -1213,15 +1216,15 @@ theorem eval_chk_check_type_f3_sound
   have hl1 : initLocals [val, expTy] 1 = expTy := rfl
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl0] at hev
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl1] at hev
-  have henv247 : envM 247 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
-    rw [hext 247 (by decide) (by decide)]; rfl
+  have henv247 : envM 238 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
+    rw [hext 238 (by decide) (by decide)]; rfl
   obtain ⟨_, _, args1, _, resSt1, _, _, _, _, hp1, _, hc1, ht1, hev⟩ :=
     step_call henv247 decode_chk_count_lam_forall hev
   simp only [popArgs] at hp1
   obtain ⟨hargs1, hcs1⟩ := Prod.mk.inj (Option.some.inj hp1)
   rw [← hargs1] at hc1; rw [← hcs1] at hev
   simp only [List.nil_append, List.cons_append] at hc1
-  have h215 : envM 215 = verticalEnv 215 := hext 215 (by decide) (by decide)
+  have h215 : envM 206 = verticalEnv 206 := hext 206 (by decide) (by decide)
   obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero h215 A hvV htV hnotPair hc1
   rw [hstk1] at ht1; simp only [takeResults] at ht1; cases ht1
   rw [hg1, hm1] at hev; dsimp only at hev
@@ -1233,8 +1236,8 @@ theorem eval_chk_check_type_f3_sound
   obtain ⟨_, _, hth⟩ := step_localGet hth
   simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 7 by decide, ↓reduceIte] at hth; rw [hl0] at hth
   obtain ⟨litNatB, litStrB, projB, hdecInf⟩ := decode_infer_type_f3
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
   obtain ⟨fcI, _, argsI, _, resStI, retI, ccI, _, _, hpI, _, hcI, htI, hth⟩ :=
     step_call henv253 hdecInf hth
   simp only [popArgs] at hpI; cases hpI
@@ -1268,8 +1271,8 @@ theorem eval_chk_check_type_f3_sound
     obtain ⟨_, _, hth⟩ := step_localGet hth
     simp only [setAt, beq_iff_eq, show (1 : Nat) ≠ 13 by decide, show (1 : Nat) ≠ 7 by decide, ↓reduceIte] at hth
     rw [hl1] at hth
-    have henv246 : envM 246 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_require_def_eq_types } := by
-      rw [hext 246 (by decide) (by decide)]; rfl
+    have henv246 : envM 237 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_require_def_eq_types } := by
+      rw [hext 237 (by decide) (by decide)]; rfl
     obtain ⟨fcD, _, argsD, _, resStD, retD, ccD, _, _, hpD, _, hcD, htD, hth⟩ :=
       step_call henv246 decode_chk_require_def_eq_types hth
     simp only [popArgs] at hpD
@@ -1341,6 +1344,8 @@ theorem chk_verify_decl_pair_f3_sound
     {cc : Control} {st' : ByteState} {rest : List Instr}
     (_hdec : Decode.decodeBody rawBody_chk_verify_decl_pair = some ⟨12, chkVerifyDeclPairPrefix ++ rest⟩)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env lctx (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (hvV : A.exprValid valE) (hvF3 : FragmentF3 A valE)
     (hnotPair : (A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6)
     (hev : byteEvalInstrs envM f (chkVerifyDeclPairPrefix ++ rest)
@@ -1363,15 +1368,15 @@ theorem chk_verify_decl_pair_f3_sound
   have hl2 : initLocals [valE, typeE, reqProp] 2 = reqProp := rfl
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl0] at hev
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl1] at hev
-  have henv247 : envM 247 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
-    rw [hext 247 (by decide) (by decide)]; rfl
+  have henv247 : envM 238 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
+    rw [hext 238 (by decide) (by decide)]; rfl
   obtain ⟨_, _, args1, _, resSt1, _, _, _, _, hp1, _, hc1, ht1, hev⟩ :=
     step_call henv247 decode_chk_count_lam_forall hev
   simp only [popArgs] at hp1
   obtain ⟨hargs1, hcs1⟩ := Prod.mk.inj (Option.some.inj hp1)
   rw [← hargs1] at hc1; rw [← hcs1] at hev
   simp only [List.nil_append, List.cons_append] at hc1
-  have h215 : envM 215 = verticalEnv 215 := hext 215 (by decide) (by decide)
+  have h215 : envM 206 = verticalEnv 206 := hext 206 (by decide) (by decide)
   obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero h215 A hvV htV hnotPair hc1
   rw [hstk1] at ht1; simp only [takeResults] at ht1; cases ht1
   rw [hg1, hm1] at hev; dsimp only at hev
@@ -1382,8 +1387,8 @@ theorem chk_verify_decl_pair_f3_sound
   obtain ⟨_, _, _, _, _, _, hth, hrest⟩ := step_ifElse_true (by decide) hev
   obtain ⟨_, _, hth⟩ := step_localGet hth
   simp only [setAt, beq_iff_eq, show (1 : Nat) ≠ 8 by decide, ↓reduceIte] at hth; rw [hl1] at hth
-  have henv244 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } := by
-    rw [hext 244 (by decide) (by decide)]; rfl
+  have henv244 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } := by
+    rw [hext 235 (by decide) (by decide)]; rfl
   obtain ⟨fcS, _, argsS, _, resStS, retS, ccS, _, _, hpS, _, hcS, htS, hth⟩ :=
     step_call henv244 decode_chk_infer_sort hth
   simp only [popArgs] at hpS; cases hpS
@@ -1415,7 +1420,7 @@ theorem chk_verify_decl_pair_f3_sound
       have hz : toInt32 (0 : UInt32) = 0 := rfl; simp [hz, hneg, boolToU32]
     obtain ⟨_, _, hth⟩ := step_ifElse_false_empty hltF hth
     obtain ⟨hgS, hm1S, hm2S, ⟨AS, hASeV, hASeD, hASlV, hASlD⟩, hlvlV, hTySort⟩ :=
-      chk_infer_sort_f3_sound hext hc A htV htF3 hcS htS hnonneg
+      chk_infer_sort_f3_sound hext hc A htV htF3 htTyWhnf hcS htS hnonneg
     obtain ⟨_, _, hth⟩ := step_localGet hth
     simp only [setAt, beq_iff_eq, show (2 : Nat) ≠ 13 by decide, show (2 : Nat) ≠ 8 by decide, ↓reduceIte] at hth
     rw [hl2] at hth
@@ -1496,8 +1501,8 @@ theorem chk_verify_decl_pair_f3_sound
       simp only [setAt, beq_iff_eq, show (1 : Nat) ≠ 13 by decide, show (1 : Nat) ≠ 8 by decide, ↓reduceIte] at hth
       rw [hl1] at hth
       obtain ⟨restC, hdecC⟩ := decode_chk_check_type_prefix
-      have henv255 : envM 255 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_check_type } := by
-        rw [hext 255 (by decide) (by decide)]; rfl
+      have henv255 : envM 246 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_check_type } := by
+        rw [hext 246 (by decide) (by decide)]; rfl
       obtain ⟨fcC, _, argsC, _, resStC, retC, ccC, _, _, hpC, _, hcC, htC, hth⟩ :=
         step_call henv255 hdecC hth
       simp only [popArgs] at hpC
@@ -1584,7 +1589,7 @@ private theorem eval_env_find_stack_singleton {f : Nat} {m : ByteMem} {g : Nat �
     have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
     rw [hl0] at h
     obtain ⟨_, _, _, _, _, _, _, _, _, hp, _, hcH, htH, h⟩ :=
-      step_call (by rfl : verticalEnv 223 = some _) decode_chk_name_hash h
+      step_call (by rfl : verticalEnv 214 = some _) decode_chk_name_hash h
     simp only [popArgs] at hp; cases hp
     simp only [List.nil_append] at hcH
     obtain ⟨_, hsH, hgH, hmH⟩ := eval_chk_name_hash_any hcH
@@ -1637,7 +1642,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
     obtain ⟨_, _, h⟩ := step_ifElse_false_empty heF h
     obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
     obtain ⟨_, _, _, _, _, _, _, _, _, hp1, _, hc1, ht1, h⟩ :=
-      step_call (by rfl : verticalEnv 220 = some _) decode_chk_expr_loose_bvar h
+      step_call (by rfl : verticalEnv 211 = some _) decode_chk_expr_loose_bvar h
     simp only [popArgs] at hp1; cases hp1; simp only [List.nil_append] at hc1
     obtain ⟨_, hs1, hg1, hm1⟩ := eval_r2_expr_field (off := 24) rfl hc1
     rw [hs1, hl0] at ht1; simp only [takeResults] at ht1; cases ht1
@@ -1648,7 +1653,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
       obtain ⟨_, _, hth⟩ := step_localGet hth
       obtain ⟨_, _, hth⟩ := step_localGet hth
       obtain ⟨_, _, _, _, _, _, _, _, _, hpL, _, hcL, htL, hth⟩ :=
-        step_call (by rfl : verticalEnv 220 = some _) decode_chk_expr_loose_bvar hth
+        step_call (by rfl : verticalEnv 211 = some _) decode_chk_expr_loose_bvar hth
       obtain ⟨_, _, _, _, _, _, _, _, _, hpE, _, hcE, htE, hth⟩ :=
         step_call (by rfl : verticalEnv 4 = some _) decode_set_error hth
       obtain ⟨_, _, hth⟩ := step_i32Const hth
@@ -1666,7 +1671,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
       obtain ⟨_, _, h⟩ := step_ifElse_false_empty h1F h
       obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
       obtain ⟨_, _, _, _, _, _, _, _, _, hp2, _, hc2, ht2, h⟩ :=
-        step_call (by rfl : verticalEnv 221 = some _) decode_chk_expr_flags h
+        step_call (by rfl : verticalEnv 212 = some _) decode_chk_expr_flags h
       simp only [popArgs] at hp2; cases hp2; simp only [List.nil_append] at hc2
       obtain ⟨_, hs2, hg2, hm2⟩ := eval_r2_expr_field (off := 28) rfl hc2
       rw [hs2, hl0] at ht2; simp only [takeResults] at ht2; cases ht2
@@ -1705,7 +1710,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
 -/
 private theorem eval_env_insert_store_slot
     {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4)
-    (h222 : envM 222 = verticalEnv 222) (h223 : envM 223 = verticalEnv 223)
+    (h222 : envM 213 = verticalEnv 213) (h223 : envM 214 = verticalEnv 214)
     {f : Nat} {m1 : ByteMem} {g1 : Nat → UInt32} {did dname res : UInt32}
     {c : Control} {st' : ByteState}
     (hmaskLe : (g1 40).toNat ≤ 0x1FFFFF)
@@ -1749,7 +1754,7 @@ private theorem eval_env_insert_store_slot
   obtain ⟨_, _, hev⟩ := step_localSet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 2 by decide, ↓reduceIte] at hev; rw [hl0] at hev
-  have henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+  have henv222 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
     rw [h222]; rfl
   obtain ⟨_, _, _, _, _, _, _, _, _, hp222, _, hc222, ht222, hev⟩ :=
     step_call henv222 decode_chk_decl_addr hev
@@ -1766,7 +1771,7 @@ private theorem eval_env_insert_store_slot
   obtain ⟨_, _, hev⟩ := step_localSet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   simp only [setAt, beq_self_eq_true, ↓reduceIte] at hev
-  have henv223 : envM 223 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := by
+  have henv223 : envM 214 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := by
     rw [h223]; rfl
   obtain ⟨_, _, _, _, _, _, _, _, _, hp223, _, hc223, ht223, hev⟩ :=
     step_call henv223 decode_chk_name_hash hev
@@ -1845,6 +1850,8 @@ theorem eval_chk_add_decl_f3_sound
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (htNoLp : exprHasLpBit m typeE = false)
     (hvInfo : kind ≠ 1 →
       A.exprValid valE ∧ FragmentF3 A valE ∧ exprHasLpBit m valE = false ∧
@@ -1893,24 +1900,24 @@ theorem eval_chk_add_decl_f3_sound
   have hl7 : initLocals [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] 7 = reqProp := rfl
   have henv4 : envM 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
     rw [hext 4 (by decide) (by decide)]; rfl
-  have henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
-    rw [hext 222 (by decide) (by decide)]; rfl
-  have henv226 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } := by
+  have henv222 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+    rw [hext 213 (by decide) (by decide)]; rfl
+  have henv226 : envM 217 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } := by
+    rw [hext 217 (by decide) (by decide)]; rfl
+  have henv227 : envM 218 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_lparams_unique } := by
+    rw [hext 218 (by decide) (by decide)]; rfl
+  have henv229 : envM 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := by
+    rw [hext 220 (by decide) (by decide)]; rfl
+  have henv232 : envM 223 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } := by
+    rw [hext 223 (by decide) (by decide)]; rfl
+  have henv233 : envM 224 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := by
+    rw [hext 224 (by decide) (by decide)]; rfl
+  have henv235 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
     rw [hext 226 (by decide) (by decide)]; rfl
-  have henv227 : envM 227 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_lparams_unique } := by
-    rw [hext 227 (by decide) (by decide)]; rfl
-  have henv229 : envM 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := by
-    rw [hext 229 (by decide) (by decide)]; rfl
-  have henv232 : envM 232 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } := by
-    rw [hext 232 (by decide) (by decide)]; rfl
-  have henv233 : envM 233 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := by
-    rw [hext 233 (by decide) (by decide)]; rfl
-  have henv235 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
-    rw [hext 235 (by decide) (by decide)]; rfl
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
-  have henv256 : envM 256 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_verify_decl_pair } := by
-    rw [hext 256 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
+  have henv256 : envM 247 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_verify_decl_pair } := by
+    rw [hext 247 (by decide) (by decide)]; rfl
   -- Step 1: `$env_find(name)` == 0 -> `VEnv.find? env name = none`
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl1] at hev
   obtain ⟨fcF, _, _, _, resF, _, ccF, _, _, hpF, hccF, hcF, htF, hev⟩ :=
@@ -1981,18 +1988,18 @@ theorem eval_chk_add_decl_f3_sound
   obtain ⟨_, _, hev⟩ := step_i32Ne hev
   have hstep3 : (kind ≠ 1 → (A.denoteExpr valE).isClosed) ∧
       ∃ f3, byteEvalInstrs envM f3
-        [.localGet 2, .localGet 3, .call 227, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 4, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+        [.localGet 2, .localGet 3, .call 218, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 4, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .localGet 0, .i32Const 1, .i32Eq,
          .ifElse .empty
-           [.localGet 4, .call 253, .localSet 8,
+           [.localGet 4, .call 244, .localSet 8,
             .localGet 8, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-            .localGet 8, .call 235, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
-           [.localGet 5, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-            .localGet 5, .localGet 4, .localGet 7, .call 256, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
-         .call 225, .localSet 9,
+            .localGet 8, .call 226, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
+           [.localGet 5, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+            .localGet 5, .localGet 4, .localGet 7, .call 247, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
+         .call 216, .localSet 9,
          .localGet 9, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 9, .call 222, .localSet 10,
+         .localGet 9, .call 213, .localSet 10,
          .localGet 10, .localGet 0, .i32Store 2 0,
          .localGet 10, .localGet 1, .i32Store 2 4,
          .localGet 10, .localGet 2, .i32Store 2 8,
@@ -2000,7 +2007,7 @@ theorem eval_chk_add_decl_f3_sound
          .localGet 10, .localGet 4, .i32Store 2 16,
          .localGet 10, .localGet 5, .i32Store 2 20,
          .localGet 10, .localGet 6, .i32Store 2 24,
-         .localGet 9, .call 233, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 9, .call 224, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .i32Const 60, .i32Load 2 0,
          .ifElse .empty [.i32Const 60, .i32Const 0, .i32Store 2 0, .call 11] [],
          .i32Const 1]
@@ -2122,8 +2129,8 @@ theorem eval_chk_add_decl_f3_sound
     have hok229 : instrsCallsOnly isF1HelperFn
         ([.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [],
           .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ restLpT) = true := by
-      have hv229 : verticalEnv 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
-      exact f1HelperFn_closed 229 _ _ (by rfl) hv229 hdecLpT
+      have hv229 : verticalEnv 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
+      exact f1HelperFn_closed 220 _ _ (by rfl) hv229 hdecLpT
     simp only [List.cons_append, List.nil_append] at hok229
     rw [byteEvalInstrs_f1Helper_to_vertical hext hok229] at hcLpT
     have hl0t : initLocals [typeE, lpsOff, lpsLen] 0 = typeE := rfl
@@ -2168,9 +2175,9 @@ theorem eval_chk_add_decl_f3_sound
       memAgreeOn m m6 0x2C 0x35000000 ∧
       Spec.ValidDecl env d ∧
       byteEvalInstrs envM f6
-        [.call 225, .localSet 9,
+        [.call 216, .localSet 9,
          .localGet 9, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 9, .call 222, .localSet 10,
+         .localGet 9, .call 213, .localSet 10,
          .localGet 10, .localGet 0, .i32Store 2 0,
          .localGet 10, .localGet 1, .i32Store 2 4,
          .localGet 10, .localGet 2, .i32Store 2 8,
@@ -2178,7 +2185,7 @@ theorem eval_chk_add_decl_f3_sound
          .localGet 10, .localGet 4, .i32Store 2 16,
          .localGet 10, .localGet 5, .i32Store 2 20,
          .localGet 10, .localGet 6, .i32Store 2 24,
-         .localGet 9, .call 233, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 9, .call 224, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .i32Const 60, .i32Load 2 0,
          .ifElse .empty [.i32Const 60, .i32Const 0, .i32Store 2 0, .call 11] [],
          .i32Const 1]
@@ -2248,7 +2255,8 @@ theorem eval_chk_add_decl_f3_sound
           have htyV' : AI.exprValid ty0 := by rw [hAIeV]; exact htyV
           rw [hgI] at hcS
           obtain ⟨hgS, hmagS, _, ⟨AS, hASeV, hASeD, hASlV, hASlD⟩, hlvlV, hDefEq⟩ :=
-            ensure_sort_f2_sound hext hc.whnfEval AI htyV' hcS htS hneg
+            ensure_sort_f2_sound hext hc.whnfEval AI htyV'
+              (by rw [hAIeD]; exact htTyWhnf ty0 hTyp htyV) hcS htS hneg
           rw [hAIeD, hAIlD] at hDefEq
           have hTySort : Spec.HasType env [] (A.denoteExpr typeE) (.sort (A.denoteLevel lvl)) :=
             Spec.HasType.conv hTyp hDefEq (Spec.HasType.sort (A.denoteLevel lvl))
@@ -2290,8 +2298,8 @@ theorem eval_chk_add_decl_f3_sound
         have hok229 : instrsCallsOnly isF1HelperFn
             ([.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [],
               .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ restLpV) = true := by
-          have hv229 : verticalEnv 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
-          exact f1HelperFn_closed 229 _ _ (by rfl) hv229 hdecLpV
+          have hv229 : verticalEnv 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
+          exact f1HelperFn_closed 220 _ _ (by rfl) hv229 hdecLpV
         simp only [List.cons_append, List.nil_append] at hok229
         rw [byteEvalInstrs_f1Helper_to_vertical hext hok229] at hcLpV
         have hl0v : initLocals [valE, lpsOff, lpsLen] 0 = valE := rfl
@@ -2356,7 +2364,7 @@ theorem eval_chk_add_decl_f3_sound
         obtain ⟨_, _, hel⟩ := step_ifElse_false_empty hpF hel
         obtain ⟨hcb, rfl⟩ := step_nil hel
         obtain ⟨hgP, hmagP, _, ⟨AP, hAPeV, hAPeD, hAPlV, hAPlD⟩, ⟨lvl, _, hTySort, hPropSort⟩, hValTyp⟩ :=
-          chk_verify_decl_pair_f3_sound hext hc A hdecP htV htF3 hvV hvF3 hnotPair hcP hp0 htP
+          chk_verify_decl_pair_f3_sound hext hc A hdecP htV htF3 htTyWhnf hvV hvF3 hnotPair hcP hp0 htP
         have hValid : Spec.ValidDecl env d := by
           rcases hkind with rfl | rfl | ⟨rfl, rfl⟩
           · exact absurd rfl hk1
@@ -2402,7 +2410,7 @@ theorem eval_chk_add_decl_f3_sound
     · have h01 : (0 : UInt32) = 1 := (by simpa [takeResults] using hstk); cases h01
   · have ht225' : takeResults spec225.numResults resA.stack = some [did] := by rw [hnr1]; exact ht225
     obtain ⟨hdidEq, hdidLt, hgA, hmASize, hmAAgree⟩ :=
-      hc.declAlloc.2 fc225 m6 g spec225 body225 cc225 resA did hsp225 hdec225 hc225 ht225' hdid0
+      hc.declAlloc.2 fc225 m6 g spec225 body225 cc225 resA did hsp225 hdec225 A6.mem_size hgInit hc225 ht225' hdid0
     have hdidF : (boolToU32 (did == 0) != 0) = false := by rw [beq_false_of_ne hdid0]; decide
     obtain ⟨_, _, hev⟩ := step_ifElse_false_empty hdidF hev
     -- Step 8: `addr := $chk_decl_addr(did)` (222) and 7 `i32.store`s at `addr + 0..24`!
@@ -2577,7 +2585,7 @@ theorem eval_chk_add_decl_f3_sound
           exact readU32ListFrom_eq_of_memAgreeOn hagBuf 0 lpsLen.toNat hlo hhi (by decide)
       obtain ⟨hgIns, hmagIns, A2, hA2lV, hA2lD, hA2eV, hA2eD⟩ :=
         eval_env_insert_preserves_arena
-          (hext 4 (by decide) (by decide)) (hext 222 (by decide) (by decide)) (hext 223 (by decide) (by decide))
+          (hext 4 (by decide) (by decide)) (hext 213 (by decide) (by decide)) (hext 214 (by decide) (by decide))
           A6 hdid0 hdidLt hdidFresh6 (by rw [hdNameEq]; exact hfreshName) (by rw [hdNameEq]; exact hnameLt)
           hm1Size hm1Agree hdName
           (by rw [hdLpLen, hdLpsEq]; exact (readU32ListFrom_length m lpsOff 0 lpsLen.toNat).symm)
@@ -2591,7 +2599,7 @@ theorem eval_chk_add_decl_f3_sound
       -- Also extract the exact `store32` slot from `$env_insert` for inductive state preservation!
       obtain ⟨slotStar, hslotStarLe, hstSlotStar⟩ :=
         eval_env_insert_store_slot
-          (hext 4 (by decide) (by decide)) (hext 222 (by decide) (by decide)) (hext 223 (by decide) (by decide))
+          (hext 4 (by decide) (by decide)) (hext 213 (by decide) (by decide)) (hext 214 (by decide) (by decide))
           (by rw [hgA]; simp only [setAt, beq_iff_eq, show (40 : Nat) ≠ 5 by decide, ↓reduceIte]; exact A.env_mask_bound)
           hdName
           (by rw [hgA, hdidEq]; simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact hgCntGt1)
@@ -2707,6 +2715,8 @@ theorem chk_add_decl_f3_sound
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (htNoLp : exprHasLpBit m typeE = false)
     (hvInfo : kind ≠ 1 →
       A.exprValid valE ∧ FragmentF3 A valE ∧ exprHasLpBit m valE = false ∧
@@ -2745,7 +2755,7 @@ theorem chk_add_decl_f3_sound
   obtain ⟨_, st', _, hev, hstk, hg', hm'⟩ := byteExecRaw_inv decode_chk_add_decl hExec
   rw [← hg', ← hm']
   exact eval_chk_add_decl_f3_sound hext hc A hkind hnameLt hgInit hclean60
-    htV htF3 htNoLp hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
+    htV htF3 htTyWhnf htNoLp hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
     hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hev (by simp [hstk, takeResults])
 
 /--
@@ -2762,6 +2772,8 @@ theorem add_axiom_f3_sound
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (htNoLp : exprHasLpBit m typeE = false)
     (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x32800000))
     (hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
@@ -2795,8 +2807,8 @@ theorem add_axiom_f3_sound
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC
@@ -2812,7 +2824,7 @@ theorem add_axiom_f3_sound
   rw [← hg', ← hm']; dsimp only
   obtain ⟨hV, hVE, hgE, _, _, _, _, _, hA'⟩ :=
     eval_chk_add_decl_f3_sound hext hc A (Or.inl rfl) hnameLt hgInit hclean60
-      htV htF3 htNoLp (fun h => absurd rfl h) hlpBuf hAuxDisjExpr hAuxDisjDecl
+      htV htF3 htTyWhnf htNoLp (fun h => absurd rfl h) hlpBuf hAuxDisjExpr hAuxDisjDecl
       hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
   exact ⟨hV, hVE, hgE, hA'⟩
 
@@ -2830,6 +2842,8 @@ theorem add_def_f3_sound
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (htNoLp : exprHasLpBit m typeE = false)
     (hvV : A.exprValid valE) (hvF3 : FragmentF3 A valE)
     (hvNoLp : exprHasLpBit m valE = false)
@@ -2866,8 +2880,8 @@ theorem add_def_f3_sound
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC
@@ -2885,7 +2899,7 @@ theorem add_def_f3_sound
   rw [← hg', ← hm']; dsimp only
   obtain ⟨hV, hVE, hgE, _, _, _, _, _, hA'⟩ :=
     eval_chk_add_decl_f3_sound hext hc A (Or.inr (Or.inl rfl)) hnameLt hgInit hclean60
-      htV htF3 htNoLp (fun _ => ⟨hvV, hvF3, hvNoLp, hnotPair⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
+      htV htF3 htTyWhnf htNoLp (fun _ => ⟨hvV, hvF3, hvNoLp, hnotPair⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
       hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
   exact ⟨hV, hVE, hgE, hA'⟩
 
@@ -2904,6 +2918,8 @@ theorem add_thm_f3_sound
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE) (htF3 : FragmentF3 A typeE)
+    (htTyWhnf : ∀ ty, Spec.HasType env [] (A.denoteExpr typeE) (A.denoteExpr ty) →
+      A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty))
     (htNoLp : exprHasLpBit m typeE = false)
     (hvV : A.exprValid valE) (hvF3 : FragmentF3 A valE)
     (hvNoLp : exprHasLpBit m valE = false)
@@ -2940,8 +2956,8 @@ theorem add_thm_f3_sound
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC
@@ -2958,7 +2974,7 @@ theorem add_thm_f3_sound
   rw [← hg', ← hm']; dsimp only
   obtain ⟨hV, hVE, hgE, _, _, _, _, _, hA'⟩ :=
     eval_chk_add_decl_f3_sound hext hc A (Or.inr (Or.inr ⟨rfl, rfl⟩)) hnameLt hgInit hclean60
-      htV htF3 htNoLp (fun _ => ⟨hvV, hvF3, hvNoLp, hnotPair⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
+      htV htF3 htTyWhnf htNoLp (fun _ => ⟨hvV, hvF3, hvNoLp, hnotPair⟩) hlpBuf hAuxDisjExpr hAuxDisjDecl
       hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hcC htC
   exact ⟨hV, hVE, hgE, hA'⟩
 
@@ -3014,7 +3030,10 @@ inductive ExecDeclSeqF3 (envM : ModuleEnv) :
       (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
       (hnoGrow : ¬(g 40 < (0xFFFFF : UInt32) ∧ g 40 >>> (1 : UInt32) < g 5 + 1))
       (hWf : ∀ (A : ArenaValid m g env []),
-        A.exprValid req.typeE ∧ FragmentF3 A req.typeE ∧ exprHasLpBit m req.typeE = false ∧
+        A.exprValid req.typeE ∧ FragmentF3 A req.typeE ∧
+        (∀ ty, Spec.HasType env [] (A.denoteExpr req.typeE) (A.denoteExpr ty) →
+          A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty)) ∧
+        exprHasLpBit m req.typeE = false ∧
         (req.kind ≠ 1 →
           A.exprValid req.valE ∧ FragmentF3 A req.valE ∧ exprHasLpBit m req.valE = false ∧
           ((A.denoteExpr req.valE).tag ≠ 5 ∨ (A.denoteExpr req.typeE).tag ≠ 6)) ∧
@@ -3041,7 +3060,10 @@ theorem f3KernelState_step
     (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
     (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
     (hWf : ∀ (A : ArenaValid m g env []),
-      A.exprValid req.typeE ∧ FragmentF3 A req.typeE ∧ exprHasLpBit m req.typeE = false ∧
+      A.exprValid req.typeE ∧ FragmentF3 A req.typeE ∧
+      (∀ ty, Spec.HasType env [] (A.denoteExpr req.typeE) (A.denoteExpr ty) →
+        A.exprValid ty → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr ty)) ∧
+      exprHasLpBit m req.typeE = false ∧
       (req.kind ≠ 1 →
         A.exprValid req.valE ∧ FragmentF3 A req.valE ∧ exprHasLpBit m req.valE = false ∧
         ((A.denoteExpr req.valE).tag ≠ 5 ∨ (A.denoteExpr req.typeE).tag ≠ 6)) ∧
@@ -3051,7 +3073,7 @@ theorem f3KernelState_step
       [req.kind, req.name, req.lpsOff, req.lpsLen, req.typeE, req.valE, req.hints, req.reqProp]
       g m = some ([1], g1, m1)) :
     Nonempty (F3KernelState m1 g1 (d :: env)) := by
-  obtain ⟨htV, htF3, htNoLp, hvInfo, hdEq⟩ := hWf S.arena
+  obtain ⟨htV, htF3, htTyWhnf, htNoLp, hvInfo, hdEq⟩ := hWf S.arena
   have hdidFreshSlot : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat → m.read32 (envHtAddr slot) ≠ g 5 := by
     intro slot hs heq
     have hlt := S.hdidLtCnt slot hs
@@ -3059,7 +3081,7 @@ theorem f3KernelState_step
   obtain ⟨hValid, hValidEnv, hg1, hmag, hslotPres, hdeclOther, hnewLpOff, hnewLpLen,
       A1, _, _, hA1eV, hA1eD⟩ :=
     chk_add_decl_f3_sound hext hc S.arena hkind hnameLt S.hgInit S.hclean60
-      htV htF3 htNoLp hvInfo hlpBuf S.hAuxDisjExpr S.hAuxDisjDecl
+      htV htF3 htTyWhnf htNoLp hvInfo hlpBuf S.hAuxDisjExpr S.hAuxDisjDecl
       hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
   subst hdEq
   have hg1_5 : g1 5 = g 5 + 1 := by rw [hg1]; simp [setAt]

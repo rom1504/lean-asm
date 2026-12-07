@@ -47,12 +47,12 @@ open Proofs.DeclAlloc (WhnfFastPath chk_decl_alloc_sound whnf_eval_fast_sound)
 -- =============================================================================
 
 def chkCheckTypePrefix : List Instr :=
-  [.localGet 0, .localGet 1, .call 247, .localSet 7,
+  [.localGet 0, .localGet 1, .call 238, .localSet 7,
    .localGet 7, .i32Eqz,
    .ifElse .empty
-     [.localGet 0, .call 253, .localSet 13,
+     [.localGet 0, .call 244, .localSet 13,
       .localGet 13, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-      .localGet 13, .localGet 1, .call 246, .ret]
+      .localGet 13, .localGet 1, .call 237, .ret]
      []]
 
 set_option maxRecDepth 16384 in
@@ -62,14 +62,14 @@ theorem decode_chk_check_type_prefix :
   ⟨_, rfl⟩
 
 def chkVerifyDeclPairPrefix : List Instr :=
-  [.localGet 0, .localGet 1, .call 247, .localSet 8,
+  [.localGet 0, .localGet 1, .call 238, .localSet 8,
    .localGet 8, .i32Eqz,
    .ifElse .empty
-     [.localGet 1, .call 244, .localSet 13,
+     [.localGet 1, .call 235, .localSet 13,
       .localGet 13, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] [],
       .localGet 2, .localGet 13, .call 32, .i32Eqz, .i32And,
       .ifElse .empty [.i32Const 3, .localGet 1, .localGet 13, .call 4, .i32Const 0, .ret] [],
-      .localGet 0, .localGet 1, .call 255, .ret]
+      .localGet 0, .localGet 1, .call 246, .ret]
      []]
 
 set_option maxRecDepth 16384 in
@@ -85,7 +85,7 @@ theorem decode_chk_verify_decl_pair_prefix :
 /-- `envM` agrees with `verticalEnv` on every function except the 2 `Wasm.Decode`-blocked
     leaf callees (`192 = $whnf_eval` and `225 = $chk_decl_alloc`). -/
 def ExtendsVerticalEnv (envM : ModuleEnv) : Prop :=
-  ∀ fidx : Nat, fidx ≠ 192 → fidx ≠ 225 → envM fidx = verticalEnv fidx
+  ∀ fidx : Nat, fidx ≠ 183 → fidx ≠ 216 → envM fidx = verticalEnv fidx
 
 -- Syntactic check that an instruction (or instruction list) only calls functions satisfying `ok`.
 mutual
@@ -200,9 +200,9 @@ end
 /-- Closed set of pure checker/validator function IDs (none of which touch `192` or `225`). -/
 def isPureCheckFn (fidx : Nat) : Bool :=
   fidx == 4 || fidx == 11 || fidx == 32 || fidx == 49 ||
-  fidx == 215 || fidx == 216 || fidx == 217 || fidx == 218 || fidx == 219 ||
-  fidx == 220 || fidx == 221 || fidx == 222 || fidx == 223 || fidx == 224 ||
-  fidx == 226 || fidx == 227 || fidx == 228 || fidx == 229 || fidx == 232 || fidx == 280
+  fidx == 206 || fidx == 207 || fidx == 208 || fidx == 209 || fidx == 210 ||
+  fidx == 211 || fidx == 212 || fidx == 213 || fidx == 214 || fidx == 215 ||
+  fidx == 217 || fidx == 218 || fidx == 219 || fidx == 220 || fidx == 223 || fidx == 271
 
 set_option maxRecDepth 32768 in
 theorem pureCheckFn_closed :
@@ -230,8 +230,8 @@ theorem byteEvalInstrs_pureCheck_to_vertical {envM : ModuleEnv} (hext : ExtendsV
     byteEvalInstrs envM f body.instrs st = byteEvalInstrs verticalEnv f body.instrs st := by
   have hagree : ∀ idx, isPureCheckFn idx = true → verticalEnv idx = envM idx := by
     intro idx h
-    have h192 : idx ≠ 192 := by intro heq; subst heq; simp [isPureCheckFn] at h
-    have h225 : idx ≠ 225 := by intro heq; subst heq; simp [isPureCheckFn] at h
+    have h192 : idx ≠ 183 := by intro heq; subst heq; simp [isPureCheckFn] at h
+    have h225 : idx ≠ 216 := by intro heq; subst heq; simp [isPureCheckFn] at h
     exact (hext idx h192 h225).symm
   exact (byteEvalInstrs_congr hagree pureCheckFn_closed f body.instrs st
     (pureCheckFn_closed fidx spec body hok hv hdec)).symm
@@ -245,7 +245,7 @@ theorem byteEvalInstrs_pureCheck_to_vertical {envM : ModuleEnv} (hext : ExtendsV
   When `¬(val is Lam ∧ ty is ForallE)`, returns `[0]` with ZERO writes and ZERO global mutations!
 -/
 theorem eval_chk_count_lam_forall_zero
-    {envM : ModuleEnv} (h215 : envM 215 = verticalEnv 215)
+    {envM : ModuleEnv} (h215 : envM 206 = verticalEnv 206)
     {f : Nat} {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx)
     {val ty : UInt32} {c : Control} {st' : ByteState}
@@ -262,7 +262,7 @@ theorem eval_chk_count_lam_forall_zero
   have hl0 : initLocals [val, ty] 0 = val := rfl
   have hl1 : initLocals [val, ty] 1 = ty := rfl
   have hl2 : initLocals [val, ty] 2 = 0 := rfl
-  have henv215 : envM 215 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := by
+  have henv215 : envM 206 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := by
     rw [h215]; rfl
   obtain ⟨_, _, hbody⟩ := step_localGet hbody; rw [hl0] at hbody
   obtain ⟨_, _, _, _, _, _, _, _, _, hp1, _, hc1, ht1, hbody⟩ := step_call henv215 decode_chk_expr_tag hbody
@@ -342,7 +342,7 @@ theorem chk_check_type_f2_sound
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl0] at hev
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl1] at hev
   obtain ⟨_, _, args1, _, resSt1, ret1, _, _, _, hp1, _, hc1, ht1, hev⟩ :=
-    step_call (by rfl : verticalEnv 247 = some _) decode_chk_count_lam_forall hev
+    step_call (by rfl : verticalEnv 238 = some _) decode_chk_count_lam_forall hev
   simp only [popArgs] at hp1
   obtain ⟨hargs1, hcs1⟩ := Prod.mk.inj (Option.some.inj hp1)
   rw [← hargs1] at hc1; rw [← hcs1] at hev
@@ -360,7 +360,7 @@ theorem chk_check_type_f2_sound
   -- Call `$infer_type(val)`
   obtain ⟨appB, lamB, piB, letB, litNatB, litStrB, projB, hdecInf⟩ := decode_infer_type
   obtain ⟨fcI, _, argsI, _, resStI, retI, ccI, _, _, hpI, hccI, hcI, htI, hth⟩ :=
-    step_call (by rfl : verticalEnv 253 = some _) hdecInf hth
+    step_call (by rfl : verticalEnv 244 = some _) hdecInf hth
   simp only [popArgs] at hpI; cases hpI
   simp only [List.nil_append] at hcI
   obtain ⟨ty0, rfl⟩ := takeResults_one_eq_some htI
@@ -396,7 +396,7 @@ theorem chk_check_type_f2_sound
     rw [hl1, htyEq] at hth
     -- Call `$chk_require_def_eq_types(expTy, expTy)` -> returns `[1]`, zero writes!
     obtain ⟨fcD, _, argsD, _, resStD, retD, ccD, _, _, hpD, hccD, hcD, htD, hth⟩ :=
-      step_call (by rfl : verticalEnv 246 = some _) decode_chk_require_def_eq_types hth
+      step_call (by rfl : verticalEnv 237 = some _) decode_chk_require_def_eq_types hth
     simp only [popArgs] at hpD
     obtain ⟨hargsD, hcsD⟩ := Prod.mk.inj (Option.some.inj hpD)
     rw [← hargsD] at hcD; rw [← hcsD] at hth
@@ -432,11 +432,11 @@ theorem chk_check_type_f2_sound
   over `ByteMem` by `whnf_eval_contract_discharged` (ZERO unproven callee hypotheses!).
 -/
 def WhnfEvalContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 192 = some spec → spec.numParams = 2 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 183 = some spec → spec.numParams = 2 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLctx)
     (A : ArenaValid m g env lctx) (e w : UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState),
-    envM 192 = some spec →
+    envM 183 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e →
     WhnfFastPath (A.denoteExpr e) →
@@ -459,10 +459,10 @@ def WhnfEvalContract (envM : ModuleEnv) : Prop :=
 -/
 theorem whnf_eval_contract_discharged : WhnfEvalContract verticalEnv := by
   refine ⟨fun spec hsp => ?_, fun f m g env lctx A e w spec body cc st' hsp hdec heV hfast hev htake _ => ?_⟩
-  · have h192 : verticalEnv 192 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
+  · have h192 : verticalEnv 183 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
     rw [h192] at hsp; cases hsp; exact ⟨rfl, rfl⟩
   · have h123 : verticalEnv 123 = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag } := rfl
-    have h192 : verticalEnv 192 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
+    have h192 : verticalEnv 183 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval } := rfl
     obtain ⟨_, hg, _, hmag1, hmag2, hA', hwV, hdeq⟩ :=
       whnf_eval_fast_sound h123 h192 A hsp hdec heV hfast hev htake
     exact ⟨hg, hmag1, hmag2, hA', hwV, hdeq⟩
@@ -473,10 +473,10 @@ theorem whnf_eval_contract_discharged : WhnfEvalContract verticalEnv := by
   `chk_decl_alloc_contract_discharged` (ZERO unproven callee hypotheses!).
 -/
 def DeclAllocContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 225 = some spec → spec.numParams = 0 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 216 = some spec → spec.numParams = 0 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState) (did : UInt32),
-    envM 225 = some spec →
+    envM 216 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     Kernel.memSizeBytes ≤ m.sizeBytes →
     (1 < (g 5).toNat ∨ g 40 = 65535) →
@@ -497,11 +497,11 @@ def DeclAllocContract (envM : ModuleEnv) : Prop :=
 -/
 theorem chk_decl_alloc_contract_discharged : DeclAllocContract verticalEnv := by
   refine ⟨fun spec hsp => ?_, fun f m g spec body cc st' did hsp hdec hsz hgInit hev htake hne0 => ?_⟩
-  · have h225 : verticalEnv 225 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
+  · have h225 : verticalEnv 216 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
     rw [h225] at hsp; cases hsp; exact ⟨rfl, rfl⟩
   · have h4 : verticalEnv 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := rfl
-    have h222 : verticalEnv 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := rfl
-    have h225 : verticalEnv 225 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
+    have h222 : verticalEnv 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := rfl
+    have h225 : verticalEnv 216 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := rfl
     exact chk_decl_alloc_sound h4 h222 h225 hsp hdec hsz hgInit hev htake hne0
 
 -- =============================================================================
@@ -559,12 +559,12 @@ theorem ensure_sort_f2_sound
   have hl0 : initLocals [e] 0 = e := rfl
   have henv4 : envM 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
     rw [hext 4 (by decide) (by decide)]; rfl
-  have henv196 : envM 196 = some { numParams := 1, numResults := 1, rawBytes := rawBody_whnf } := by
-    rw [hext 196 (by decide) (by decide)]; rfl
-  have henv215 : envM 215 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := by
-    rw [hext 215 (by decide) (by decide)]; rfl
-  have henv216 : envM 216 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_a } := by
-    rw [hext 216 (by decide) (by decide)]; rfl
+  have henv196 : envM 187 = some { numParams := 1, numResults := 1, rawBytes := rawBody_whnf } := by
+    rw [hext 187 (by decide) (by decide)]; rfl
+  have henv215 : envM 206 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := by
+    rw [hext 206 (by decide) (by decide)]; rfl
+  have henv216 : envM 207 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_a } := by
+    rw [hext 207 (by decide) (by decide)]; rfl
   -- `e ≠ 0`
   obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
   obtain ⟨_, _, h⟩ := step_i32Eqz h
@@ -576,7 +576,7 @@ theorem ensure_sort_f2_sound
   simp only [popArgs] at hpW; cases hpW
   simp only [List.nil_append] at hcW
   obtain ⟨w, rfl⟩ := takeResults_one_eq_some htW
-  -- Unpack `$whnf(e)` -> `.call 192`
+  -- Unpack `$whnf(e)` -> `.call 183`
   unfold whnfInstrs at hcW
   obtain ⟨_, _, hcW⟩ := step_localGet hcW
   have hw0 : initLocals [e] 0 = e := rfl
@@ -705,13 +705,13 @@ def isF1HelperId (fidx : Nat) : Bool :=
   fidx == 34 || fidx == 35 || fidx == 43 || fidx == 49 || fidx == 52 || fidx == 55 ||
   fidx == 63 || fidx == 66 || fidx == 72 || fidx == 73 || fidx == 79 || fidx == 80 ||
   fidx == 90 || fidx == 117 || fidx == 121 || fidx == 129 ||
-  fidx == 148 || fidx == 215 || fidx == 216 || fidx == 217 || fidx == 218 || fidx == 219 ||
-  fidx == 220 || fidx == 221 || fidx == 222 || fidx == 223 || fidx == 224 || fidx == 226 ||
-  fidx == 227 || fidx == 228 || fidx == 229 || fidx == 232 || fidx == 233 || fidx == 239 ||
-  fidx == 240 || fidx == 280
+  fidx == 148 || fidx == 206 || fidx == 207 || fidx == 208 || fidx == 209 || fidx == 210 ||
+  fidx == 211 || fidx == 212 || fidx == 213 || fidx == 214 || fidx == 215 || fidx == 217 ||
+  fidx == 218 || fidx == 219 || fidx == 220 || fidx == 223 || fidx == 224 || fidx == 230 ||
+  fidx == 231 || fidx == 271
 
 def isF1HelperFn (fidx : Nat) : Bool :=
-  fidx != 192 && fidx != 225 &&
+  fidx != 183 && fidx != 216 &&
   match verticalEnv fidx with
   | none => true
   | some _ => isF1HelperId fidx
@@ -953,17 +953,17 @@ theorem eval_env_find_readOnly {envM : ModuleEnv} (hext : ExtendsVerticalEnv env
   · have hf : (boolToU32 (decide (st.globals 5 ≤ 1)) != 0) = false := by
       simp [hle, boolToU32]
     obtain ⟨_, _, h⟩ := step_ifElse_false_empty hf h
-    let ok : Nat → Bool := fun id => id == 222 || id == 223
+    let ok : Nat → Bool := fun id => id == 213 || id == 214
     have hcl : ∀ fidx spec body, ok fidx = true → envM fidx = some spec →
         Decode.decodeBody spec.rawBytes = some body → instrsReadOnly ok body.instrs = true := by
       intro fidx spec body hok hsp hdec
       simp only [ok, Bool.or_eq_true, beq_iff_eq] at hok
       rcases hok with rfl | rfl
-      · rw [hext 222 (by decide) (by decide)] at hsp
-        have hv : verticalEnv 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := rfl
+      · rw [hext 213 (by decide) (by decide)] at hsp
+        have hv : verticalEnv 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := rfl
         rw [hv] at hsp; cases hsp; rw [decode_chk_decl_addr] at hdec; cases hdec; rfl
-      · rw [hext 223 (by decide) (by decide)] at hsp
-        have hv : verticalEnv 223 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := rfl
+      · rw [hext 214 (by decide) (by decide)] at hsp
+        have hv : verticalEnv 214 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := rfl
         rw [hv] at hsp; cases hsp; rw [decode_chk_name_hash] at hdec; cases hdec; rfl
     exact byteEvalInstrs_readOnly hcl _ _ _ c st' rfl h
 
@@ -1431,16 +1431,16 @@ theorem eval_infer_type_f1_ext
   -- Split `inferTypePrefix` right after setting local 2 := `chk_expr_tag(e)`!
   let prefHead : List Instr :=
     [.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-     .i32Const 36, .call 7, .localGet 0, .call 215, .localSet 2]
+     .i32Const 36, .call 7, .localGet 0, .call 206, .localSet 2]
   let prefTail : List Instr :=
     [.localGet 2, .i32Const 1, .i32LeU, .ifElse .empty inferTypeFvarBranch [],
      .localGet 0, .call 121, .localSet 1,
-     .localGet 0, .localGet 1, .call 239, .localSet 3,
+     .localGet 0, .localGet 1, .call 230, .localSet 3,
      .localGet 3, .ifElse .empty [.i32Const 40, .call 7, .localGet 3, .ret] [],
-     .localGet 0, .call 216, .localSet 4,
-     .localGet 0, .call 217, .localSet 5,
-     .localGet 0, .call 218, .localSet 6,
-     .localGet 0, .call 219, .localSet 7,
+     .localGet 0, .call 207, .localSet 4,
+     .localGet 0, .call 208, .localSet 5,
+     .localGet 0, .call 209, .localSet 6,
+     .localGet 0, .call 210, .localSet 7,
      .i32Const 0, .localSet 3]
   have hsplit : inferTypePrefix ++ [.block .empty (inferTypeDispatch appB lamB piB letB litNatB litStrB projB)] ++
       inferTypeEpilogue =
@@ -1517,8 +1517,8 @@ theorem eval_infer_type_f1_ext
         cases f5 with | zero => cases h | succ f7 =>
         cases f7 with | zero => simp [byteEvalInstrs, byteEvalInstr] at h | succ f8 =>
         simp only [byteEvalInstrs, byteEvalInstr, hst7l0.1, hst7l0.2] at h ⊢
-        rw [← byteEvalInstr_congr hagree f1HelperFn_closed f8 (.call 215) _ (by rfl)] at h
-        cases h215 : byteEvalInstr verticalEnv f8 (.call 215) _ with
+        rw [← byteEvalInstr_congr hagree f1HelperFn_closed f8 (.call 206) _ (by rfl)] at h
+        cases h215 : byteEvalInstr verticalEnv f8 (.call 206) _ with
         | trap _ => rw [h215] at h; cases h
         | ok c215 st215 =>
           rw [h215] at h
@@ -1530,7 +1530,7 @@ theorem eval_infer_type_f1_ext
               | zero => simp [byteEvalInstr] at h215
               | succ f8' =>
                 simp only [byteEvalInstr] at h215
-                have hsp215 : verticalEnv 215 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := rfl
+                have hsp215 : verticalEnv 206 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_tag } := rfl
                 simp only [hsp215, decode_chk_expr_tag, popArgs, List.nil_append] at h215
                 cases h215e : byteEvalInstrs verticalEnv f8' (exprFieldInstrs 109051904)
                     { locals := initLocals [e], globals := st7.globals, mem := st7.mem, stack := [] } with
@@ -1724,10 +1724,10 @@ theorem chk_infer_sort_f2_sound
     Spec.HasType env lctx (A.denoteExpr e) (.sort (A.denoteLevel lvl)) := by
   unfold chkInferSortInstrs at h
   have hl0 : initLocals [e] 0 = e := rfl
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
-  have henv235 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
-    rw [hext 235 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
+  have henv235 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
+    rw [hext 226 (by decide) (by decide)]; rfl
   obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
   obtain ⟨appB, lamB, piB, letB, litNatB, litStrB, projB, hdecInf⟩ := decode_infer_type
   obtain ⟨_, _, _, _, resI, _, _, _, _, hpI, _, hcI, htI, h⟩ := step_call henv253 hdecInf h
@@ -1800,12 +1800,12 @@ theorem chk_check_type_f2_sound_ext
       A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr ∧
       A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel) ∧
     Spec.HasType env lctx (A.denoteExpr val) (A.denoteExpr expTy) := by
-  have henv247 : envM 247 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
-    rw [hext 247 (by decide) (by decide)]; rfl
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
-  have henv246 : envM 246 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_require_def_eq_types } := by
-    rw [hext 246 (by decide) (by decide)]; rfl
+  have henv247 : envM 238 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
+    rw [hext 238 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
+  have henv246 : envM 237 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_require_def_eq_types } := by
+    rw [hext 237 (by decide) (by decide)]; rfl
   unfold chkCheckTypePrefix at h
   simp only [List.cons_append, List.nil_append] at h
   have hl0 : initLocals [val, expTy] 0 = val := rfl
@@ -1818,7 +1818,7 @@ theorem chk_check_type_f2_sound_ext
   obtain ⟨hargs1, hcs1⟩ := Prod.mk.inj (Option.some.inj hp1)
   rw [← hargs1] at hc1; rw [← hcs1] at h
   simp only [List.nil_append, List.cons_append] at hc1
-  obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero (hext 215 (by decide) (by decide)) A hvV htV hnotPair hc1
+  obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero (hext 206 (by decide) (by decide)) A hvV htV hnotPair hc1
   rw [hstk1] at ht1; simp only [takeResults] at ht1; cases ht1
   rw [hg1, hm1] at h; dsimp only at h
   obtain ⟨_, _, h⟩ := step_localSet h
@@ -1944,12 +1944,12 @@ theorem chk_verify_decl_pair_f2_sound
     rw [hext 4 (by decide) (by decide)]; rfl
   have henv32 : envM 32 = some { numParams := 1, numResults := 1, rawBytes := rawBody_level_is_zero } := by
     rw [hext 32 (by decide) (by decide)]; rfl
-  have henv244 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } := by
-    rw [hext 244 (by decide) (by decide)]; rfl
-  have henv247 : envM 247 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
-    rw [hext 247 (by decide) (by decide)]; rfl
-  have henv255 : envM 255 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_check_type } := by
-    rw [hext 255 (by decide) (by decide)]; rfl
+  have henv244 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } := by
+    rw [hext 235 (by decide) (by decide)]; rfl
+  have henv247 : envM 238 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_count_lam_forall } := by
+    rw [hext 238 (by decide) (by decide)]; rfl
+  have henv255 : envM 246 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_check_type } := by
+    rw [hext 246 (by decide) (by decide)]; rfl
   have hnotPair : (A.denoteExpr val).tag ≠ 5 ∨ (A.denoteExpr ty).tag ≠ 6 := by
     left; rcases hvTag with h1 | h1 | h1 <;> simp [h1]
   unfold chkVerifyDeclPairPrefix at h
@@ -1965,7 +1965,7 @@ theorem chk_verify_decl_pair_f2_sound
   obtain ⟨hargs1, hcs1⟩ := Prod.mk.inj (Option.some.inj hp1)
   rw [← hargs1] at hc1; rw [← hcs1] at h
   simp only [List.nil_append, List.cons_append] at hc1
-  obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero (hext 215 (by decide) (by decide)) A hvV htV hnotPair hc1
+  obtain ⟨_, hstk1, hg1, hm1⟩ := eval_chk_count_lam_forall_zero (hext 206 (by decide) (by decide)) A hvV htV hnotPair hc1
   rw [hstk1] at ht1; simp only [takeResults] at ht1; cases ht1
   rw [hg1, hm1] at h; dsimp only at h
   obtain ⟨_, _, h⟩ := step_localSet h
@@ -2193,7 +2193,7 @@ private theorem eval_env_find_stack_singleton {f : Nat} {m : ByteMem} {g : Nat �
     have hl0 : setAt (initLocals [name]) 1 (g 40) 0 = name := rfl
     rw [hl0] at h
     obtain ⟨_, _, _, _, _, _, _, _, _, hp, _, hcH, htH, h⟩ :=
-      step_call (by rfl : verticalEnv 223 = some _) decode_chk_name_hash h
+      step_call (by rfl : verticalEnv 214 = some _) decode_chk_name_hash h
     simp only [popArgs] at hp; cases hp
     simp only [List.nil_append] at hcH
     obtain ⟨_, hsH, hgH, hmH⟩ := eval_chk_name_hash_any hcH
@@ -2246,7 +2246,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
     obtain ⟨_, _, h⟩ := step_ifElse_false_empty heF h
     obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
     obtain ⟨_, _, _, _, _, _, _, _, _, hp1, _, hc1, ht1, h⟩ :=
-      step_call (by rfl : verticalEnv 220 = some _) decode_chk_expr_loose_bvar h
+      step_call (by rfl : verticalEnv 211 = some _) decode_chk_expr_loose_bvar h
     simp only [popArgs] at hp1; cases hp1; simp only [List.nil_append] at hc1
     obtain ⟨_, hs1, hg1, hm1⟩ := eval_r2_expr_field (off := 24) rfl hc1
     rw [hs1, hl0] at ht1; simp only [takeResults] at ht1; cases ht1
@@ -2257,7 +2257,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
       obtain ⟨_, _, hth⟩ := step_localGet hth
       obtain ⟨_, _, hth⟩ := step_localGet hth
       obtain ⟨_, _, _, _, _, _, _, _, _, hpL, _, hcL, htL, hth⟩ :=
-        step_call (by rfl : verticalEnv 220 = some _) decode_chk_expr_loose_bvar hth
+        step_call (by rfl : verticalEnv 211 = some _) decode_chk_expr_loose_bvar hth
       obtain ⟨_, _, _, _, _, _, _, _, _, hpE, _, hcE, htE, hth⟩ :=
         step_call (by rfl : verticalEnv 4 = some _) decode_set_error hth
       obtain ⟨_, _, hth⟩ := step_i32Const hth
@@ -2275,7 +2275,7 @@ private theorem eval_chk_is_closed_ne0 {f : Nat} {m : ByteMem} {g : Nat → UInt
       obtain ⟨_, _, h⟩ := step_ifElse_false_empty h1F h
       obtain ⟨_, _, h⟩ := step_localGet h; rw [hl0] at h
       obtain ⟨_, _, _, _, _, _, _, _, _, hp2, _, hc2, ht2, h⟩ :=
-        step_call (by rfl : verticalEnv 221 = some _) decode_chk_expr_flags h
+        step_call (by rfl : verticalEnv 212 = some _) decode_chk_expr_flags h
       simp only [popArgs] at hp2; cases hp2; simp only [List.nil_append] at hc2
       obtain ⟨_, hs2, hg2, hm2⟩ := eval_r2_expr_field (off := 28) rfl hc2
       rw [hs2, hl0] at ht2; simp only [takeResults] at ht2; cases ht2
@@ -2369,24 +2369,24 @@ theorem eval_chk_add_decl_f2_sound
   have hl7 : initLocals [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] 7 = reqProp := rfl
   have henv4 : envM 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
     rw [hext 4 (by decide) (by decide)]; rfl
-  have henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
-    rw [hext 222 (by decide) (by decide)]; rfl
-  have henv226 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } := by
+  have henv222 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+    rw [hext 213 (by decide) (by decide)]; rfl
+  have henv226 : envM 217 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } := by
+    rw [hext 217 (by decide) (by decide)]; rfl
+  have henv227 : envM 218 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_lparams_unique } := by
+    rw [hext 218 (by decide) (by decide)]; rfl
+  have henv229 : envM 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := by
+    rw [hext 220 (by decide) (by decide)]; rfl
+  have henv232 : envM 223 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } := by
+    rw [hext 223 (by decide) (by decide)]; rfl
+  have henv233 : envM 224 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := by
+    rw [hext 224 (by decide) (by decide)]; rfl
+  have henv235 : envM 226 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
     rw [hext 226 (by decide) (by decide)]; rfl
-  have henv227 : envM 227 = some { numParams := 2, numResults := 1, rawBytes := rawBody_chk_lparams_unique } := by
-    rw [hext 227 (by decide) (by decide)]; rfl
-  have henv229 : envM 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := by
-    rw [hext 229 (by decide) (by decide)]; rfl
-  have henv232 : envM 232 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } := by
-    rw [hext 232 (by decide) (by decide)]; rfl
-  have henv233 : envM 233 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := by
-    rw [hext 233 (by decide) (by decide)]; rfl
-  have henv235 : envM 235 = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
-    rw [hext 235 (by decide) (by decide)]; rfl
-  have henv253 : envM 253 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext 253 (by decide) (by decide)]; rfl
-  have henv256 : envM 256 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_verify_decl_pair } := by
-    rw [hext 256 (by decide) (by decide)]; rfl
+  have henv253 : envM 244 = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
+    rw [hext 244 (by decide) (by decide)]; rfl
+  have henv256 : envM 247 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_verify_decl_pair } := by
+    rw [hext 247 (by decide) (by decide)]; rfl
   -- Step 1: `$env_find(name)` == 0 -> `VEnv.find? env name = none`
   obtain ⟨_, _, hev⟩ := step_localGet hev; rw [hl1] at hev
   obtain ⟨fcF, _, _, _, resF, _, ccF, _, _, hpF, hccF, hcF, htF, hev⟩ :=
@@ -2457,18 +2457,18 @@ theorem eval_chk_add_decl_f2_sound
   obtain ⟨_, _, hev⟩ := step_i32Ne hev
   have hstep3 : (kind ≠ 1 → (A.denoteExpr valE).isClosed) ∧
       ∃ f3, byteEvalInstrs envM f3
-        [.localGet 2, .localGet 3, .call 227, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 4, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+        [.localGet 2, .localGet 3, .call 218, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 4, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .localGet 0, .i32Const 1, .i32Eq,
          .ifElse .empty
-           [.localGet 4, .call 253, .localSet 8,
+           [.localGet 4, .call 244, .localSet 8,
             .localGet 8, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-            .localGet 8, .call 235, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
-           [.localGet 5, .localGet 2, .localGet 3, .call 229, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-            .localGet 5, .localGet 4, .localGet 7, .call 256, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
-         .call 225, .localSet 9,
+            .localGet 8, .call 226, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] []]
+           [.localGet 5, .localGet 2, .localGet 3, .call 220, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+            .localGet 5, .localGet 4, .localGet 7, .call 247, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] []],
+         .call 216, .localSet 9,
          .localGet 9, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 9, .call 222, .localSet 10,
+         .localGet 9, .call 213, .localSet 10,
          .localGet 10, .localGet 0, .i32Store 2 0,
          .localGet 10, .localGet 1, .i32Store 2 4,
          .localGet 10, .localGet 2, .i32Store 2 8,
@@ -2476,7 +2476,7 @@ theorem eval_chk_add_decl_f2_sound
          .localGet 10, .localGet 4, .i32Store 2 16,
          .localGet 10, .localGet 5, .i32Store 2 20,
          .localGet 10, .localGet 6, .i32Store 2 24,
-         .localGet 9, .call 233, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 9, .call 224, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .i32Const 60, .i32Load 2 0,
          .ifElse .empty [.i32Const 60, .i32Const 0, .i32Store 2 0, .call 11] [],
          .i32Const 1]
@@ -2609,8 +2609,8 @@ theorem eval_chk_add_decl_f2_sound
     have hok229 : instrsCallsOnly isF1HelperFn
         ([.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [],
           .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ restLpT) = true := by
-      have hv229 : verticalEnv 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
-      exact f1HelperFn_closed 229 _ _ (by rfl) hv229 hdecLpT
+      have hv229 : verticalEnv 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
+      exact f1HelperFn_closed 220 _ _ (by rfl) hv229 hdecLpT
     simp only [List.cons_append, List.nil_append] at hok229
     rw [byteEvalInstrs_f1Helper_to_vertical hext hok229] at hcLpT
     have hl0t : initLocals [typeE, lpsOff, lpsLen] 0 = typeE := rfl
@@ -2655,9 +2655,9 @@ theorem eval_chk_add_decl_f2_sound
       memAgreeOn m m6 0x2C 0x35000000 ∧
       Spec.ValidDecl env d ∧
       byteEvalInstrs envM f6
-        [.call 225, .localSet 9,
+        [.call 216, .localSet 9,
          .localGet 9, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-         .localGet 9, .call 222, .localSet 10,
+         .localGet 9, .call 213, .localSet 10,
          .localGet 10, .localGet 0, .i32Store 2 0,
          .localGet 10, .localGet 1, .i32Store 2 4,
          .localGet 10, .localGet 2, .i32Store 2 8,
@@ -2665,7 +2665,7 @@ theorem eval_chk_add_decl_f2_sound
          .localGet 10, .localGet 4, .i32Store 2 16,
          .localGet 10, .localGet 5, .i32Store 2 20,
          .localGet 10, .localGet 6, .i32Store 2 24,
-         .localGet 9, .call 233, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
+         .localGet 9, .call 224, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
          .i32Const 60, .i32Load 2 0,
          .ifElse .empty [.i32Const 60, .i32Const 0, .i32Store 2 0, .call 11] [],
          .i32Const 1]
@@ -2778,8 +2778,8 @@ theorem eval_chk_add_decl_f2_sound
         have hok229 : instrsCallsOnly isF1HelperFn
             ([.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] [],
               .localGet 0, .call 49, .i32Eqz, .ifElse .empty [.i32Const 1, .ret] []] ++ restLpV) = true := by
-          have hv229 : verticalEnv 229 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
-          exact f1HelperFn_closed 229 _ _ (by rfl) hv229 hdecLpV
+          have hv229 : verticalEnv 220 = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := rfl
+          exact f1HelperFn_closed 220 _ _ (by rfl) hv229 hdecLpV
         simp only [List.cons_append, List.nil_append] at hok229
         rw [byteEvalInstrs_f1Helper_to_vertical hext hok229] at hcLpV
         have hl0v : initLocals [valE, lpsOff, lpsLen] 0 = valE := rfl
@@ -3065,7 +3065,7 @@ theorem eval_chk_add_decl_f2_sound
           exact readU32ListFrom_eq_of_memAgreeOn hagBuf 0 lpsLen.toNat hlo hhi (by decide)
       obtain ⟨hgIns, hmagIns, A2, hA2lV, hA2lD, hA2eV, hA2eD⟩ :=
         eval_env_insert_preserves_arena
-          (hext 4 (by decide) (by decide)) (hext 222 (by decide) (by decide)) (hext 223 (by decide) (by decide))
+          (hext 4 (by decide) (by decide)) (hext 213 (by decide) (by decide)) (hext 214 (by decide) (by decide))
           A6 hdid0 hdidLt hdidFresh6 (by rw [hdNameEq]; exact hfreshName) (by rw [hdNameEq]; exact hnameLt)
           hm1Size hm1Agree hdName
           (by rw [hdLpLen, hdLpsEq]; exact (readU32ListFrom_length m lpsOff 0 lpsLen.toNat).symm)
@@ -3210,8 +3210,8 @@ theorem add_axiom_f2_sound
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC
@@ -3285,8 +3285,8 @@ theorem add_def_f2_sound
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC
@@ -3362,8 +3362,8 @@ theorem add_thm_f2_sound
   obtain ⟨_, _, hev⟩ := step_localGet hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
   obtain ⟨_, _, hev⟩ := step_i32Const hev
-  have henv257 : envM 257 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
-    rw [hext 257 (by decide) (by decide)]; rfl
+  have henv257 : envM 248 = some { numParams := 8, numResults := 1, rawBytes := rawBody_chk_add_decl } := by
+    rw [hext 248 (by decide) (by decide)]; rfl
   obtain ⟨fc, _, args, _, resC, retC, ccC, _, _, hpC, hccC, hcC, htC, hev⟩ :=
     step_call henv257 decode_chk_add_decl hev
   simp only [popArgs] at hpC

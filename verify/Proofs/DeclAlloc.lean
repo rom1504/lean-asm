@@ -29,7 +29,7 @@ def chkDeclAllocInstrs : List Instr := [
   .localGet 0, .i32Const 524287, .i32GeU,
   .ifElse .empty [.i32Const 1, .localGet 0, .i32Const 0, .call 4, .i32Const 0, .ret] [],
   .localGet 0, .i32Const 1, .i32Add, .globalSet 5,
-  .localGet 0, .call 222, .localSet 1,
+  .localGet 0, .call 213, .localSet 1,
   .localGet 1, .i32Const 0, .i32Const 64, .memoryFill,
   .localGet 0
 ]
@@ -117,7 +117,7 @@ private theorem setAt_eq_self (g : Nat → UInt32) (idx : Nat) (v : UInt32) (h :
 -/
 theorem chk_decl_alloc_triple {envM : ModuleEnv}
     (henv4 : envM 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error })
-    (henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr })
+    (henv213 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr })
     (g : Nat → UInt32) (m : ByteMem)
     (hsz : Kernel.memSizeBytes ≤ m.sizeBytes)
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535) :
@@ -152,7 +152,7 @@ theorem chk_decl_alloc_triple {envM : ModuleEnv}
     rw [hset40]
     have hdidLt : (g 5).toNat < declMaxEntries := by
       unfold declMaxEntries; rw [hg1]; decide
-    wasm_call henv222 decode_chk_decl_addr (chk_decl_addr_triple envM (g 5) (setAt g 5 (g 5 + 1)) m)
+    wasm_call henv213 decode_chk_decl_addr (chk_decl_addr_triple envM (g 5) (setAt g 5 (g 5 + 1)) m)
     · rfl
     · rintro st1 ⟨hstk1, hg1', hm1⟩
       rw [hstk1, hg1', hm1]
@@ -190,7 +190,7 @@ theorem chk_decl_alloc_triple {envM : ModuleEnv}
       have h524 : (524287 : UInt32).toNat = 524287 := by decide
       change ¬((524287 : UInt32).toNat ≤ (g 5).toNat) at hlt'
       omega
-    wasm_call henv222 decode_chk_decl_addr (chk_decl_addr_triple envM (g 5) (setAt g 5 (g 5 + 1)) m)
+    wasm_call henv213 decode_chk_decl_addr (chk_decl_addr_triple envM (g 5) (setAt g 5 (g 5 + 1)) m)
     · rfl
     · rintro st1 ⟨hstk1, hg1', hm1⟩
       rw [hstk1, hg1', hm1]
@@ -210,11 +210,11 @@ theorem chk_decl_alloc_triple {envM : ModuleEnv}
 -/
 theorem chk_decl_alloc_sound {envM : ModuleEnv}
     (henv4 : envM 4 = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error })
-    (henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr })
-    (henv225 : envM 225 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc })
+    (henv213 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr })
+    (henv216 : envM 216 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc })
     {f : Nat} {m : ByteMem} {g : Nat → UInt32} {spec : FuncSpec} {body : FuncBody}
     {cc : Control} {st' : ByteState} {did : UInt32}
-    (hsp : envM 225 = some spec)
+    (hsp : envM 216 = some spec)
     (hdec : Decode.decodeBody spec.rawBytes = some body)
     (hsz : Kernel.memSizeBytes ≤ m.sizeBytes)
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
@@ -228,9 +228,9 @@ theorem chk_decl_alloc_sound {envM : ModuleEnv}
     st'.mem.sizeBytes = m.sizeBytes ∧
     (∀ a : UInt32, a.toNat < (declAddr did).toNat ∨ (declAddr did).toNat + 64 ≤ a.toNat →
       st'.mem.read8 a = m.read8 a) := by
-  rw [henv225] at hsp; cases hsp
+  rw [henv216] at hsp; cases hsp
   rw [decode_chk_decl_alloc] at hdec; cases hdec
-  have hpost := (chk_decl_alloc_triple henv4 henv222 g m hsz hgInit).partial_sound rfl hev
+  have hpost := (chk_decl_alloc_triple henv4 henv213 g m hsz hgInit).partial_sound rfl hev
   obtain ⟨_, did', hstk', hcase⟩ := hpost
   rw [hstk'] at htake
   simp only [takeResults, Option.some.injEq, List.cons.injEq, and_true] at htake
@@ -404,11 +404,11 @@ theorem whnf_eval_fast_triple {envM : ModuleEnv}
 -/
 theorem whnf_eval_fast_sound {envM : ModuleEnv}
     (henv123 : envM 123 = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag })
-    (henv192 : envM 192 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval })
+    (henv183 : envM 183 = some { numParams := 2, numResults := 1, rawBytes := rawBody_whnf_eval })
     {f : Nat} {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx) {e w : UInt32} {spec : FuncSpec} {body : FuncBody}
     {cc : Control} {st' : ByteState}
-    (hsp : envM 192 = some spec)
+    (hsp : envM 183 = some spec)
     (hdec : Decode.decodeBody spec.rawBytes = some body)
     (heV : A.exprValid e)
     (hfast : WhnfFastPath (A.denoteExpr e))
@@ -425,7 +425,7 @@ theorem whnf_eval_fast_sound {envM : ModuleEnv}
       A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel) ∧
     A.exprValid w ∧
     Spec.IsDefEq env lctx (A.denoteExpr e) (A.denoteExpr w) := by
-  rw [henv192] at hsp; cases hsp
+  rw [henv183] at hsp; cases hsp
   have hpost := (whnf_eval_fast_triple henv123 A heV hfast hdec).partial_sound rfl hev
   obtain ⟨_, hstk', hg', hm'⟩ := hpost
   rw [hstk'] at htake

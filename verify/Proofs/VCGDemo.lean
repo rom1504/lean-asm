@@ -295,14 +295,14 @@ theorem aux_alloc_preserves_canaries (count_u32 : UInt32) :
 --   Compare: 108 lines manual in `Proofs/VerticalLeaf.lean` → ~32 lines via `wasm_vcg` + `wasm_call`!
 -- =============================================================================
 
-/-- Minimal `ModuleEnv` for `$chk_is_closed` and its 3 direct callees (`4`, `220`, `221`),
+/-- Minimal `ModuleEnv` for `$chk_is_closed` and its 3 direct callees (`4`, `211`, `212`),
     populated with exact raw bytecodes from `Generated.Vertical`. -/
 def chkClosedEnv : ModuleEnv := fun fidx =>
   if fidx == 4 then
     some { numParams := 3, numResults := 0, rawBytes := Generated.Vertical.rawBody_set_error }
-  else if fidx == 220 then
+  else if fidx == 211 then
     some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_expr_loose_bvar }
-  else if fidx == 221 then
+  else if fidx == 212 then
     some { numParams := 1, numResults := 1, rawBytes := Generated.Vertical.rawBody_chk_expr_flags }
   else
     none
@@ -324,9 +324,9 @@ theorem decode_chk_expr_flags :
 def chkIsClosedInstrs : List Instr :=
   [ .localGet 0, .i32Eqz,
     .ifElse .empty [.i32Const 12, .i32Const 0, .i32Const 0, .call 4, .i32Const 0, .ret] [],
-    .localGet 0, .call 220,
-    .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 220, .call 4, .i32Const 0, .ret] [],
-    .localGet 0, .call 221, .i32Const 1, .i32And,
+    .localGet 0, .call 211,
+    .ifElse .empty [.i32Const 7, .localGet 0, .localGet 0, .call 211, .call 4, .i32Const 0, .ret] [],
+    .localGet 0, .call 212, .i32Const 1, .i32And,
     .ifElse .empty [.i32Const 7, .localGet 0, .i32Const 1, .call 4, .i32Const 0, .ret] [],
     .i32Const 1 ]
 
@@ -376,7 +376,7 @@ theorem chk_is_closed_triple (e : UInt32) (g : Nat → UInt32) (m : ByteMem)
   · -- Branch 2: `e ≠ 0` → `call $chk_expr_loose_bvar(e)`
     rename_i hne0
     have henz : (e != 0) = true := by simp [bne, hne0]
-    wasm_call (by rfl : chkClosedEnv 220 = some _) decode_chk_expr_loose_bvar
+    wasm_call (by rfl : chkClosedEnv 211 = some _) decode_chk_expr_loose_bvar
       (expr_field_triple chkClosedEnv 0x06800018 e g m hlb)
     · rfl
     · intro _ ⟨hstk, hg, hm⟩; refine ⟨[lb], by simp [hstk, takeResults, lb], ?_⟩
@@ -385,7 +385,7 @@ theorem chk_is_closed_triple (e : UInt32) (g : Nat → UInt32) (m : ByteMem)
         rename_i hlb_nz
         have hlb_eq0 : (lb == 0) = false := by
           cases h : (lb == 0) <;> simp [bne, h] at hlb_nz ⊢
-        wasm_call (by rfl : chkClosedEnv 220 = some _) decode_chk_expr_loose_bvar
+        wasm_call (by rfl : chkClosedEnv 211 = some _) decode_chk_expr_loose_bvar
           (expr_field_triple chkClosedEnv 0x06800018 e g m hlb)
         · rfl
         · intro _ ⟨hstk2, hg2, hm2⟩; refine ⟨[lb], by simp [hstk2, takeResults, lb], ?_⟩
@@ -399,7 +399,7 @@ theorem chk_is_closed_triple (e : UInt32) (g : Nat → UInt32) (m : ByteMem)
         rename_i hlb_z
         have hlb_eq0 : (lb == 0) = true := by
           cases h : (lb == 0) <;> simp [bne, h] at hlb_z ⊢
-        wasm_call (by rfl : chkClosedEnv 221 = some _) decode_chk_expr_flags
+        wasm_call (by rfl : chkClosedEnv 212 = some _) decode_chk_expr_flags
           (expr_field_triple chkClosedEnv 0x0680001C e g m hfl)
         · rfl
         · intro _ ⟨hstk3, hg3, hm3⟩; refine ⟨[fl], by simp [hstk3, takeResults, fl], ?_⟩

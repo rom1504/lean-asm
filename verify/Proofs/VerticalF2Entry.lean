@@ -250,7 +250,7 @@ theorem r2_inst_rev_closed_bvar0_sound
   - `g' = g`!
 -/
 theorem eval_env_insert_loop
-    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 222 = verticalEnv 222)
+    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 213 = verticalEnv 213)
     {f : Nat} {did dname mask startSlot : UInt32} {g : Nat → UInt32} {m : ByteMem}
     (_hstartLe : startSlot.toNat ≤ mask.toNat) (hmaskLe : mask.toNat ≤ 0x1FFFFF)
     {k : Nat} {locals : Nat → UInt32} {c : Control} {st' : ByteState} {res : UInt32}
@@ -335,7 +335,7 @@ theorem eval_env_insert_loop
         obtain ⟨_, _, hbody⟩ := step_ifElse_false_empty hcondF hbody
         obtain ⟨_, _, hbody⟩ := step_localGet hbody
         simp only [setAt, beq_self_eq_true, ↓reduceIte] at hbody
-        have henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+        have henv222 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
           rw [h222]; rfl
         obtain ⟨_, _, _, _, _, _, _, _, _, hp222, _, hc222, ht222, hbody⟩ :=
           step_call henv222 decode_chk_decl_addr hbody
@@ -432,7 +432,7 @@ theorem eval_env_insert_loop
   with the exact same `lvlValid`, `denoteLevel`, `exprValid`, `denoteExpr`!
 -/
 theorem eval_env_insert_preserves_arena
-    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 222 = verticalEnv 222) (h223 : envM 223 = verticalEnv 223)
+    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 213 = verticalEnv 213) (h223 : envM 214 = verticalEnv 214)
     {f : Nat} {m m1 : ByteMem} {g g1 : Nat → UInt32} {env : VEnv}
     (A : ArenaValid m g env [])
     {did : UInt32} {d : VDecl}
@@ -515,7 +515,7 @@ theorem eval_env_insert_preserves_arena
   obtain ⟨_, _, hev⟩ := step_localSet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   simp only [setAt, beq_iff_eq, show (0 : Nat) ≠ 2 by decide, ↓reduceIte] at hev; rw [hl0] at hev
-  have henv222 : envM 222 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+  have henv222 : envM 213 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
     rw [h222]; rfl
   obtain ⟨_, _, _, _, _, _, _, _, _, hp222, _, hc222, ht222, hev⟩ :=
     step_call henv222 decode_chk_decl_addr hev
@@ -532,7 +532,7 @@ theorem eval_env_insert_preserves_arena
   obtain ⟨_, _, hev⟩ := step_localSet hev
   obtain ⟨_, _, hev⟩ := step_localGet hev
   simp only [setAt, beq_self_eq_true, ↓reduceIte] at hev
-  have henv223 : envM 223 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := by
+  have henv223 : envM 214 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_name_hash } := by
     rw [h223]; rfl
   obtain ⟨_, _, _, _, _, _, _, _, _, hp223, _, hc223, ht223, hev⟩ :=
     step_call henv223 decode_chk_name_hash hev
@@ -1027,7 +1027,7 @@ theorem eval_env_insert_preserves_arena
 
 /-- `byteExecRaw` wrapper for `eval_env_insert_preserves_arena`. -/
 theorem env_insert_preserves_arena
-    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 222 = verticalEnv 222) (h223 : envM 223 = verticalEnv 223)
+    {envM : ModuleEnv} (h4 : envM 4 = verticalEnv 4) (h222 : envM 213 = verticalEnv 213) (h223 : envM 214 = verticalEnv 214)
     {f : Nat} {m m1 m2 : ByteMem} {g g1 g2 : Nat → UInt32} {env : VEnv}
     (A : ArenaValid m g env [])
     {did : UInt32} {d : VDecl}

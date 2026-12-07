@@ -3,23 +3,23 @@
   Extracted raw Wasm32 bytecode for `Expr` arena accessors & substitution proofs
   (`Proofs.ExprCore`, `Proofs.SubstSound`).
   Source binary: `build/lean_kernel_wasi.wasm`
-  SHA-256: `eec4f0dfa41df818e47ee7ffd1ac9439d7f500231e71432108b6d0b8f9086676`
+  SHA-256: `00140e69d5d352ca170d5bd9209e6d50fdc4433171322b5abfda029c59c4d4fa`
 -/
 
 namespace Generated.ExprSubst
 
-def WASM_SHA256 : String := "eec4f0dfa41df818e47ee7ffd1ac9439d7f500231e71432108b6d0b8f9086676"
+def WASM_SHA256 : String := "00140e69d5d352ca170d5bd9209e6d50fdc4433171322b5abfda029c59c4d4fa"
 def wasmSha256 : String := WASM_SHA256
 
 namespace FuncId
-  def chk_expr_tag : Nat := 215
-  def chk_expr_a : Nat := 216
-  def chk_expr_b : Nat := 217
-  def chk_expr_c : Nat := 218
-  def chk_expr_d : Nat := 219
-  def chk_expr_loose_bvar : Nat := 220
-  def chk_expr_flags : Nat := 221
-  def chk_is_closed : Nat := 226
+  def chk_expr_tag : Nat := 206
+  def chk_expr_a : Nat := 207
+  def chk_expr_b : Nat := 208
+  def chk_expr_c : Nat := 209
+  def chk_expr_d : Nat := 210
+  def chk_expr_loose_bvar : Nat := 211
+  def chk_expr_flags : Nat := 212
+  def chk_is_closed : Nat := 217
   def r2_expr_tag : Nat := 123
   def r2_expr_a : Nat := 124
   def r2_expr_b : Nat := 125
@@ -47,54 +47,54 @@ namespace FuncId
   def r2_abstract_range_rec : Nat := 135
 end FuncId
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_tag` (func idx 215, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_tag` (func idx 206, 16 bytes). -/
 def rawBody_chk_expr_tag : List UInt8 := [
   0x00, 0x41, 0x80, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_a` (func idx 216, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_a` (func idx 207, 16 bytes). -/
 def rawBody_chk_expr_a : List UInt8 := [
   0x00, 0x41, 0x84, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_b` (func idx 217, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_b` (func idx 208, 16 bytes). -/
 def rawBody_chk_expr_b : List UInt8 := [
   0x00, 0x41, 0x88, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_c` (func idx 218, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_c` (func idx 209, 16 bytes). -/
 def rawBody_chk_expr_c : List UInt8 := [
   0x00, 0x41, 0x8c, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_d` (func idx 219, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_d` (func idx 210, 16 bytes). -/
 def rawBody_chk_expr_d : List UInt8 := [
   0x00, 0x41, 0x90, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_loose_bvar` (func idx 220, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_loose_bvar` (func idx 211, 16 bytes). -/
 def rawBody_chk_expr_loose_bvar : List UInt8 := [
   0x00, 0x41, 0x98, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_expr_flags` (func idx 221, 16 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_expr_flags` (func idx 212, 16 bytes). -/
 def rawBody_chk_expr_flags : List UInt8 := [
   0x00, 0x41, 0x9c, 0x80, 0x80, 0x34, 0x20, 0x00, 0x41, 0x05, 0x74, 0x6a,
   0x28, 0x02, 0x00, 0x0b
 ]
 
-/-- Exact raw Wasm32 bytecode of `$chk_is_closed` (func idx 226, 65 bytes). -/
+/-- Exact raw Wasm32 bytecode of `$chk_is_closed` (func idx 217, 65 bytes). -/
 def rawBody_chk_is_closed : List UInt8 := [
   0x00, 0x20, 0x00, 0x45, 0x04, 0x40, 0x41, 0x0c, 0x41, 0x00, 0x41, 0x00,
-  0x10, 0x04, 0x41, 0x00, 0x0f, 0x0b, 0x20, 0x00, 0x10, 0xdc, 0x01, 0x04,
-  0x40, 0x41, 0x07, 0x20, 0x00, 0x20, 0x00, 0x10, 0xdc, 0x01, 0x10, 0x04,
-  0x41, 0x00, 0x0f, 0x0b, 0x20, 0x00, 0x10, 0xdd, 0x01, 0x41, 0x01, 0x71,
+  0x10, 0x04, 0x41, 0x00, 0x0f, 0x0b, 0x20, 0x00, 0x10, 0xd3, 0x01, 0x04,
+  0x40, 0x41, 0x07, 0x20, 0x00, 0x20, 0x00, 0x10, 0xd3, 0x01, 0x10, 0x04,
+  0x41, 0x00, 0x0f, 0x0b, 0x20, 0x00, 0x10, 0xd4, 0x01, 0x41, 0x01, 0x71,
   0x04, 0x40, 0x41, 0x07, 0x20, 0x00, 0x41, 0x01, 0x10, 0x04, 0x41, 0x00,
   0x0f, 0x0b, 0x41, 0x01, 0x0b
 ]

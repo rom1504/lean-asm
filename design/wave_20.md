@@ -1,0 +1,15 @@
+# Wave 20 Design: 3-Track Core Dependent Type Theory Soundness (Init → AddDecl* → ValidEnv), 2.5+ GB Frontier, Pure x86_64 Clean Sweep, Simplification & Asm Lab 6
+
+**Base commit**: `3ff41cb` (Wave 19 complete)
+
+## 7 Parallel Tracks (Zero File Overlap)
+- **Track 1 (Formal — Zero-Contract Wasm Semantics, `L0` & `P0`)**: Extend `Wasm.Syntax`/`Decode`/`Eval`/`Hoare`/`VCG` over `ByteMem` with `memory.fill`, core `i64` ops, and `call_indirect`; discharge BOTH `DeclAllocContract` AND `WhnfEvalContract` from real bytecode via `wasm_vcg`; close `LevelOrder` (`L0`) and discharge `$env_find` in `ParAcyclicity` (`P0`).
+- **Track 2 (Formal — Full Recursive Substitution & Arena Allocation `A0` + `E1`)**: Prove full recursive `$expr_instantiate1`, `$r2_inst_rev_closed_rec`, `$expr_abstract1`, `$expr_lift_bvars`, and nontrivial `$expr_subst_levels` (`n > 0`, `has_lp = true`) on arbitrary Expr DAGs + Subst Cache epoch soundness; prove `$expr_alloc_node`, `$expr_intern` (miss), and `$expr_mk_*` preserve `ArenaValid` (`A0` + `E1` `DISCHARGED`).
+- **Track 3 (Formal — Core Dependent Type Theory End-to-End F3: `Init → AddDecl* → ValidEnv`)**: Using `Wasm.Hoare` + `wasm_vcg`, widen `VerticalSoundnessF2` → `VerticalSoundnessF3` on actual Wasm acceptance entry points (`$infer_type` on `Lam`/`ForallE`/`App`/`LetE`/`Const`/`Sort`/`FVar`/`MData`, `$whnf` beta/zeta/delta, `$is_def_eq` structural/proofIrrel/eta, inductive multi-decl `Init → AddDecl* → ValidEnv` theorem), and close `S0` Lean4Lean parity gaps (`eta`, `proofIrrel`, `litNat`/`litStr`).
+- **Track 4 (Speed & Scale — `lean-asm-wasm2c` 2.5+ GB Mathlib Frontier & Sub-11.5s `Bochner`)**: Reclaim `~192 MiB` from `0x48000000..0x53FFFFFF` (`38.5M → 44.5M+` live Exprs), export & pass a real **2.5+ GB Mathlib corpus**, and push `Bochner < 11.5 s` / `Deriv < 8.2 s`.
+- **Track 5 (Pure `x86_64` — 100% Clean Sweep Over `nano-lean 4t` Including 1.96 GB `Bochner < 14.5 s`)**: Port Lab 5's `SSE4.2 crc32q` + `SSE2` 32B equality (`2.3×`), AOT direct-threaded hot reductions (`2.0×`), and Wave 19's L2 `TRANS_HT` + direct transient `expr_mk_app` + non-App-only `EXPR_HT` into `x86_64/00..04`.
+- **Track 6 (Simplification & TCB Reduction)**: Cut `-600+ LOC` across `wat/` (`.wasm < 110 KiB`), `native/wasi_shim.c`, and `x86_64/` in cleanly separated commits while preserving speed and 28/28 conformance.
+- **Track 7 (Hand-Written `x86_64` Assembly Opportunity Lab 6)**: Build `x86_64/gold_lab6.s` + `design/wave20_opportunities.md` prototyping 16B hot-cold split `Expr` arena on real Mathlib DAG distributions, `clone(CLONE_VM)` TLS worker pool with lock-free guided work-stealing over 2–4 GiB arena, branchless/SIMD `Level` normalization, and streaming Phase 1 `read()`+`SSSE3` overlap.
+
+## Mandatory Final Merge Gate
+After merging all 7 tracks into `main`, freeze the final executables, re-run unified `verify/extract_all.py`, and pass strengthened **`make gate`** (`wasi aot native x86` + `check_sync.py` + `0 sorry` + `lake build` + `check_axioms.py` strict allowlist + `28/28` arena + `6/6` differential).

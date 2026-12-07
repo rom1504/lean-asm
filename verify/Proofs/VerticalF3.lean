@@ -34,44 +34,44 @@ open VerticalSoundness Proofs.VerticalF2 Proofs.VerticalF2Entry VerticalSoundnes
 -- =============================================================================
 
 def isDefEqInstrs : List Instr :=
-  [.localGet 0, .localGet 1, .i32Const 0, .call 214]
+  [.localGet 0, .localGet 1, .i32Const 0, .call 205]
 
 theorem decode_is_def_eq :
     Decode.decodeBody rawBody_is_def_eq = some ⟨0, isDefEqInstrs⟩ := rfl
 
 def isDefEqTypesInstrs : List Instr :=
-  [.localGet 0, .localGet 1, .i32Const 1, .call 214]
+  [.localGet 0, .localGet 1, .i32Const 1, .call 205]
 
 theorem decode_is_def_eq_types :
     Decode.decodeBody rawBody_is_def_eq_types = some ⟨0, isDefEqTypesInstrs⟩ := rfl
 
 def chkInferLamInstrs : List Instr :=
-  [.localGet 0, .i32Const 0, .call 249]
+  [.localGet 0, .i32Const 0, .call 240]
 
 theorem decode_chk_infer_lam :
     Decode.decodeBody rawBody_chk_infer_lam = some ⟨0, chkInferLamInstrs⟩ := rfl
 
 def chkInferForallInstrs : List Instr :=
-  [.localGet 0, .i32Const 1, .call 249]
+  [.localGet 0, .i32Const 1, .call 240]
 
 theorem decode_chk_infer_forall :
     Decode.decodeBody rawBody_chk_infer_forall = some ⟨0, chkInferForallInstrs⟩ := rfl
 
 def inferTypeAppBranch : List Instr :=
-  [.localGet 0, .call 243, .ret]
+  [.localGet 0, .call 234, .ret]
 
 def inferTypeLamBranch : List Instr :=
-  [.localGet 0, .call 250, .localSet 3,
+  [.localGet 0, .call 241, .localSet 3,
    .localGet 3, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .br 1]
 
 def inferTypePiBranch : List Instr :=
-  [.localGet 0, .call 251, .localSet 3,
+  [.localGet 0, .call 242, .localSet 3,
    .localGet 3, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .br 1]
 
 def inferTypeLetBranch : List Instr :=
-  [.localGet 0, .call 252, .localSet 3,
+  [.localGet 0, .call 243, .localSet 3,
    .localGet 3, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .br 1]
 
@@ -114,8 +114,8 @@ theorem chk_inst_if_loose_zero_triple (envM : ModuleEnv)
       chkInstIfLooseInstrs
       (FuncPost (fun st' => st'.globals = g ∧ st'.mem = m ∧ st'.stack = [e])) := by
   rintro _ rfl
-  have hspec220 : envM 220 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_loose_bvar } := by
-    rw [hext 220 (by decide) (by decide)]; rfl
+  have hspec220 : envM 211 = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_expr_loose_bvar } := by
+    rw [hext 211 (by decide) (by decide)]; rfl
   have htriple220 : WasmTriple envM
       (fun st => st = ⟨initLocals [e], g, m, []⟩)
       (exprFieldInstrs 0x06800018)
@@ -232,11 +232,11 @@ theorem r2_def_eq_leaf_bvar_vcg_sound {envM : ModuleEnv} (hext : ExtendsVertical
   preserved and `Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)`.
 -/
 def DefEqCachedContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 214 = some spec → spec.numParams = 3 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 205 = some spec → spec.numParams = 3 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLctx)
     (A : ArenaValid m g env lctx) (e1 e2 isType r : UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState),
-    envM 214 = some spec →
+    envM 205 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e1 → A.exprValid e2 →
     byteEvalInstrs envM f body.instrs
@@ -257,11 +257,11 @@ def DefEqCachedContract (envM : ModuleEnv) : Prop :=
   `ArenaValid` is preserved, `A.exprValid ty`, and `Spec.HasType env lctx (denoteExpr e) (denoteExpr ty)`.
 -/
 def InferAppContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 243 = some spec → spec.numParams = 1 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 234 = some spec → spec.numParams = 1 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLctx)
     (A : ArenaValid m g env lctx) (e ty : UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState),
-    envM 243 = some spec →
+    envM 234 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e → (A.denoteExpr e).tag = 4 →
     byteEvalInstrs envM f body.instrs
@@ -285,11 +285,11 @@ def InferAppContract (envM : ModuleEnv) : Prop :=
   `ArenaValid` is preserved, `A.exprValid ty`, and `Spec.HasType env lctx (denoteExpr e) (denoteExpr ty)`.
 -/
 def InferBinderContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 249 = some spec → spec.numParams = 2 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 240 = some spec → spec.numParams = 2 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLctx)
     (A : ArenaValid m g env lctx) (e isForall ty : UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState),
-    envM 249 = some spec →
+    envM 240 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e →
     ((isForall = 0 ∧ (A.denoteExpr e).tag = 5) ∨ (isForall = 1 ∧ (A.denoteExpr e).tag = 6)) →
@@ -313,11 +313,11 @@ def InferBinderContract (envM : ModuleEnv) : Prop :=
   `ArenaValid` is preserved, `A.exprValid ty`, and `Spec.HasType env lctx (denoteExpr e) (denoteExpr ty)`.
 -/
 def InferLetContract (envM : ModuleEnv) : Prop :=
-  (∀ spec, envM 252 = some spec → spec.numParams = 1 ∧ spec.numResults = 1) ∧
+  (∀ spec, envM 243 = some spec → spec.numParams = 1 ∧ spec.numResults = 1) ∧
   (∀ (f : Nat) (m : ByteMem) (g : Nat → UInt32) (env : VEnv) (lctx : VLctx)
     (A : ArenaValid m g env lctx) (e ty : UInt32) (spec : FuncSpec) (body : FuncBody)
     (cc : Control) (st' : ByteState),
-    envM 252 = some spec →
+    envM 243 = some spec →
     Decode.decodeBody spec.rawBytes = some body →
     A.exprValid e → (A.denoteExpr e).tag = 7 →
     byteEvalInstrs envM f body.instrs
@@ -550,7 +550,7 @@ theorem FragmentF3.weakenEnv {m1 m2 : ByteMem} {g1 g2 : Nat → UInt32}
 theorem eval_whnf_f3_sound {envM : ModuleEnv} (hwhnf : WhnfEvalContract envM)
     {f : Nat} {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A : ArenaValid m g env lctx) {e w : UInt32} {cc : Control} {st' : ByteState}
-    (heV : A.exprValid e)
+    (heV : A.exprValid e) (heFast : Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr e))
     (hev : byteEvalInstrs envM f whnfInstrs
       { locals := initLocals [e], globals := g, mem := m, stack := [] } = .ok cc st')
     (htake : takeResults 1 st'.stack = some [w]) (hw0 : w ≠ 0) :
@@ -581,15 +581,16 @@ theorem eval_whnf_f3_sound {envM : ModuleEnv} (hwhnf : WhnfEvalContract envM)
   have hreq : r0 = w := (List.cons.inj (Option.some.inj htake)).1
   subst hreq
   simp only [List.nil_append, List.cons_append] at hc
-  exact hwhnf.2 fc m g env lctx A e r0 spec body cc1 resSt henv hdec heV hc
+  exact hwhnf.2 fc m g env lctx A e r0 spec body cc1 resSt henv hdec heV heFast hc
     (by rw [hnr]; exact ht) hw0
 
 /-- **Flagship Theorem F3-1 (`whnf_f3_sound`)**:
-    Executing real extracted Wasm32 `$whnf` (func 196, `rawBody_whnf`) on a valid expression `e`
+    Executing real extracted Wasm32 `$whnf` (func 187, `rawBody_whnf`) on a valid expression `e`
     returning `w ≠ 0` preserves `ArenaValid` AND proves `Spec.IsDefEq env lctx (denoteExpr e) (denoteExpr w)`. -/
 theorem whnf_f3_sound {envM : ModuleEnv} (hwhnf : WhnfEvalContract envM)
     {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv} {lctx : VLctx}
-    (A : ArenaValid m g env lctx) {e w : UInt32} (heV : A.exprValid e) (hw0 : w ≠ 0)
+    (A : ArenaValid m g env lctx) {e w : UInt32} (heV : A.exprValid e)
+    (heFast : Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr e)) (hw0 : w ≠ 0)
     (hExec : byteExecRaw envM f rawBody_whnf [e] g m = some ([w], g', m')) :
     g' = g ∧
     memAgreeOn m m' 0x2C 0x35000000 ∧
@@ -601,7 +602,7 @@ theorem whnf_f3_sound {envM : ModuleEnv} (hwhnf : WhnfEvalContract envM)
     Spec.IsDefEq env lctx (A.denoteExpr e) (A.denoteExpr w) := by
   obtain ⟨_, st', _, hev, hstk, hg', hm'⟩ := byteExecRaw_inv decode_whnf hExec
   rw [← hg', ← hm']
-  exact eval_whnf_f3_sound hwhnf A heV hev (by simp [hstk, takeResults]) hw0
+  exact eval_whnf_f3_sound hwhnf A heV heFast hev (by simp [hstk, takeResults]) hw0
 
 /-- F3 WHNF reduction soundness bundle: beta `(λ : A, b) a ↦ b[0 := a]`, zeta `let`,
     `MData` strip, and delta unfolding of `Def`s all preserve `Spec.IsDefEq`. -/
@@ -799,8 +800,8 @@ theorem eval_chk_require_def_eq_types_f3 {envM : ModuleEnv}
     obtain ⟨_, _, hth⟩ := step_localGet hth
     obtain ⟨_, _, hth⟩ := step_localGet hth
     rw [hl.1, hl.2] at hth
-    have henv213 : envM 213 = some { numParams := 2, numResults := 1, rawBytes := rawBody_is_def_eq_types } := by
-      rw [hext 213 (by decide) (by decide)]; rfl
+    have henv213 : envM 204 = some { numParams := 2, numResults := 1, rawBytes := rawBody_is_def_eq_types } := by
+      rw [hext 204 (by decide) (by decide)]; rfl
     obtain ⟨fcD, _, argsD, _, resStD, retD, ccD, _, _, hpD, _, hcD, htD, hth⟩ :=
       step_call henv213 decode_is_def_eq_types hth
     simp only [popArgs] at hpD

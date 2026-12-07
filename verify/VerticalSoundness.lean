@@ -34,7 +34,7 @@ open Proofs.VerticalCore Proofs.ByteSteps Proofs.VerticalLeaf Proofs.VerticalMid
 def inferTypeOnlyInstrs : List Instr :=
   [.globalGet 41, .localSet 1,
    .i32Const 1, .globalSet 41,
-   .localGet 0, .call 253, .localSet 2,
+   .localGet 0, .call 244, .localSet 2,
    .localGet 1, .globalSet 41,
    .localGet 2]
 
@@ -42,7 +42,7 @@ theorem decode_infer_type_only :
     Decode.decodeBody rawBody_infer_type_only = some ⟨2, inferTypeOnlyInstrs⟩ := rfl
 
 def inferTypeFvarBranch : List Instr :=
-  [.localGet 0, .call 216, .localSet 4,
+  [.localGet 0, .call 207, .localSet 4,
    .localGet 2, .i32Eqz,
    .ifElse .empty [.i32Const 7, .localGet 0, .localGet 4, .call 4, .i32Const 0, .ret] [],
    .localGet 4, .i32Eqz, .localGet 4, .globalGet 6, .i32GtU, .i32Or,
@@ -53,10 +53,10 @@ def inferTypeSortBranch : List Instr :=
   [.localGet 4, .call 30, .call 66, .localSet 3, .br 1]
 
 def inferTypeConstBranch : List Instr :=
-  [.localGet 4, .call 232, .localSet 8,
+  [.localGet 4, .call 223, .localSet 8,
    .localGet 8, .i32Eqz,
    .ifElse .empty [.i32Const 2, .localGet 4, .localGet 0, .call 4, .i32Const 0, .ret] [],
-   .localGet 8, .call 222, .localSet 9,
+   .localGet 8, .call 213, .localSet 9,
    .localGet 6, .localGet 9, .i32Load 2 12, .i32Ne,
    .ifElse .empty [.i32Const 6, .localGet 4, .localGet 6, .call 4, .i32Const 0, .ret] [],
    .localGet 6,
@@ -67,7 +67,7 @@ def inferTypeConstBranch : List Instr :=
    .br 1]
 
 def inferTypeMdataBranch : List Instr :=
-  [.localGet 4, .call 253, .localSet 3,
+  [.localGet 4, .call 244, .localSet 3,
    .localGet 3, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .br 1]
 
@@ -75,21 +75,21 @@ def inferTypeEpilogue : List Instr :=
   [.localGet 3, .i32Const 0, .i32Ne,
    .localGet 1, .i32Eqz,
    .call 117, .localGet 1, .i32Eq, .i32Or, .i32And,
-   .ifElse .empty [.localGet 0, .localGet 1, .localGet 3, .call 240] [],
+   .ifElse .empty [.localGet 0, .localGet 1, .localGet 3, .call 231] [],
    .localGet 3]
 
 def inferTypePrefix : List Instr :=
   [.localGet 0, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
    .i32Const 36, .call 7,
-   .localGet 0, .call 215, .localSet 2,
+   .localGet 0, .call 206, .localSet 2,
    .localGet 2, .i32Const 1, .i32LeU, .ifElse .empty inferTypeFvarBranch [],
    .localGet 0, .call 121, .localSet 1,
-   .localGet 0, .localGet 1, .call 239, .localSet 3,
+   .localGet 0, .localGet 1, .call 230, .localSet 3,
    .localGet 3, .ifElse .empty [.i32Const 40, .call 7, .localGet 3, .ret] [],
-   .localGet 0, .call 216, .localSet 4,
-   .localGet 0, .call 217, .localSet 5,
-   .localGet 0, .call 218, .localSet 6,
-   .localGet 0, .call 219, .localSet 7,
+   .localGet 0, .call 207, .localSet 4,
+   .localGet 0, .call 208, .localSet 5,
+   .localGet 0, .call 209, .localSet 6,
+   .localGet 0, .call 210, .localSet 7,
    .i32Const 0, .localSet 3]
 
 def inferTypeDispatch (appB lamB piB letB litNatB litStrB projB : List Instr) : List Instr :=
@@ -365,7 +365,7 @@ theorem eval_infer_type_epilogue {fuel : Nat} {m : ByteMem} {g : Nat → UInt32}
     obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl1] at hb0
     obtain ⟨fb0, _, hb0⟩ := step_localGet hb0; rw [hl3] at hb0
     obtain ⟨_, fb0, _, _, _, _, _, _, _, hpop232, _, hev232, htake232, hb0⟩ :=
-      step_call (show verticalEnv 240 = some _ from rfl) decode_chk_infer_cache_put hb0
+      step_call (show verticalEnv 231 = some _ from rfl) decode_chk_infer_cache_put hb0
     simp only [popArgs] at hpop232; cases hpop232
     obtain ⟨_, hs232, hg232, hagLo, hagHi, A', hA'eV, hA'eD, hA'lV, hA'lD⟩ :=
       eval_chk_infer_cache_put_sound A hresV htyp hev232
@@ -485,7 +485,7 @@ theorem eval_infer_type_f1
   -- 3. `tag = chk_expr_tag(e)`
   obtain ⟨fuel, hlt6, hev⟩ := step_localGet hev; rw [hl0_init] at hev
   obtain ⟨_, fuel, _, _, _, _, _, _, hlt7, hpop202, _, hev202, htake202, hev⟩ :=
-    step_call (show verticalEnv 215 = some _ from rfl) decode_chk_expr_tag hev
+    step_call (show verticalEnv 206 = some _ from rfl) decode_chk_expr_tag hev
   simp only [popArgs] at hpop202; cases hpop202
   obtain ⟨_, hs202, hg202, hm202⟩ := eval_exprField (off := 0) rfl hev202
   rw [UInt32.add_zero] at hs202
@@ -511,7 +511,7 @@ theorem eval_infer_type_f1
     unfold inferTypeFvarBranch at hb1
     obtain ⟨fb1, _, hb1⟩ := step_localGet hb1; rw [hl2_0] at hb1
     obtain ⟨_, fb1, _, _, _, _, _, _, _, hpop203, _, hev203, htake203, hb1⟩ :=
-      step_call (show verticalEnv 216 = some _ from rfl) decode_chk_expr_a hb1
+      step_call (show verticalEnv 207 = some _ from rfl) decode_chk_expr_a hb1
     simp only [popArgs] at hpop203; cases hpop203
     obtain ⟨_, hs203, hg203, hm203⟩ := eval_exprField (off := 4) rfl hev203
     rw [hs203] at htake203; simp only [takeResults] at htake203; cases htake203
@@ -634,7 +634,7 @@ theorem eval_infer_type_f1
     rw [hl1_0] at hev
     obtain ⟨fuel, hlt22, hev⟩ := step_localGet hev; rw [hl1_1] at hev
     obtain ⟨_, fuel, _, _, _, _, _, _, hlt23, hpop231, _, hev231, htake231, hev⟩ :=
-      step_call (show verticalEnv 239 = some _ from rfl) decode_chk_infer_cache_get hev
+      step_call (show verticalEnv 230 = some _ from rfl) decode_chk_infer_cache_get hev
     simp only [popArgs] at hpop231; cases hpop231
     obtain ⟨_, hg231, hm231, cached, hs231, hcacheSound⟩ :=
       eval_chk_infer_cache_get_sound A1 heV rfl hev231
@@ -686,7 +686,7 @@ theorem eval_infer_type_f1
       -- Extract a (203), b (204), c (205), d (206), set res = 0
       obtain ⟨fuel, hlt27, hev⟩ := step_localGet hev; rw [hl3_0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, hlt28, hpop203, _, hev203, htake203, hev⟩ :=
-        step_call (show verticalEnv 216 = some _ from rfl) decode_chk_expr_a hev
+        step_call (show verticalEnv 207 = some _ from rfl) decode_chk_expr_a hev
       simp only [popArgs] at hpop203; cases hpop203
       obtain ⟨_, hs203, hg203, hm203⟩ := eval_exprField (off := 4) rfl hev203
       rw [hs203] at htake203; simp only [takeResults] at htake203; cases htake203
@@ -696,7 +696,7 @@ theorem eval_infer_type_f1
       have hl4_0 : setAt loc3 4 (m1.read32 (exprAddr e + 4)) 0 = e := rfl
       rw [hl4_0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, hlt31, hpop204, _, hev204, htake204, hev⟩ :=
-        step_call (show verticalEnv 217 = some _ from rfl) decode_chk_expr_b hev
+        step_call (show verticalEnv 208 = some _ from rfl) decode_chk_expr_b hev
       simp only [popArgs] at hpop204; cases hpop204
       obtain ⟨_, hs204, hg204, hm204⟩ := eval_exprField (off := 8) rfl hev204
       rw [hs204] at htake204; simp only [takeResults] at htake204; cases htake204
@@ -706,7 +706,7 @@ theorem eval_infer_type_f1
       have hl5_0 : setAt (setAt loc3 4 (m1.read32 (exprAddr e + 4))) 5 (m1.read32 (exprAddr e + 8)) 0 = e := rfl
       rw [hl5_0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, hlt34, hpop205, _, hev205, htake205, hev⟩ :=
-        step_call (show verticalEnv 218 = some _ from rfl) decode_chk_expr_c hev
+        step_call (show verticalEnv 209 = some _ from rfl) decode_chk_expr_c hev
       simp only [popArgs] at hpop205; cases hpop205
       obtain ⟨_, hs205, hg205, hm205⟩ := eval_exprField (off := 12) rfl hev205
       rw [hs205] at htake205; simp only [takeResults] at htake205; cases htake205
@@ -717,7 +717,7 @@ theorem eval_infer_type_f1
           (m1.read32 (exprAddr e + 8))) 6 (m1.read32 (exprAddr e + 12)) 0 = e := rfl
       rw [hl6_0] at hev
       obtain ⟨_, fuel, _, _, _, _, _, _, hlt37, hpop206, _, hev206, htake206, hev⟩ :=
-        step_call (show verticalEnv 219 = some _ from rfl) decode_chk_expr_d hev
+        step_call (show verticalEnv 210 = some _ from rfl) decode_chk_expr_d hev
       simp only [popArgs] at hpop206; cases hpop206
       obtain ⟨_, hs206, hg206, hm206⟩ := eval_exprField (off := 16) rfl hev206
       rw [hs206] at htake206; simp only [takeResults] at htake206; cases htake206
@@ -824,7 +824,7 @@ theorem eval_infer_type_f1
         unfold inferTypeConstBranch at hbC
         obtain ⟨fbC, _, hbC⟩ := step_localGet hbC; rw [hlD_4] at hbC
         obtain ⟨_, fbC, _, _, _, _, _, _, _, hpop224, _, hev224, htake224, hbC⟩ :=
-          step_call (show verticalEnv 232 = some _ from rfl) decode_env_find hbC
+          step_call (show verticalEnv 223 = some _ from rfl) decode_env_find hbC
         simp only [popArgs] at hpop224; cases hpop224
         obtain ⟨did, rfl⟩ := takeResults_one_eq_some htake224
         simp only [List.cons_append, List.nil_append] at hbC
@@ -864,7 +864,7 @@ theorem eval_infer_type_f1
           have hbC := ifElse_normal_cont hcbE1 hcontE1
           obtain ⟨fbC, _, hbC⟩ := step_localGet hbC; rw [hldid] at hbC
           obtain ⟨_, fbC, _, _, _, _, _, _, _, hpop209, _, hev209, htake209, hbC⟩ :=
-            step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hbC
+            step_call (show verticalEnv 213 = some _ from rfl) decode_chk_decl_addr hbC
           simp only [popArgs] at hpop209; cases hpop209
           obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
           rw [hs209] at htake209; simp only [takeResults] at htake209; cases htake209
@@ -981,7 +981,7 @@ theorem eval_infer_type_f1
         unfold inferTypeConstBranch at hbC
         obtain ⟨fbC, _, hbC⟩ := step_localGet hbC; rw [hlD_4] at hbC
         obtain ⟨_, fbC, _, _, _, _, _, _, _, hpop224, _, hev224, htake224, hbC⟩ :=
-          step_call (show verticalEnv 232 = some _ from rfl) decode_env_find hbC
+          step_call (show verticalEnv 223 = some _ from rfl) decode_env_find hbC
         simp only [popArgs] at hpop224; cases hpop224
         obtain ⟨did, rfl⟩ := takeResults_one_eq_some htake224
         simp only [List.cons_append, List.nil_append] at hbC
@@ -1021,7 +1021,7 @@ theorem eval_infer_type_f1
           have hbC := ifElse_normal_cont hcbE1 hcontE1
           obtain ⟨fbC, _, hbC⟩ := step_localGet hbC; rw [hldid] at hbC
           obtain ⟨_, fbC, _, _, _, _, _, _, _, hpop209, _, hev209, htake209, hbC⟩ :=
-            step_call (show verticalEnv 222 = some _ from rfl) decode_chk_decl_addr hbC
+            step_call (show verticalEnv 213 = some _ from rfl) decode_chk_decl_addr hbC
           simp only [popArgs] at hpop209; cases hpop209
           obtain ⟨_, hs209, hg209, hm209⟩ := eval_chk_decl_addr hev209
           rw [hs209] at htake209; simp only [takeResults] at htake209; cases htake209
@@ -1203,7 +1203,7 @@ theorem eval_infer_type_f1
         unfold inferTypeMdataBranch at hbM
         obtain ⟨fbM, hltM5, hbM⟩ := step_localGet hbM; rw [hlD_4] at hbM
         obtain ⟨frec, fbM, _, _, stRec, retRec, _, hltRec, _, hpop245, _, hev245, htake245, hbM⟩ :=
-          step_call (show verticalEnv 253 = some _ from rfl) hdec hbM
+          step_call (show verticalEnv 244 = some _ from rfl) hdec hbM
         simp only [popArgs] at hpop245; cases hpop245
         obtain ⟨rTy, rfl⟩ := takeResults_one_eq_some htake245
         simp only [List.cons_append, List.nil_append] at hbM
@@ -1337,7 +1337,7 @@ theorem infer_type_only_f1_sound {fuel : Nat} {m m' : ByteMem} {g g' : Nat → U
   rw [hl0] at hev
   obtain ⟨appB, lamB, piB, letB, litNatB, litStrB, projB, hdec245⟩ := decode_infer_type
   obtain ⟨f245, fuel, _, _, st245, ret245, _, _, _, hpop245, _, hev245, htake245, hev⟩ :=
-    step_call (show verticalEnv 253 = some _ from rfl) hdec245 hev
+    step_call (show verticalEnv 244 = some _ from rfl) hdec245 hev
   simp only [popArgs] at hpop245; cases hpop245
   obtain ⟨ty', rfl⟩ := takeResults_one_eq_some htake245
   simp only [List.cons_append, List.nil_append] at hev
