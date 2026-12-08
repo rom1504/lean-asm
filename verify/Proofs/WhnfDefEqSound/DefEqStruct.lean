@@ -538,11 +538,11 @@ theorem r2_is_def_eq_spine_app1_triple {envM : ModuleEnv} (H : DefEqSpineEnv env
 theorem r2_is_def_eq_binding_same_body_sound
     {env : VEnv} {lctx : VLctx} {n1 n2 : VName} {d1 d2 bd : VExpr} {bi1 bi2 : UInt32}
     (hdom : Spec.IsDefEq env lctx d1 d2)
-    (hfresh : ∃ fid : VName, VLctx.find? lctx fid = none) :
+    (hfresh : ∃ fid : VName, VLctx.find? lctx fid = none ∧ bd.occursFVar fid = false) :
     Spec.IsDefEq env lctx (.lam n1 d1 bd bi1) (.lam n2 d2 bd bi2) ∧
     Spec.IsDefEq env lctx (.forallE n1 d1 bd bi1) (.forallE n2 d2 bd bi2) :=
-  let ⟨_, hfid⟩ := hfresh
-  ⟨Spec.IsDefEq.lam hdom hfid (Spec.IsDefEq.refl _),
-   Spec.IsDefEq.forallE hdom hfid (Spec.IsDefEq.refl _)⟩
+  let ⟨_, hfid, hbdF⟩ := hfresh
+  ⟨Spec.IsDefEq.lam hdom hfid hbdF hbdF (Spec.IsDefEq.refl _),
+   Spec.IsDefEq.forallE hdom hfid hbdF hbdF (Spec.IsDefEq.refl _)⟩
 
 end Proofs.WhnfDefEqSound

@@ -4,6 +4,8 @@ import Wasm.Eval
 import Wasm.SymExec
 import Wasm.Hoare
 import Wasm.VCG
+import Wasm.TypedEval
+import Wasm.TypedBridge
 import Generated.KernelBytes
 import Kernel
 import Proofs.SetError
@@ -35,6 +37,10 @@ import Proofs.DeclAlloc
 import VerticalSoundnessF2
 import Proofs.VerticalF3
 import VerticalSoundnessF3
+import Proofs.SubstAbstract
+import Proofs.InferAppBinder
+import Proofs.WhnfDefEqSound
+import Proofs.KernelWitness
 import Proofs.VCGDemo
 
 /-!

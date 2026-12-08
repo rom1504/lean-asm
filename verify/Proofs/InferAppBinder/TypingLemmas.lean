@@ -30,12 +30,14 @@ theorem HasType.forallE_of_equiv_one {env : VEnv} {lctx : VLctx}
     {n : VName} {dom body : VExpr} {bi : UInt32} {l1 l2 : VLevel} {fid : VName}
     (hdom : HasType env lctx dom (.sort l1))
     (hfresh : VLctx.find? lctx fid = none)
+    (hdomF : dom.occursFVar fid = false)
+    (hbodyF : body.occursFVar fid = false)
     (hbody : HasType env ({ fvarId := fid, type := dom, val? := none } :: lctx)
       (body.instantiate1 (.fvar fid)) (.sort l2))
     (h1 : l1.isEquiv (.succ .zero)) :
     HasType env lctx (.forallE n dom body bi) (.sort l2) :=
   HasType.conv
-    (HasType.forallE hdom hfresh hbody)
+    (HasType.forallE hdom hfresh hdomF hbodyF hbody)
     (IsDefEq.sort (VLevel.imax_equiv_right_of_one h1))
     (HasType.sort l2)
 

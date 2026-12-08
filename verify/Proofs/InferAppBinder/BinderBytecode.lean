@@ -60,7 +60,8 @@ theorem chk_infer_binder_pwp
     (hSpLo : 0x3B000000 ≤ (g 10).toNat)
     (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
     (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32)
-    (hInferOnly : isForall = 0 → g 41 = 0) :
+    (hInferOnly : isForall = 0 → g 41 = 0)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false) :
     PWP env chkInferBinderInstrs ⟨initLocals [e, isForall], g, m, []⟩
       (fun c st' => (c = .normal ∨ c = .ret) →
         ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
@@ -342,7 +343,11 @@ theorem chk_infer_binder_pwp
                 rw [hAReD] at hEqN
                 exact HasType.conv hBodyHasTy hEqN (HasType.sort _)
               exact HasType.forallE_spine_sound n.toNat (g 6).toNat bs lctx (A.denoteExpr (locC 5))
-                us (AES.denoteLevel vId) vOut hbsLen husL (by omega) hDomU hBodySort hImEqv
+                us (AES.denoteLevel vId) vOut hbsLen husL (by omega)
+                (fun k hk => by
+                  have hF := hFreshFVar (UInt32.ofNat ((g 6).toNat + 1 + k)) (by rw [ofNat_toNat_lt (by omega)]; omega)
+                  rw [hWrap] at hF; simpa [hFTrue] using hF)
+                hDomU hBodySort hImEqv
           · -- Lam branch (lines 92–104)
             intro hNotF
             have hF0 : isForall = 0 := by simp [setAt, hl1D] at hNotF; exact hNotF
@@ -382,7 +387,11 @@ theorem chk_infer_binder_pwp
             simp only [setAt, beq_self_eq_true, ↓reduceIte, hAReD] at hresDU
             rw [hresDU]
             exact HasType.lam_spine_sound n.toNat (g 6).toNat bs lctx (A.denoteExpr (locC 5))
-              (AInf.denoteExpr bodyTy) hbsLen (by omega) hbodyTyLbr hDomsD hBodyHasTy
+              (AInf.denoteExpr bodyTy) hbsLen (by omega) hbodyTyLbr
+              (fun k hk => by
+                have hF := hFreshFVar (UInt32.ofNat ((g 6).toNat + 1 + k)) (by rw [ofNat_toNat_lt (by omega)]; omega)
+                rw [hWrap] at hF; simpa [hF0b] using hF)
+              hDomsD hBodyHasTy
 
 /-- **Flagship Real-Bytecode Theorem for `$chk_infer_lam` (func 241, `spec_241`)**:
     Discharges `$chk_infer_lam` directly from `decode_spec_241` via `chk_infer_binder_pwp`. -/
@@ -393,7 +402,8 @@ theorem chk_infer_lam_pwp
     (heV : A.exprValid e) (hSz : sizeOf (A.denoteExpr e) < 2 ^ 28)
     (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
     (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32)
-    (hInferOnly : g 41 = 0) :
+    (hInferOnly : g 41 = 0)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false) :
     PWP env chkInferLamInstrs ⟨initLocals [e], g, m, []⟩
       (fun c st' => (c = .normal ∨ c = .ret) →
         ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
@@ -406,7 +416,7 @@ theorem chk_infer_lam_pwp
       ∃ A' : ArenaValid m' g' envV lctx, ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
         HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty)) e
     ⟨spec_240, ⟨14, chkInferBinderInstrs⟩, hEnv240, decode_spec_240, rfl, rfl,
-      chk_infer_binder_pwp O A hInv e 0 heV hSz hSpLo hSpHi hLctxRoom (fun _ => hInferOnly)⟩
+      chk_infer_binder_pwp O A hInv e 0 heV hSz hSpLo hSpHi hLctxRoom (fun _ => hInferOnly) hFreshFVar⟩
 
 /-- **Flagship Real-Bytecode Theorem for `$chk_infer_forall` (func 242, `spec_242`)**:
     Discharges `$chk_infer_forall` directly from `decode_spec_242` via `chk_infer_binder_pwp`. -/
@@ -416,7 +426,8 @@ theorem chk_infer_forall_pwp
     {m g} (A : ArenaValid m g envV lctx) (hInv : O.inv A) (e : UInt32)
     (heV : A.exprValid e) (hSz : sizeOf (A.denoteExpr e) < 2 ^ 28)
     (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
-    (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32) :
+    (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false) :
     PWP env chkInferForallInstrs ⟨initLocals [e], g, m, []⟩
       (fun c st' => (c = .normal ∨ c = .ret) →
         ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
@@ -429,6 +440,6 @@ theorem chk_infer_forall_pwp
       ∃ A' : ArenaValid m' g' envV lctx, ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
         HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty)) e
     ⟨spec_240, ⟨14, chkInferBinderInstrs⟩, hEnv240, decode_spec_240, rfl, rfl,
-      chk_infer_binder_pwp O A hInv e 1 heV hSz hSpLo hSpHi hLctxRoom (fun h => by cases h)⟩
+      chk_infer_binder_pwp O A hInv e 1 heV hSz hSpLo hSpHi hLctxRoom (fun h => by cases h) hFreshFVar⟩
 
 end Proofs.InferAppBinder

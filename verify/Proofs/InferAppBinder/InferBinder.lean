@@ -219,6 +219,95 @@ private theorem spineLctx_cons (lctx : VLctx) (fvarBase : Nat)
     · simp only [List.getElem_cons_succ, List.getElem_mapIdx]
       simpa using instantiateRevClosed_fvarRange_cons fvarBase m (rest[m]'(by omega)).2.1 0
 
+/-- Substituting `.fvar fid0` (`fid0 ≠ fid`) preserves `occursFVar fid = false`. -/
+theorem VExpr.occursFVar_instantiate1At_fvar_false (fid fid0 : VName) (hne : fid0 ≠ fid) :
+    ∀ (e : VExpr) (d : Nat), e.occursFVar fid = false →
+      (VExpr.instantiate1At (.fvar fid0) d e).occursFVar fid = false
+  | .bvar idx, d, _ => by
+    simp only [VExpr.instantiate1At]
+    split
+    · rfl
+    · split
+      · simp only [VExpr.liftBVars, VExpr.occursFVar]
+        exact beq_eq_false_iff_ne.mpr hne
+      · rfl
+  | .fvar id, _, h => by simpa [VExpr.instantiate1At] using h
+  | .sort _, _, _ | .const _ _, _, _ | .litNat _ _ _, _, _ | .litStr _, _, _ => rfl
+  | .app f a, d, h => by
+    simp only [VExpr.occursFVar, Bool.or_eq_false_iff] at h
+    simp only [VExpr.instantiate1At, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_instantiate1At_fvar_false fid fid0 hne f d h.1,
+           occursFVar_instantiate1At_fvar_false fid fid0 hne a d h.2⟩
+  | .lam _ dom bd _, d, h => by
+    simp only [VExpr.occursFVar, Bool.or_eq_false_iff] at h
+    simp only [VExpr.instantiate1At, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_instantiate1At_fvar_false fid fid0 hne dom d h.1,
+           occursFVar_instantiate1At_fvar_false fid fid0 hne bd (d + 1) h.2⟩
+  | .forallE _ dom bd _, d, h => by
+    simp only [VExpr.occursFVar, Bool.or_eq_false_iff] at h
+    simp only [VExpr.instantiate1At, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_instantiate1At_fvar_false fid fid0 hne dom d h.1,
+           occursFVar_instantiate1At_fvar_false fid fid0 hne bd (d + 1) h.2⟩
+  | .letE _ ty v bd, d, h => by
+    simp only [VExpr.occursFVar, Bool.or_eq_false_iff] at h
+    simp only [VExpr.instantiate1At, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨⟨occursFVar_instantiate1At_fvar_false fid fid0 hne ty d h.1.1,
+            occursFVar_instantiate1At_fvar_false fid fid0 hne v d h.1.2⟩,
+           occursFVar_instantiate1At_fvar_false fid fid0 hne bd (d + 1) h.2⟩
+  | .proj _ _ inn, d, h => by
+    simpa [VExpr.instantiate1At, VExpr.occursFVar] using
+      occursFVar_instantiate1At_fvar_false fid fid0 hne inn d h
+  | .mdata inn, d, h => by
+    simpa [VExpr.instantiate1At, VExpr.occursFVar] using
+      occursFVar_instantiate1At_fvar_false fid fid0 hne inn d h
+
+/-- `abstractRangeAt fvarBase n d e` removes every `fvar` in `[fvarBase+1, fvarBase+n]`. -/
+theorem VExpr.occursFVar_abstractRangeAt_false (fvarBase n : Nat) (hBnd : fvarBase + n < 2 ^ 32)
+    (fid : VName) (hLo : fvarBase < fid.toNat) (hHi : fid.toNat ≤ fvarBase + n) :
+    ∀ (e : VExpr) (d : Nat), (abstractRangeAt fvarBase n d e).occursFVar fid = false
+  | .bvar _, _ | .sort _, _ | .const _ _, _ | .litNat _ _ _, _ | .litStr _, _ => rfl
+  | .fvar id, d => by
+    simp only [abstractRangeAt]
+    by_cases hIn : fvarBase < id.toNat ∧ id.toNat ≤ fvarBase + n
+    · simp [hIn, VExpr.occursFVar]
+    · simp only [hIn, ↓reduceIte, VExpr.occursFVar]
+      apply beq_eq_false_iff_ne.mpr
+      intro heq; subst heq; exact hIn ⟨hLo, hHi⟩
+  | .app f a, d => by
+    simp only [abstractRangeAt, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi f d,
+           occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi a d⟩
+  | .lam _ dom bd _, d => by
+    simp only [abstractRangeAt, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi dom d,
+           occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi bd (d + 1)⟩
+  | .forallE _ dom bd _, d => by
+    simp only [abstractRangeAt, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi dom d,
+           occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi bd (d + 1)⟩
+  | .letE _ ty v bd, d => by
+    simp only [abstractRangeAt, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨⟨occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi ty d,
+            occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi v d⟩,
+           occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi bd (d + 1)⟩
+  | .proj _ _ inn, d => by
+    simpa [abstractRangeAt, VExpr.occursFVar] using
+      occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi inn d
+  | .mdata inn, d => by
+    simpa [abstractRangeAt, VExpr.occursFVar] using
+      occursFVar_abstractRangeAt_false fvarBase n hBnd fid hLo hHi inn d
+
+theorem occursFVar_wrapForall_of_wrapLam (fid : VName) :
+    ∀ (bs : List (VName × VExpr × UInt32)) (body res : VExpr),
+      (wrapLam bs body).occursFVar fid = false →
+      res.occursFVar fid = false →
+      (wrapForall bs res).occursFVar fid = false
+  | [], _, res, _, hres => hres
+  | (_, dom, _) :: rest, body, res, hlam, hres => by
+    simp only [wrapLam, VExpr.occursFVar, Bool.or_eq_false_iff] at hlam
+    simp only [wrapForall, VExpr.occursFVar, Bool.or_eq_false_iff]
+    exact ⟨hlam.1, occursFVar_wrapForall_of_wrapLam fid rest body res hlam.2 hres⟩
+
 /-- Pure mathematical soundness of the `ForallE` up-loop in `$chk_infer_binder`. -/
 theorem HasType.forallE_spine_sound {env : VEnv}
     (n : Nat) :
@@ -226,6 +315,7 @@ theorem HasType.forallE_spine_sound {env : VEnv}
       (us : List VLevel) (v vOut : VLevel),
       bs.length = n → us.length = n →
       fvarBase + n < 2 ^ 32 →
+      (∀ k < n, (wrapForall bs body).occursFVar (UInt32.ofNat (fvarBase + 1 + k)) = false) →
       (∀ (i : Nat) (hi : i < bs.length) (hiu : i < us.length),
         let fid := UInt32.ofNat (fvarBase + 1 + i)
         let fvars := (List.range i).map (fun k => VExpr.fvar (UInt32.ofNat (fvarBase + 1 + k)))
@@ -240,7 +330,7 @@ theorem HasType.forallE_spine_sound {env : VEnv}
       HasType env lctx (wrapForall bs body) (.sort vOut) := by
   induction n with
   | zero =>
-    intro fvarBase bs lctx body us v vOut hbs hus _ _ hBody hEqv
+    intro fvarBase bs lctx body us v vOut hbs hus _ _ _ hBody hEqv
     cases bs with
     | cons _ _ => simp at hbs
     | nil =>
@@ -251,7 +341,7 @@ theorem HasType.forallE_spine_sound {env : VEnv}
           List.map_nil, VExpr.instantiateRevClosed_nil, List.foldr_nil] at hBody hEqv ⊢
         exact HasType.conv hBody (IsDefEq.sort hEqv) (HasType.sort vOut)
   | succ n ih =>
-    intro fvarBase bs lctx body us v vOut hbs hus hBnd hDoms hBody hEqv
+    intro fvarBase bs lctx body us v vOut hbs hus hBnd hFreshE hDoms hBody hEqv
     cases bs with
     | nil => simp at hbs
     | cons hd rest =>
@@ -265,12 +355,28 @@ theorem HasType.forallE_spine_sound {env : VEnv}
           Nat.add_zero, List.getElem_cons_zero] at hDom0
         obtain ⟨hFresh0, hTyDom0⟩ := hDom0
         let fid0 := UInt32.ofNat (fvarBase + 1)
+        have hF0 := hFreshE 0 (by omega)
+        simp only [Nat.add_zero, wrapForall, VExpr.occursFVar, Bool.or_eq_false_iff] at hF0
         let lctx1 : VLctx := { fvarId := fid0, type := dom0, val? := none } :: lctx
         let rest' := rest.mapIdx fun i (n, d, b) => (n, VExpr.instantiate1At (.fvar fid0) i d, b)
         let body' := VExpr.instantiate1At (.fvar fid0) n body
+        have hWrapEq : (wrapForall rest body).instantiate1 (.fvar fid0) = wrapForall rest' body' := by
+          unfold VExpr.instantiate1
+          simpa [rest', body', hbs] using wrapForall_instantiate1At (.fvar fid0) rest body 0
         have hSubBody : HasType env lctx1 (wrapForall rest' body') (.sort (usRest.foldr VLevel.imax v)) := by
           apply ih (fvarBase + 1) rest' lctx1 body' usRest v (usRest.foldr VLevel.imax v)
             (by simp [rest', hbs]) hus (by omega)
+          · intro k hk
+            rw [← hWrapEq]
+            have hFk := hFreshE (k + 1) (by omega)
+            have hAdd : fvarBase + 1 + (k + 1) = fvarBase + 1 + 1 + k := by omega
+            simp only [hAdd, wrapForall, VExpr.occursFVar, Bool.or_eq_false_iff] at hFk
+            apply VExpr.occursFVar_instantiate1At_fvar_false _ fid0
+            · intro heq
+              have := congrArg UInt32.toNat heq
+              simp only [fid0, UInt32.toNat_ofNat', Nat.mod_eq_of_lt (show fvarBase + 1 < 2 ^ 32 by omega),
+                Nat.mod_eq_of_lt (show fvarBase + 1 + 1 + k < 2 ^ 32 by omega)] at this; omega
+            · exact hFk.2
           · intro i hi hiu
             have hi' : i + 1 < ((nm, dom0, bi) :: rest).length := by simp [rest'] at hi; simp; omega
             have hiu' : i + 1 < (u0 :: usRest).length := by simp; omega
@@ -288,11 +394,8 @@ theorem HasType.forallE_spine_sound {env : VEnv}
             simp only [Nat.zero_add] at hInst
             rw [← hInst]; exact hBody
           · intro val; rfl
-        have hWrapEq : (wrapForall rest body).instantiate1 (.fvar fid0) = wrapForall rest' body' := by
-          unfold VExpr.instantiate1
-          simpa [rest', body', hbs] using wrapForall_instantiate1At (.fvar fid0) rest body 0
         rw [← hWrapEq] at hSubBody
-        exact HasType.conv (HasType.forallE hTyDom0 hFresh0 hSubBody) (IsDefEq.sort hEqv) (HasType.sort vOut)
+        exact HasType.conv (HasType.forallE hTyDom0 hFresh0 hF0.1 hF0.2 hSubBody) (IsDefEq.sort hEqv) (HasType.sort vOut)
 
 /-- Pure mathematical soundness of the `Lam` up-loop in `$chk_infer_binder`. -/
 theorem HasType.lam_spine_sound {env : VEnv}
@@ -301,6 +404,7 @@ theorem HasType.lam_spine_sound {env : VEnv}
       bs.length = n →
       fvarBase + n < 2 ^ 32 →
       res.looseBVarRange = 0 →
+      (∀ k < n, (wrapLam bs body).occursFVar (UInt32.ofNat (fvarBase + 1 + k)) = false) →
       (∀ (i : Nat) (hi : i < bs.length),
         let fid := UInt32.ofNat (fvarBase + 1 + i)
         let fvars := (List.range i).map (fun k => VExpr.fvar (UInt32.ofNat (fvarBase + 1 + k)))
@@ -314,7 +418,7 @@ theorem HasType.lam_spine_sound {env : VEnv}
       HasType env lctx (wrapLam bs body) (wrapForall bs (abstractRange fvarBase n res)) := by
   induction n with
   | zero =>
-    intro fvarBase bs lctx body res hbs _ _ _ hBody
+    intro fvarBase bs lctx body res hbs _ _ _ _ hBody
     cases bs with
     | cons _ _ => simp at hbs
     | nil =>
@@ -322,7 +426,7 @@ theorem HasType.lam_spine_sound {env : VEnv}
         List.map_nil, VExpr.instantiateRevClosed_nil, abstractRange, abstractRangeAt_zero] at hBody ⊢
       exact hBody
   | succ n ih =>
-    intro fvarBase bs lctx body res hbs hBnd hResLbr hDoms hBody
+    intro fvarBase bs lctx body res hbs hBnd hResLbr hFreshE hDoms hBody
     cases bs with
     | nil => simp at hbs
     | cons hd rest =>
@@ -333,12 +437,28 @@ theorem HasType.lam_spine_sound {env : VEnv}
         Nat.add_zero, List.getElem_cons_zero] at hDom0
       obtain ⟨hFresh0, u0, hTyDom0⟩ := hDom0
       let fid0 := UInt32.ofNat (fvarBase + 1)
+      have hF0 := hFreshE 0 (by omega)
+      simp only [Nat.add_zero, wrapLam, VExpr.occursFVar, Bool.or_eq_false_iff] at hF0
       let lctx1 : VLctx := { fvarId := fid0, type := dom0, val? := none } :: lctx
       let rest' := rest.mapIdx fun i (n, d, b) => (n, VExpr.instantiate1At (.fvar fid0) i d, b)
       let body' := VExpr.instantiate1At (.fvar fid0) n body
+      have hLamEq : (wrapLam rest body).instantiate1 (.fvar fid0) = wrapLam rest' body' := by
+        unfold VExpr.instantiate1
+        simpa [rest', body', hbs] using wrapLam_instantiate1At (.fvar fid0) rest body 0
       have hSub : HasType env lctx1 (wrapLam rest' body')
           (wrapForall rest' (abstractRange (fvarBase + 1) n res)) := by
         apply ih (fvarBase + 1) rest' lctx1 body' res (by simp [rest', hbs]) (by omega) hResLbr
+        · intro k hk
+          rw [← hLamEq]
+          have hFk := hFreshE (k + 1) (by omega)
+          have hAdd : fvarBase + 1 + (k + 1) = fvarBase + 1 + 1 + k := by omega
+          simp only [hAdd, wrapLam, VExpr.occursFVar, Bool.or_eq_false_iff] at hFk
+          apply VExpr.occursFVar_instantiate1At_fvar_false _ fid0
+          · intro heq
+            have := congrArg UInt32.toNat heq
+            simp only [fid0, UInt32.toNat_ofNat', Nat.mod_eq_of_lt (show fvarBase + 1 < 2 ^ 32 by omega),
+              Nat.mod_eq_of_lt (show fvarBase + 1 + 1 + k < 2 ^ 32 by omega)] at this; omega
+          · exact hFk.2
         · intro i hi
           have hi' : i + 1 < ((nm, dom0, bi) :: rest).length := by simp [rest'] at hi; simp; omega
           have hD := hDoms (i + 1) hi'
@@ -354,9 +474,6 @@ theorem HasType.lam_spine_sound {env : VEnv}
           have hInst := instantiateRevClosed_fvarRange_cons fvarBase n body 0
           simp only [Nat.zero_add] at hInst
           rw [← hInst]; exact hBody
-      have hLamEq : (wrapLam rest body).instantiate1 (.fvar fid0) = wrapLam rest' body' := by
-        unfold VExpr.instantiate1
-        simpa [rest', body', hbs] using wrapLam_instantiate1At (.fvar fid0) rest body 0
       have hForallEq : (wrapForall rest (abstractRange fvarBase (n + 1) res)).instantiate1 (.fvar fid0) =
           wrapForall rest' (abstractRange (fvarBase + 1) n res) := by
         unfold VExpr.instantiate1 abstractRange
@@ -366,7 +483,13 @@ theorem HasType.lam_spine_sound {env : VEnv}
         have hInv := instantiate1At_abstractRangeAt_succ fvarBase n (by omega)
           res 0 (by rw [hResLbr]; exact Nat.le_refl 0)
         simpa [fid0] using hInv
+      have hAbsF0 : (abstractRange fvarBase (n + 1) res).occursFVar fid0 = false := by
+        apply VExpr.occursFVar_abstractRangeAt_false fvarBase (n + 1) (by omega) fid0
+        · simp only [fid0, UInt32.toNat_ofNat', Nat.mod_eq_of_lt (show fvarBase + 1 < 2 ^ 32 by omega)]; omega
+        · simp only [fid0, UInt32.toNat_ofNat', Nat.mod_eq_of_lt (show fvarBase + 1 < 2 ^ 32 by omega)]; omega
+      have hBodyTyF0 : (wrapForall rest (abstractRange fvarBase (n + 1) res)).occursFVar fid0 = false :=
+        occursFVar_wrapForall_of_wrapLam fid0 rest body _ hF0.2 hAbsF0
       rw [← hLamEq, ← hForallEq] at hSub
-      exact HasType.lam hTyDom0 hFresh0 hSub
+      exact HasType.lam hTyDom0 hFresh0 hF0.1 hF0.2 hBodyTyF0 hSub
 
 end Proofs.InferAppBinder
