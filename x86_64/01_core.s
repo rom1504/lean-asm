@@ -5,10 +5,11 @@
 #             Level Algebra, Expr Substitution/Abstraction, Nat Arithmetic
 # =============================================================================
 
-.equ NAME_ARENA,        0x02000000
-.equ NAME_HT,           0x04000000
+.equ NAME_ARENA,        0x78000000
+.equ NAME_HT,           0x7C000000
 .equ LEVEL_ARENA,       0x05000000
 .equ LEVEL_HT,          0x06000000
+.equ LEVEL_NORM,        0x7F000000  # 8B/node packed u64: low32=base_id|(complex<<31), high32=succ_offset
 .equ EXPR_ARENA,        0x06800000
 .equ EXPR_HT,           0x44000000
 .equ TRANS_APP_HT,      0x6C000000  # 1 MiB (64K) -> dynamically grows up to 128 MiB (8M)
@@ -83,16 +84,16 @@ name_ht_grow:
     push    rbx
     push    r12
     mov     eax, [rip + g_name_ht_mask]
-    cmp     eax, 0x3FFFFF
+    cmp     eax, 0x7FFFFF
     jae     .Lnhg_done
     lea     ebx, [eax * 2 + 1]          # new_mask
     mov     [rip + g_name_ht_mask], ebx
     # Zero new_mask + 1 u32 slots (clamped below canary)
     mov     ecx, ebx
     inc     ecx
-    cmp     ecx, 0x3FFFFF
+    cmp     ecx, 0x7FFFFF
     jbe     .Lnhg_z
-    mov     ecx, 0x3FFFFF
+    mov     ecx, 0x7FFFFF
 .Lnhg_z:
     lea     rdi, [r15 + NAME_HT]
     xor     eax, eax
@@ -108,7 +109,7 @@ name_ht_grow:
     mov     r8d, [r15 + rax + NAME_ARENA + 12] # hash
     and     r8d, ebx
 .Lnhg_probe:
-    cmp     r8d, 0x3FFFFE
+    cmp     r8d, 0x7FFFFE
     jbe     .Lnhg_p2
     xor     r8d, r8d
 .Lnhg_p2:
@@ -160,7 +161,7 @@ name_mk_str:
     mov     ebx, r14d
     and     ebx, [rip + g_name_ht_mask]
 .Lnms_probe:
-    cmp     ebx, 0x3FFFFE
+    cmp     ebx, 0x7FFFFE
     jbe     .Lnms_p2
     xor     ebx, ebx
 .Lnms_p2:
@@ -195,7 +196,7 @@ name_mk_str:
 
 .Lnms_insert:
     mov     eax, [rip + g_name_cnt]
-    cmp     eax, 2097150
+    cmp     eax, 4194302
     jae     .Lnms_oom
     lea     edx, [eax + 1]
     mov     [rip + g_name_cnt], edx
@@ -253,7 +254,7 @@ name_mk_num:
     mov     ebx, r14d
     and     ebx, [rip + g_name_ht_mask]
 .Lnmn_probe:
-    cmp     ebx, 0x3FFFFE
+    cmp     ebx, 0x7FFFFE
     jbe     .Lnmn_p2
     xor     ebx, ebx
 .Lnmn_p2:
@@ -280,7 +281,7 @@ name_mk_num:
 
 .Lnmn_insert:
     mov     eax, [rip + g_name_cnt]
-    cmp     eax, 2097150
+    cmp     eax, 4194302
     jae     .Lnmn_oom
     lea     edx, [eax + 1]
     mov     [rip + g_name_cnt], edx
@@ -427,6 +428,20 @@ level_mk_raw:
     mov     [r15 + rcx + LEVEL_ARENA + 12], ebx
     lea     edx, [r8d * 4]
     mov     [r15 + rdx + LEVEL_HT], eax
+    # Populate LEVEL_NORM[eax]: low32 = base_id | (complex << 31), high32 = succ_offset
+    cmp     r12d, LVL_SUCC
+    je      .Llmr_norm_succ
+    mov     ecx, eax
+    cmp     r12d, LVL_PARAM
+    je      .Llmr_norm_st
+    or      ecx, 0x80000000             # LVL_MAX / LVL_IMAX: bit 31 = complex
+    jmp     .Llmr_norm_st
+.Llmr_norm_succ:
+    mov     rcx, [r15 + r13 * 8 + LEVEL_NORM]
+    mov     rdx, 0x100000000
+    add     rcx, rdx
+.Llmr_norm_st:
+    mov     [r15 + rax * 8 + LEVEL_NORM], rcx
     jmp     .Llmr_ret
 
 .Llmr_oom:
@@ -571,8 +586,38 @@ level_mk_max:
     ret
 
 # level_mk_imax(edi=l1, esi=l2) -> eax
+# Zero-spill O(1) fast path via LEVEL_NORM[l2] for Zero / Succ / Param!
 .globl level_mk_imax
 level_mk_imax:
+    test    esi, esi
+    jz      .Llmi_ret0_fast
+    mov     ecx, esi
+    mov     rax, [r15 + rcx * 8 + LEVEL_NORM]
+    mov     rdx, rax
+    shr     rdx, 32
+    test    edx, edx                    # offset > 0 => Succ(...) => definitely nonzero!
+    jnz     level_mk_max
+    test    eax, eax
+    js      .Llmi_complex               # bit 31 set => Max/IMax base
+    # l2 is bare Param(u) (neither zero nor nonzero)
+    cmp     edi, esi
+    je      .Llmi_ret1_fast
+    test    edi, edi
+    jz      .Llmi_ret2_fast
+    mov     edx, esi
+    mov     esi, edi
+    mov     edi, LVL_IMAX
+    jmp     level_mk_raw
+.Llmi_ret0_fast:
+    xor     eax, eax
+    ret
+.Llmi_ret1_fast:
+    mov     eax, edi
+    ret
+.Llmi_ret2_fast:
+    mov     eax, esi
+    ret
+.Llmi_complex:
     push    rbx
     push    r12
     mov     ebx, edi                    # l1
@@ -620,30 +665,16 @@ level_mk_imax:
     ret
 
 # level_has_param(edi=l) -> eax (0/1)
+# O(1) fast path via LEVEL_NORM for Zero/Succ^k(Zero)/Param/Succ^k(Param)
 .globl level_has_param
 level_has_param:
-    test    edi, edi
-    jz      .Llhp_no
     mov     eax, edi
+    mov     eax, [r15 + rax * 8 + LEVEL_NORM]
+    test    eax, eax
+    jz      .Llhp_no                    # base == 0 => Succ^k(Zero)
+    jns     .Llhp_yes                   # bit 31 == 0, base != 0 => Succ^k(Param)
+    and     eax, 0x7FFFFFFF             # base is Max or IMax
     shl     eax, 4
-    mov     ecx, [r15 + rax + LEVEL_ARENA]
-    cmp     ecx, LVL_PARAM
-    je      .Llhp_yes
-    cmp     ecx, LVL_SUCC
-    je      .Llhp_succ
-    cmp     ecx, LVL_MAX
-    je      .Llhp_bin
-    cmp     ecx, LVL_IMAX
-    je      .Llhp_bin
-.Llhp_no:
-    xor     eax, eax
-    ret
-.Llhp_yes:
-    mov     eax, 1
-    ret
-.Llhp_succ:
-    mov     edi, [r15 + rax + LEVEL_ARENA + 4]
-    jmp     level_has_param
 .Llhp_bin:
     push    rbx
     mov     ebx, [r15 + rax + LEVEL_ARENA + 8]
@@ -659,20 +690,20 @@ level_has_param:
     mov     eax, 1
     pop     rbx
     ret
+.Llhp_no:
+    xor     eax, eax
+    ret
+.Llhp_yes:
+    mov     eax, 1
+    ret
 
-# level_to_offset(edi=l) -> eax=base, edx=offset
+# level_to_offset(edi=l) -> eax=base, edx=offset (O(1) via LEVEL_NORM)
 level_to_offset:
-    xor     edx, edx
     mov     eax, edi
-.Llto_loop:
-    mov     ecx, eax
-    shl     ecx, 4
-    cmp     dword ptr [r15 + rcx + LEVEL_ARENA], LVL_SUCC
-    jne     .Llto_done
-    mov     eax, [r15 + rcx + LEVEL_ARENA + 4]
-    inc     edx
-    jmp     .Llto_loop
-.Llto_done:
+    mov     rax, [r15 + rax * 8 + LEVEL_NORM]
+    mov     rdx, rax
+    shr     rdx, 32
+    and     eax, 0x7FFFFFFF
     ret
 
 # level_subst_param(edi=l, esi=param_name, edx=val_lvl) -> eax
@@ -814,33 +845,46 @@ level_normalize:
 
 # level_is_geq_core(edi=l1, esi=l2, edx=balance) -> eax (0/1)
 # Returns 1 iff l1 + balance >= l2 for all assignments (balance is signed i32).
-# Standard Lean 4 kernel decision procedure.
+# Branchless O(1) fast path via packed LEVEL_NORM[id] (Lab 6 Exp C).
 level_is_geq_core:
+    mov     eax, edi
+    mov     ecx, esi
+    mov     rax, [r15 + rax * 8 + LEVEL_NORM]
+    mov     rcx, [r15 + rcx * 8 + LEVEL_NORM]
+    mov     r8d, eax
+    or      r8d, ecx
+    test    r8d, r8d
+    js      .Lgq_slow
+    # Both l1 and l2 are simple Succ^k(Zero/Param): 100% branchless, zero stack spills!
+    cmp     eax, ecx                    # base1 == base2
+    sete    r8b
+    test    ecx, ecx                    # base2 == 0
+    sete    r9b
+    or      r8b, r9b                    # (base1 == base2) | (base2 == 0)
+    shr     rax, 32                     # off1
+    shr     rcx, 32                     # off2
+    sub     eax, ecx                    # off1 - off2
+    add     eax, edx                    # net_bal = off1 - off2 + balance
+    cmp     eax, 0
+    setge   r9b                         # net_bal >= 0
+    and     r8b, r9b
+    movzx   eax, r8b
+    ret
+
+.Lgq_slow:
     push    rbx
     push    r12
     push    r13
     push    r14
-    mov     r12d, edi                   # l1
-    mov     r13d, esi                   # l2
-    mov     r14d, edx                   # balance (signed)
-
-    # Fast path: l1 == l2 && balance >= 0
-    cmp     r12d, r13d
-    jne     .Lgq_strip
-    cmp     r14d, 0
-    jge     .Lgq_yes
-
-.Lgq_strip:
-    # Strip Succ from l1 (adds to balance) and l2 (subtracts from balance)
-    mov     edi, r12d
-    call    level_to_offset
+    # Already stripped Succ offsets via LEVEL_NORM!
     mov     r12d, eax
-    add     r14d, edx
-
-    mov     edi, r13d
-    call    level_to_offset
-    mov     r13d, eax
-    sub     r14d, edx
+    and     r12d, 0x7FFFFFFF            # base1
+    mov     r13d, ecx
+    and     r13d, 0x7FFFFFFF            # base2
+    shr     rax, 32                     # off1
+    shr     rcx, 32                     # off2
+    sub     eax, ecx                    # off1 - off2
+    lea     r14d, [edx + eax]           # balance' = balance + off1 - off2
 
     # If l2 == Zero && balance >= 0 -> true
     test    r13d, r13d
@@ -1029,10 +1073,18 @@ level_find_param:
     ret
 
 # level_is_equiv(edi=l1, esi=l2) -> eax (0/1)
+# Hash-consed simple levels (bit 31 == 0 in LEVEL_NORM) are canonical, so
+# distinct simple LevelIds are immediately non-equivalent in 6 instructions!
 .globl level_is_equiv
 level_is_equiv:
     cmp     edi, esi
     je      .Llie_yes
+    mov     eax, edi
+    mov     ecx, esi
+    mov     eax, [r15 + rax * 8 + LEVEL_NORM]
+    or      eax, [r15 + rcx * 8 + LEVEL_NORM]
+    test    eax, eax
+    jns     .Llie_no_fast
     push    rbx
     push    r12
     mov     ebx, edi
@@ -1052,6 +1104,9 @@ level_is_equiv:
     xor     eax, eax
     pop     r12
     pop     rbx
+    ret
+.Llie_no_fast:
+    xor     eax, eax
     ret
 .Llie_yes:
     mov     eax, 1
