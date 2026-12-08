@@ -270,15 +270,13 @@ private theorem expr_node_eq_true_triple (env : ModuleEnv) {m g envV lctx} (A : 
   apply wp_nil; apply wp_i32Const; apply wp_localGet; apply wp_i32Shl; apply wp_i32Const; apply wp_i32And; apply wp_i32Eqz
   apply wp_ifElse_true (by simp [setAt, initLocals, hmaskZero, Wasm.boolToU32])
   wasm_vcg
-  · exact (hbd 109051908 (by decide)).1
-  · exact (hbd 109051908 (by decide)).2
-  · exact (hbd 109051912 (by decide)).1
-  · exact (hbd 109051912 (by decide)).2
-  · exact (hbd 109051916 (by decide)).1
-  · exact (hbd 109051916 (by decide)).2
-  · exact (hbd 109051920 (by decide)).1
-  · exact (hbd 109051920 (by decide)).2
-  · simp [h5, h4, h8, h12, h16, hA, hB, hC, hD, Wasm.boolToU32]
+  all_goals first
+    | exact (hbd _ (by decide)).1
+    | exact (hbd _ (by decide)).2
+    | (rw [← h5] at *; exact (hbd _ (by decide)).1)
+    | (rw [← h5] at *; exact (hbd _ (by decide)).2)
+    | (have := hsh; rw [h5] at this; omega)
+    | simp [h5, h4, h8, h12, h16, hA, hB, hC, hD, Wasm.boolToU32]
 
 set_option maxRecDepth 8192 in
 /-- Persistent-mode slot-0 HIT Hoare triple for `$expr_intern` (func 55). -/

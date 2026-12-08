@@ -311,6 +311,7 @@ private theorem expr_mk_unary_cached_miss_uncached {m g envV lctx} (A : ArenaVal
   apply wp_localGet; apply wp_localGet; apply wp_i32LtU
   apply wp_ifElse_false (by simp [initLocals, hLtCap, Wasm.boolToU32])
   apply wp_nil
+  dsimp only
   wasm_vcg
   wasm_call hcall20 decode_spec_20 (hash_mix_triple allKernelEnv (256 + tag) a0 g m)
   · simp [setAt, initLocals]

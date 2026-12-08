@@ -103,6 +103,10 @@ gate: wasi aot native x86
 	@echo "=== [Gate 3/4] Building Lean 4 formal verification suite & auditing axioms ==="
 	cd verify && $(LAKE) build
 	LAKE=$(LAKE) python3 verify/check_axioms.py
+	python3 verify/check_proof_perf.py
+	@if grep -rn --include='*.lean' 'set_option maxHeartbeats' verify/; then \
+	  echo "ERROR: found 'set_option maxHeartbeats' in verify/!" >&2; exit 1; \
+	fi
 	@echo "=== [Gate 4/4] Running conformance checks (lean-kernel-arena & 5-way differential) ==="
 	python3 -m unittest tests/test_arena.py
 	@if [ -f corpora/Init.Prelude.ndjson ] && [ -x build/lean-asm-wasm2c ] && [ -x x86_64/build/lean-asm-x86 ]; then \

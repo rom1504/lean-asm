@@ -234,20 +234,18 @@ theorem expr_mk_sort_miss_sound {m g envV lctx} (A : ArenaValid m g envV lctx)
         exprHasLpBit st'.mem (g 3) = (VExpr.sort (A.denoteLevel lvl)).hasLevelParam ∧
         (∀ e : UInt32, e.toNat < exprMaxEntries → e ≠ g 3 → exprHasLpBit st'.mem e = exprHasLpBit m e))) := by
     rintro _ rfl; unfold FuncPost; wasm_vcg
-    · exact hLpBnd.1
-    · exact hLpBnd.2
-    · wasm_call hcall63 decode_spec_63
+    wasm_call hcall63 decode_spec_63
         (expr_mk_unary_cached_miss_triple A 2 lvl 0 (lpByte <<< 1) 891295744 256
           hspec hReady hPers hMask hEmpty hNoRehash (Or.inr rfl) rfl
           (fun hlt => by simpa [sortL1Addr] using hL1Miss hlt))
-      · simp [initLocals, lpByte, show (1 : UInt32) &&& 31 = 1 by decide]
-      · intro st1 ⟨hstk1, hg1, hmod1, hSortAgree1, hL1Wr, ht1, ha1, hb1, hc1, hd1, hlbr1, hf1, hfv1, hlp1, hlpO1⟩
-        refine ⟨[g 3], by rw [hstk1]; rfl, ?_⟩
-        rw [hg1]; wasm_vcg
-        refine ⟨rfl, ⟨hmod1.1, hmod1.2.1, fun i hi => by rw [← hg1]; exact hmod1.2.2 i hi⟩,
-                fun x hx hnot => hSortAgree1 x hx (fun ⟨hlt, _, h1, h2⟩ => hnot ⟨hlt, h1, h2⟩),
-                fun hlt => by simpa [sortL1Addr] using hL1Wr hlt,
-                ht1, ha1, hb1, hc1, hd1, hlbr1, hf1, hfv1, hlp1, hlpO1⟩
+    · simp [initLocals, lpByte, show (1 : UInt32) &&& 31 = 1 by decide]
+    · intro st1 ⟨hstk1, hg1, hmod1, hSortAgree1, hL1Wr, ht1, ha1, hb1, hc1, hd1, hlbr1, hf1, hfv1, hlp1, hlpO1⟩
+      refine ⟨[g 3], by rw [hstk1]; rfl, ?_⟩
+      rw [hg1]; wasm_vcg
+      refine ⟨rfl, ⟨hmod1.1, hmod1.2.1, fun i hi => by rw [← hg1]; exact hmod1.2.2 i hi⟩,
+              fun x hx hnot => hSortAgree1 x hx (fun ⟨hlt, _, h1, h2⟩ => hnot ⟨hlt, h1, h2⟩),
+              fun hlt => by simpa [sortL1Addr] using hL1Wr hlt,
+              ht1, ha1, hb1, hc1, hd1, hlbr1, hf1, hfv1, hlp1, hlpO1⟩
   have ⟨st', hstk, hg, hm, hst0, hg0, hmod, hSortAgree, hL1Wr, ht, ha', hb', hc', hd', hlbr, hfmax, hfv, hlp, hlpO⟩ :=
     byteExecRaw_partial_of_triple decode_spec_66 hTr rfl hExec
   rw [hst0] at hstk; cases hstk; rw [hg0] at hg; subst hg; subst hm
