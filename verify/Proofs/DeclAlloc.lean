@@ -27,9 +27,9 @@ def chkDeclAllocInstrs : List Instr := [
   .localGet 0, .i32Const 1, .i32Eq,
   .ifElse .empty [.i32Const 65535, .globalSet 40] [],
   .localGet 0, .i32Const 524287, .i32GeU,
-  .ifElse .empty [.i32Const 1, .localGet 0, .i32Const 0, .call 4, .i32Const 0, .ret] [],
+  .ifElse .empty [.i32Const 1, .localGet 0, .i32Const 0, .call FuncId.set_error, .i32Const 0, .ret] [],
   .localGet 0, .i32Const 1, .i32Add, .globalSet 5,
-  .localGet 0, .call 213, .localSet 1,
+  .localGet 0, .call FuncId.chk_decl_addr, .localSet 1,
   .localGet 1, .i32Const 0, .i32Const 64, .memoryFill,
   .localGet 0
 ]
@@ -256,35 +256,100 @@ def r2ExprTagInstrs : List Instr := [
 theorem decode_r2_expr_tag :
     Decode.decodeBody rawBody_r2_expr_tag = some ⟨0, r2ExprTagInstrs⟩ := rfl
 
-set_option maxRecDepth 65536 in
-/-- Exact prefix decoding of the 2,798-byte real Wasm32 `$whnf_eval` (func 192),
-    including its `call_indirect` instruction later in the body! -/
-theorem decode_whnf_eval_prefix :
-    ∃ (phaseARest frameReturnRest loopRest : List Instr),
-      Decode.decodeBody rawBody_whnf_eval = some ⟨58, [
-        .localGet 0, .localSet 2,
-        .globalGet 9, .localSet 3,
-        .i32Const 0, .localSet 4,
-        .i32Const 0, .localSet 6,
+/-- Fast composable prefix decoding of the 2,798-byte real Wasm32 `$whnf_eval` (func 183)
+    using `Decode.decodePrefix` + chunked `Decode.skipSteps` (no `maxRecDepth` override). -/
+theorem decode_whnf_eval_prefix {body : FuncBody}
+    (hdec : Decode.decodeBody rawBody_whnf_eval = some body) :
+    ∃ (phaseARest elseBody frameReturnRest loopRest afterLoop : List Instr),
+      body = ⟨58,
+        .localGet 0 :: .localSet 2 ::
+        .globalGet 9 :: .localSet 3 ::
+        .i32Const 0 :: .localSet 4 ::
+        .i32Const 0 :: .localSet 6 ::
         .loop .empty (
           .block .empty (
             .localGet 6 :: .i32Eqz ::
             .ifElse .empty (
               .localGet 0 :: .i32Eqz ::
               .ifElse .empty [.i32Const 0, .localSet 14, .br 2] [] ::
-              .i32Const 0x365 :: .i32Const 1 :: .localGet 0 :: .call 123 :: .i32Shl :: .i32And ::
+              .i32Const 0x365 :: .i32Const 1 :: .localGet 0 :: .call FuncId.r2_expr_tag :: .i32Shl :: .i32And ::
               .ifElse .empty [.localGet 0, .localSet 14, .br 2] [] ::
               phaseARest
-            ) [] ::
+            ) elseBody ::
             frameReturnRest
           ) ::
           .localGet 4 :: .i32Eqz ::
           .ifElse .empty [.localGet 14, .ret] [] ::
           loopRest
-        ),
-        .localGet 14
-      ]⟩ :=
-  ⟨_, _, _, rfl⟩
+        ) ::
+        afterLoop⟩ := by
+  -- Step 1: Decode locals (3 bytes) and preamble (16 bytes)
+  let sExpr := rawBody_whnf_eval.drop 3
+  have hloc : Decode.decodeLocals rawBody_whnf_eval = some (58, sExpr) := rfl
+  obtain ⟨hnl, f0, hd0⟩ := Decode.decodeBody_elim hdec hloc
+  let sLoop := sExpr.drop 16
+  have hp1 : Decode.decodePrefix sExpr 8 10 = some ([
+      .localGet 0, .localSet 2,
+      .globalGet 9, .localSet 3,
+      .i32Const 0, .localSet 4,
+      .i32Const 0, .localSet 6
+    ], sLoop) := rfl
+  obtain ⟨rest1, f1, hinstrs1, hd1⟩ := Decode.decodeInstrs_of_decodePrefix hp1 hd0
+  -- Step 2: Unpack `.loop .empty (...)` at offset 19
+  let sLoopBody := sLoop.drop 2
+  have hsLoop : sLoop = 0x03 :: 0x40 :: sLoopBody := rfl
+  rw [hsLoop] at hd1
+  obtain ⟨loopBody, afterLoop, rAfterLoop, f2, _, hrest1, hdLoop, _⟩ :=
+    Decode.decodeInstrs_loop_head (bt := .empty) (r1 := sLoopBody) rfl hd1
+  -- Step 3: Unpack `.block .empty (...)` at offset 21
+  let s0 := sLoopBody.drop 2
+  have hsLoopBody : sLoopBody = 0x02 :: 0x40 :: s0 := rfl
+  rw [hsLoopBody] at hdLoop
+  obtain ⟨blockBody, afterBlock, rAfterBlock, f3, f4, hloopBody, hdBlock, hdAfterBlock⟩ :=
+    Decode.decodeInstrs_block_head (bt := .empty) (r1 := s0) rfl hdLoop
+  -- Step 4: Decode prefix of `.block` body (`.localGet 6, .i32Eqz`) and unpack outer `.ifElse`
+  let sIf := s0.drop 3
+  have hp2 : Decode.decodePrefix s0 2 10 = some ([.localGet 6, .i32Eqz], sIf) := rfl
+  obtain ⟨blockRest1, f5, hblockBody, hdIf⟩ := Decode.decodeInstrs_of_decodePrefix hp2 hdBlock
+  let sThen := sIf.drop 2
+  have hsIf : sIf = 0x04 :: 0x40 :: sThen := rfl
+  rw [hsIf] at hdIf
+  obtain ⟨thenBody, elseBody, frameReturnRest, _, _, _, f6, _, hblockRest1, hdThen, _⟩ :=
+    Decode.decodeInstrs_if_head (bt := .empty) (r1 := sThen) rfl hdIf
+  -- Step 5: Decode Phase A fast-path prefix inside `thenBody` (32 bytes)
+  let sPhaseARest := sThen.drop 32
+  have hp3 : Decode.decodePrefix sThen 10 20 = some ([
+      .localGet 0, .i32Eqz,
+      .ifElse .empty [.i32Const 0, .localSet 14, .br 2] [],
+      .i32Const 0x365, .i32Const 1, .localGet 0, .call FuncId.r2_expr_tag, .i32Shl, .i32And,
+      .ifElse .empty [.localGet 0, .localSet 14, .br 2] []
+    ], sPhaseARest) := rfl
+  obtain ⟨phaseARest, _, hthenBody, _⟩ := Decode.decodeInstrs_of_decodePrefix hp3 hdThen
+  -- Step 6: Locate end of `.block` in a single unrolled `skipSteps8` pass (93*8 + 7 = 751 steps)
+  let sAfterBlock := Decode.dropFast 1401 s0
+  have hskip8 : (match Decode.skipSteps8 93 0 s0 with
+      | some (d', b') => Decode.skipSteps 7 d' b'
+      | none => none) = some (0, 0x0b :: sAfterBlock) := rfl
+  have hskip : Decode.skipSteps (8 * 93 + 7) 0 s0 = some (0, 0x0b :: sAfterBlock) := by
+    rw [Decode.skipSteps_add (8 * 93) 7, ← Decode.skipSteps8_eq 93 0 s0]
+    exact hskip8
+  have ⟨_, hrAfterBlock⟩ := Decode.decodeInstrs_skipSteps_eq hdBlock hskip (by decide)
+  -- Step 7: Decode the 9-byte post-block fast-return check at offset 1424
+  rw [hrAfterBlock] at hdAfterBlock
+  let sLoopRest := sAfterBlock.drop 9
+  have hp4 : Decode.decodePrefix sAfterBlock 3 10 = some ([
+      .localGet 4, .i32Eqz,
+      .ifElse .empty [.localGet 14, .ret] []
+    ], sLoopRest) := rfl
+  obtain ⟨loopRest, _, hafterBlock, _⟩ := Decode.decodeInstrs_of_decodePrefix hp4 hdAfterBlock
+  -- Combine all pieces
+  cases body with
+  | mk numLocals instrs =>
+    simp only at hnl hinstrs1
+    subst hnl
+    refine ⟨phaseARest, elseBody, frameReturnRest, loopRest, afterLoop, ?_⟩
+    rw [hinstrs1, hrest1, hloopBody, hblockBody, hblockRest1, hthenBody, hafterBlock]
+    rfl
 
 /-- `WasmTriple` for `$r2_expr_tag` (func 123) over `ArenaValid`, proved via `wasm_vcg`. -/
 theorem r2_expr_tag_triple (envM : ModuleEnv) {m : ByteMem} {g : Nat → UInt32}
@@ -340,8 +405,9 @@ theorem whnf_eval_fast_triple {envM : ModuleEnv}
       (fun st => st = { locals := initLocals [e, allowDelta], globals := g, mem := m, stack := [] })
       body.instrs
       (FuncPost (fun st' => st'.stack = [e] ∧ st'.globals = g ∧ st'.mem = m)) := by
-  obtain ⟨phaseARest, frameReturnRest, loopRest, hdecP⟩ := decode_whnf_eval_prefix
-  rw [hdecP] at hdec; cases hdec
+  obtain ⟨phaseARest, elseBody, frameReturnRest, loopRest, afterLoop, hbody⟩ :=
+    decode_whnf_eval_prefix hdec
+  subst hbody
   rintro st rfl
   have heNe0 : (e == 0) = false := beq_false_of_ne (A.expr_valid_ne0 e heV)
   -- Step preamble before the loop
