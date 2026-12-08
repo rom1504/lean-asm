@@ -45,8 +45,8 @@ theorem byteEval_mono_aux (env : ModuleEnv) :
   induction f with
   | zero =>
     refine ⟨?_, ?_⟩
-    · intro _ _ _ _ _ _ h; simp [byteEvalInstr] at h
-    · intro _ _ _ _ _ _ h; simp [byteEvalInstrs] at h
+    · intro _ _ _ _ _ _ h; cases h
+    · intro _ _ _ _ _ _ h; cases h
   | succ f ih =>
     rcases ih with ⟨ihI, ihIs⟩
     refine ⟨?_, ?_⟩
@@ -64,7 +64,7 @@ theorem byteEval_mono_aux (env : ModuleEnv) :
       | i32LeS | i32LeU | i32GeS | i32GeU | i64Eq | i64Ne
       | i32Add | i32Sub | i32Mul | i32And | i32Or | i32Xor
       | i32Shl | i32ShrS | i32ShrU | i64Or | i64Shl | i64ExtendI32U =>
-        simpa only [byteEvalInstr] using h
+        exact h
       | block bt body =>
         simp only [byteEvalInstr] at h ⊢
         cases hb : byteEvalInstrs env f body st with
@@ -192,14 +192,14 @@ theorem byteEvalInstrs_append_normal {env : ModuleEnv}
   induction is1 generalizing st f1 fuel with
   | nil =>
     cases f1 with
-    | zero => simp [byteEvalInstrs] at h1
+    | zero => cases h1
     | succ _ =>
       simp only [byteEvalInstrs, ByteEvalResult.ok.injEq, true_and] at h1
       subst h1
       exact byteEvalInstrs_mono h2 (by omega)
   | cons i rest ih =>
     cases f1 with
-    | zero => simp [byteEvalInstrs] at h1
+    | zero => cases h1
     | succ f1' =>
       obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
       simp only [List.cons_append, byteEvalInstrs] at h1 ⊢
@@ -211,8 +211,8 @@ theorem byteEvalInstrs_append_normal {env : ModuleEnv}
         | normal =>
           rw [byteEvalInstr_mono hi (by omega)]
           exact ih h1 (by omega)
-        | br _ => simp at h1
-        | ret => simp at h1
+        | br _ => cases h1
+        | ret => cases h1
 
 /-- Sequential append lemma (early exit `.br` or `.ret` of first list):
     if `is1` exits early with `ctrl ≠ .normal` in fuel `f1`, then `is1 ++ is2`
@@ -227,13 +227,13 @@ theorem byteEvalInstrs_append_early {env : ModuleEnv}
   induction is1 generalizing st f1 fuel with
   | nil =>
     cases f1 with
-    | zero => simp [byteEvalInstrs] at h1
+    | zero => cases h1
     | succ _ =>
       simp only [byteEvalInstrs, ByteEvalResult.ok.injEq] at h1
       exact absurd h1.1.symm hne
   | cons i rest ih =>
     cases f1 with
-    | zero => simp [byteEvalInstrs] at h1
+    | zero => cases h1
     | succ f1' =>
       obtain ⟨fuel', rfl⟩ : ∃ fuel', fuel = fuel' + 1 := ⟨fuel - 1, by omega⟩
       simp only [List.cons_append, byteEvalInstrs] at h1 ⊢
@@ -275,25 +275,25 @@ theorem store32_eq_some_write32Raw {m : ByteMem} {addr val : UInt32}
     (h : addr.toNat + 4 ≤ m.sizeBytes) :
     m.store32 addr val = some (write32Raw m addr val) := by
   unfold ByteMem.store32 ByteMem.inBounds32 write32Raw
-  simp [h]
+  simp only [h, decide_true, ↓reduceIte]
 
 theorem store8_eq_some_write8Raw {m : ByteMem} {addr val : UInt32}
     (h : addr.toNat + 1 ≤ m.sizeBytes) :
     m.store8 addr val = some (write8Raw m addr val) := by
   unfold ByteMem.store8 ByteMem.inBounds8 write8Raw
-  simp [h]
+  simp only [h, decide_true, ↓reduceIte]
 
 theorem ByteMem.load32_eq_some_read32 {m : ByteMem} {addr : UInt32}
     (h : addr.toNat + 4 ≤ m.sizeBytes) :
     m.load32 addr = some (m.read32 addr) := by
   unfold ByteMem.load32 ByteMem.inBounds32
-  simp [h]
+  simp only [h, decide_true, ↓reduceIte]
 
 theorem ByteMem.load8U_eq_some_read8 {m : ByteMem} {addr : UInt32}
     (h : addr.toNat + 1 ≤ m.sizeBytes) :
     m.load8U addr = some (m.read8 addr).toUInt32 := by
   unfold ByteMem.load8U ByteMem.inBounds8
-  simp [h]
+  simp only [h, decide_true, ↓reduceIte]
 
 theorem ByteMem.store32_sizeBytes {m m' : ByteMem} {addr val : UInt32}
     (h : m.store32 addr val = some m') : m'.sizeBytes = m.sizeBytes := by
@@ -315,25 +315,63 @@ theorem ByteMem.load64_eq_some_read64 {m : ByteMem} {addr : UInt32}
     (h : addr.toNat + 8 ≤ m.sizeBytes) :
     m.load64 addr = some (m.read64 addr) := by
   unfold ByteMem.load64 ByteMem.inBounds64
-  simp [h]
+  simp only [h, decide_true, ↓reduceIte]
 
 theorem ByteMem.store64_sizeBytes {m m' : ByteMem} {addr : UInt32} {val : UInt64}
     (h : m.store64 addr val = some m') : m'.sizeBytes = m.sizeBytes := by
   unfold ByteMem.store64 at h; split at h <;> cases h; rfl
 
+-- =============================================================================
+-- 1b. Reusable UInt32 Address-Arithmetic Lemmas (Fast, No `decide`/`omega` Spam)
+-- =============================================================================
+
+theorem u32_toNat_lt (x : UInt32) : x.toNat < 2 ^ 32 :=
+  x.toBitVec.isLt
+
+theorem u32_add_toNat_of_lt {a b : UInt32} (h : a.toNat + b.toNat < 2 ^ 32) :
+    (a + b).toNat = a.toNat + b.toNat := by
+  rw [UInt32.toNat_add, Nat.mod_eq_of_lt h]
+
+theorem u32_add_ofNat_toNat {x : UInt32} {k : Nat} (hk : x.toNat + k < 2 ^ 32) :
+    (x + UInt32.ofNat k).toNat = x.toNat + k := by
+  have hklt : k < 2 ^ 32 := Nat.lt_of_le_of_lt (Nat.le_add_left k x.toNat) hk
+  have hk' : (UInt32.ofNat k).toNat = k := Nat.mod_eq_of_lt hklt
+  rw [UInt32.toNat_add, hk', Nat.mod_eq_of_lt hk]
+
+theorem u32_sub_toNat_of_le {a b : UInt32} (h : b.toNat ≤ a.toNat) :
+    (a - b).toNat = a.toNat - b.toNat :=
+  UInt32.toNat_sub_of_le a b (UInt32.le_iff_toNat_le.mpr h)
+
+theorem u32_add_noWrap_of_le {a b : UInt32} {lim : Nat}
+    (hlim : lim ≤ 2 ^ 32) (h : a.toNat + b.toNat < lim) :
+    a.toNat + b.toNat < 2 ^ 32 :=
+  Nat.lt_of_lt_of_le h hlim
+
+theorem u32_addr_off_bounds {base off : UInt32} {span width sz : Nat}
+    (hspan : base.toNat + span ≤ sz) (hsz : sz ≤ 2 ^ 32)
+    (hoff : off.toNat + width ≤ span) (hw : 0 < width) :
+    base.toNat + off.toNat < 2 ^ 32 ∧ base.toNat + off.toNat + width ≤ sz := by
+  have h1 : base.toNat + off.toNat + width ≤ sz :=
+    Nat.le_trans (by rw [Nat.add_assoc]; exact Nat.add_le_add_left hoff base.toNat) hspan
+  have h2 : base.toNat + off.toNat < sz :=
+    Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right hw) h1
+  exact ⟨Nat.lt_of_lt_of_le h2 hsz, h1⟩
+
+theorem u32_ne_of_toNat_lt {a b : UInt32} (h : a.toNat < b.toNat) : a ≠ b :=
+  fun heq => Nat.ne_of_lt h (congrArg UInt32.toNat heq)
+
 theorem effectiveAddr_zero (base : UInt32) : effectiveAddr base 0 = some base := by
   unfold effectiveAddr
   have hlt : (0 : UInt32).toNat + base.toNat < 2 ^ 32 := by
-    have h0 : (0 : UInt32).toNat = 0 := rfl
-    have h1 : base.toNat < 2 ^ 32 := base.toBitVec.isLt
-    omega
+    rw [UInt32.toNat_zero, Nat.zero_add]
+    exact base.toBitVec.isLt
   simp only [hlt, ↓reduceIte, UInt32.zero_add]
 
 theorem effectiveAddr_of_lt {base offset : UInt32}
     (h : base.toNat + offset.toNat < 2 ^ 32) :
     effectiveAddr base offset = some (base + offset) := by
   unfold effectiveAddr
-  have hcomm : offset.toNat + base.toNat < 2 ^ 32 := by omega
+  have hcomm : offset.toNat + base.toNat < 2 ^ 32 := by rw [Nat.add_comm]; exact h
   simp only [hcomm, ↓reduceIte, UInt32.add_comm]
 
 -- =============================================================================
@@ -439,7 +477,7 @@ theorem byteExecRaw_partial_of_triple
   | ok ctrl st' =>
     rw [hev] at hexec
     cases ctrl with
-    | br _ => simp at hexec
+    | br _ => cases hexec
     | normal =>
       dsimp only at hexec; cases hexec
       have ⟨_, hQ⟩ := htriple.partial_sound hpre hev
@@ -798,7 +836,7 @@ theorem hoare_binop {env} {instr : Instr} {op : UInt32 → UInt32 → UInt32}
   intro st h
   rcases st with ⟨l, g, m, stk⟩
   rcases h with ⟨b, a, rest, rfl, hq⟩
-  cases instr <;> simp [evalBinop] at hop <;> subst hop
+  cases instr <;> simp only [evalBinop, Option.some.injEq, reduceCtorEq] at hop <;> subst hop
   · exact wp_i32Eq (wp_nil ⟨rfl, hq⟩)
   · exact wp_i32Ne (wp_nil ⟨rfl, hq⟩)
   · exact wp_i32LtS (wp_nil ⟨rfl, hq⟩)
@@ -940,7 +978,7 @@ theorem wp_memoryCopy {env is locals globals mem len src dst rest Q}
     (h : ∀ m', mem.copyBytes dst src len = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
     WasmWP env (.memoryCopy :: is) ⟨locals, globals, mem, len :: src :: dst :: rest⟩ Q := by
   have hcp : ∃ m', mem.copyBytes dst src len = some m' := by
-    unfold ByteMem.copyBytes; simp [hdst, hsrc]
+    unfold ByteMem.copyBytes; simp only [hdst, hsrc, and_self, decide_true, ↓reduceIte]; exact ⟨_, rfl⟩
   obtain ⟨m', hm'⟩ := hcp
   apply wp_step_normal _ (h m' hm')
   intro f
@@ -961,7 +999,7 @@ theorem wp_memoryFill {env is locals globals mem len val dst rest Q}
     (h : ∀ m', mem.fillBytes dst val len = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
     WasmWP env (.memoryFill :: is) ⟨locals, globals, mem, len :: val :: dst :: rest⟩ Q := by
   have hfl : ∃ m', mem.fillBytes dst val len = some m' := by
-    unfold ByteMem.fillBytes; simp [hdst]
+    unfold ByteMem.fillBytes; simp only [hdst, decide_true, ↓reduceIte]; exact ⟨_, rfl⟩
   obtain ⟨m', hm'⟩ := hfl
   apply wp_step_normal _ (h m' hm')
   intro f
@@ -1025,7 +1063,7 @@ theorem wp_i64Store {env align off is locals globals mem lo hi base rest ea Q}
     (h : ∀ m', mem.store64 ea (u64OfHalves lo hi) = some m' → WasmWP env is ⟨locals, globals, m', rest⟩ Q) :
     WasmWP env (.i64Store align off :: is) ⟨locals, globals, mem, lo :: hi :: base :: rest⟩ Q := by
   have hst : ∃ m', mem.store64 ea (u64OfHalves lo hi) = some m' := by
-    unfold ByteMem.store64 ByteMem.inBounds64; simp [hbounds]
+    unfold ByteMem.store64 ByteMem.inBounds64; simp only [hbounds, decide_true, ↓reduceIte]; exact ⟨_, rfl⟩
   obtain ⟨m', hm'⟩ := hst
   apply wp_step_normal _ (h m' hm')
   intro f
@@ -1087,11 +1125,11 @@ theorem wp_brIf {env d is locals globals mem cond rest Q}
   by_cases hc : (cond != 0) = true
   · refine ⟨2, fun fuel hfuel => ?_⟩
     obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 2 := ⟨fuel - 2, by omega⟩
-    exact ⟨.br d, ⟨locals, globals, mem, rest⟩, by simp [byteEvalInstrs, byteEvalInstr, hc], ht hc⟩
+    exact ⟨.br d, ⟨locals, globals, mem, rest⟩, by simp only [byteEvalInstrs, byteEvalInstr, hc, ↓reduceIte], ht hc⟩
   · have hcf : (cond != 0) = false := Bool.eq_false_iff.mpr hc
     apply wp_step_normal _ (hf hcf)
     intro f
-    simp [byteEvalInstr, hcf]
+    simp only [byteEvalInstr, hcf, Bool.false_eq_true, ↓reduceIte]
 
 theorem hoare_br_if {env} (d : Nat) {P : StatePred} {is : List Instr} {Q : CtrlPred}
     (ht : ∀ l g m c rest, P ⟨l, g, m, c :: rest⟩ → (c != 0) = true → Q (.br d) ⟨l, g, m, rest⟩)
@@ -1344,7 +1382,7 @@ theorem hoare_loop
   cases cl with
   | normal =>
     cases f with
-    | zero => simp [byteEvalInstr] at hevl
+    | zero => cases hevl
     | succ f' =>
       refine ⟨.normal, st1, ?_, hql⟩
       simp only [byteEvalInstrs, hevl]
@@ -1490,7 +1528,7 @@ theorem Modifies.globalSet {W : ByteRegion} {G : GlobalSet}
     Modifies W G ⟨l1, g, m, stk1⟩ ⟨l2, setAt g idx v, m, stk2⟩ := by
   refine ⟨rfl, fun _ _ => rfl, fun i hi => ?_⟩
   have hne : i ≠ idx := fun h => hi (h ▸ hG)
-  simp [setAt, beq_false_of_ne hne]
+  simp only [setAt, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
 
 theorem Modifies.store32 {W : ByteRegion} {G : GlobalSet}
     {l1 l2 : Nat → UInt32} {g : Nat → UInt32} {m m' : ByteMem} {stk1 stk2 : List UInt32}
@@ -1584,21 +1622,13 @@ theorem DependsOnly.read8 (addr : UInt32) (P : UInt8 → Prop) :
   intro s1 s2 _ hm _ h
   rw [← hm addr rfl]; exact h
 
-private theorem u32_add_small_toNat' {x : UInt32} {k : Nat}
-    (hk : x.toNat + k < 2 ^ 32) (hklt : k < 2 ^ 32) :
-    (x + UInt32.ofNat k).toNat = x.toNat + k := by
-  have hk' : (UInt32.ofNat k).toNat = k := by
-    change k % 2 ^ 32 = k
-    exact Nat.mod_eq_of_lt hklt
-  rw [UInt32.toNat_add, hk', Nat.mod_eq_of_lt hk]
-
 theorem DependsOnly.read32 (addr : UInt32) (hnoWrap : addr.toNat + 4 ≤ 2 ^ 32) (P : UInt32 → Prop) :
     DependsOnly (fun a => addr.toNat ≤ a ∧ a < addr.toNat + 4) (fun _ => False)
       (fun st => P (st.mem.read32 addr)) := by
   intro s1 s2 _ hm _ h
-  have h1 : (addr + 1).toNat = addr.toNat + 1 := u32_add_small_toNat' (k := 1) (by omega) (by decide)
-  have h2 : (addr + 2).toNat = addr.toNat + 2 := u32_add_small_toNat' (k := 2) (by omega) (by decide)
-  have h3 : (addr + 3).toNat = addr.toNat + 3 := u32_add_small_toNat' (k := 3) (by omega) (by decide)
+  have h1 : (addr + 1).toNat = addr.toNat + 1 := u32_add_ofNat_toNat (k := 1) (by omega)
+  have h2 : (addr + 2).toNat = addr.toNat + 2 := u32_add_ofNat_toNat (k := 2) (by omega)
+  have h3 : (addr + 3).toNat = addr.toNat + 3 := u32_add_ofNat_toNat (k := 3) (by omega)
   have heq : s2.mem.read32 addr = s1.mem.read32 addr :=
     ByteMem.read32_eq_of_read8_eq
       (hm addr (by omega)).symm
