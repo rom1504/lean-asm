@@ -478,4 +478,29 @@ theorem countdown_loop_triple (env : ModuleEnv) (g : Nat → UInt32) (m : ByteMe
   · rename_i hz
     simpa [bne] using hz
 
+-- =============================================================================
+-- Demo 7: Straight-Line Store Chain via `wasm_vcg_raw` (`let`-bound `write32Raw`)
+--   + Reusable `u32_addr_off_bounds` Address-Arithmetic Helper
+-- =============================================================================
+
+/-- Verifies `wasm_vcg_raw` `let`-binds intermediate `write32Raw` states without term blowup. -/
+theorem raw_store_chain_triple (env : ModuleEnv) (base v0 v1 v2 : UInt32)
+    (g : Nat → UInt32) (m : ByteMem)
+    (hspan : base.toNat + 12 ≤ m.sizeBytes) (hsz : m.sizeBytes ≤ 2 ^ 32) :
+    WasmTriple env
+      (fun st => st = ⟨initLocals [base, v0, v1, v2], g, m, []⟩)
+      [ .localGet 0, .localGet 1, .i32Store 2 0,
+        .localGet 0, .localGet 2, .i32Store 2 4,
+        .localGet 0, .localGet 3, .i32Store 2 8 ]
+      (NormalPost (fun st' =>
+        st'.mem = write32Raw (write32Raw (write32Raw m base v0) (base + 4) v1) (base + 8) v2 ∧
+        st'.mem.sizeBytes = m.sizeBytes)) := by
+  have hb4 := u32_addr_off_bounds (base := base) (off := 4) (span := 12) (width := 4)
+    hspan hsz (by decide) (by decide)
+  have hb8 := u32_addr_off_bounds (base := base) (off := 8) (span := 12) (width := 4)
+    hspan hsz (by decide) (by decide)
+  rintro _ rfl
+  unfold NormalPost
+  wasm_vcg_raw
+
 end Proofs.VCGDemo
