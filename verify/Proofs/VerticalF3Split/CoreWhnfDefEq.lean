@@ -206,11 +206,13 @@ theorem is_def_eq_f3_closure (env : VEnv) (lctx : VLctx) :
       Spec.IsDefEq env lctx (.app f1 a1) (.app f2 a2)) ∧
     (∀ n1 n2 d1 d2 b1 b2 bi1 bi2 fid,
       Spec.IsDefEq env lctx d1 d2 → VLctx.find? lctx fid = none →
+      b1.occursFVar fid = false → b2.occursFVar fid = false →
       Spec.IsDefEq env ({ fvarId := fid, type := d1, val? := none } :: lctx)
         (b1.instantiate1 (.fvar fid)) (b2.instantiate1 (.fvar fid)) →
       Spec.IsDefEq env lctx (.lam n1 d1 b1 bi1) (.lam n2 d2 b2 bi2)) ∧
     (∀ n1 n2 d1 d2 b1 b2 bi1 bi2 fid,
       Spec.IsDefEq env lctx d1 d2 → VLctx.find? lctx fid = none →
+      b1.occursFVar fid = false → b2.occursFVar fid = false →
       Spec.IsDefEq env ({ fvarId := fid, type := d1, val? := none } :: lctx)
         (b1.instantiate1 (.fvar fid)) (b2.instantiate1 (.fvar fid)) →
       Spec.IsDefEq env lctx (.forallE n1 d1 b1 bi1) (.forallE n2 d2 b2 bi2)) ∧
@@ -220,8 +222,8 @@ theorem is_def_eq_f3_closure (env : VEnv) (lctx : VLctx) :
     (∀ n dom bodyTy f bi, Spec.HasType env lctx f (.forallE n dom bodyTy bi) →
       Spec.IsDefEq env lctx f (.lam n dom (.app (f.liftBVars 0 1) (.bvar 0)) bi)) :=
   ⟨.refl, fun _ _ h => .sort h, fun _ _ _ _ hf ha => .app hf ha,
-   fun _ _ _ _ _ _ _ _ _ hd hfr hb => .lam hd hfr hb,
-   fun _ _ _ _ _ _ _ _ _ hd hfr hb => .forallE hd hfr hb,
+   fun _ _ _ _ _ _ _ _ _ hd hfr hb1 hb2 hb => .lam hd hfr hb1 hb2 hb,
+   fun _ _ _ _ _ _ _ _ _ hd hfr hb1 hb2 hb => .forallE hd hfr hb1 hb2 hb,
    fun _ _ _ hp h1 h2 => .proofIrrel hp h1 h2,
    fun _ _ _ _ _ hf => .eta hf⟩
 

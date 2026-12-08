@@ -258,7 +258,7 @@ theorem test_let_concrete_typing :
       ((VExpr.sort (.succ .zero)).instantiate1 (.fvar 1)) := by
     rw [instantiate1_bvar0, instantiate1_closed rfl]
     exact HasType.fvar (d := { fvarId := 1, type := .sort (.succ .zero), val? := some (.sort .zero) }) rfl
-  have h := HasType.letE (n := 1) hty hval hfresh hbd
+  have h := HasType.letE (n := 1) hty hval hfresh rfl rfl rfl rfl hbd
   rwa [instantiate1_closed rfl] at h
 
 /-- Concrete valid environment:
@@ -286,12 +286,12 @@ theorem test_valid_env_polymorphic_id :
     refine ⟨.imax (.succ (.param 10)) (.succ (.param 10)), ?_⟩
     exact HasType.forallE (fid := 1)
       (HasType.sort (.param 10))
-      rfl
+      rfl rfl rfl
       (by rw [instantiate1_closed rfl]; exact HasType.sort (.param 10))
   · -- Value `λ x : Sort u, x` has type `Sort u → Sort u`
     exact HasType.lam (fid := 1)
       (HasType.sort (.param 10))
-      rfl
+      rfl rfl rfl rfl
       (by
         rw [instantiate1_bvar0, instantiate1_closed rfl]
         exact HasType.fvar (d := { fvarId := 1, type := .sort (.param 10), val? := none }) rfl)
@@ -315,6 +315,8 @@ theorem test_eta_lam_vs_other (env : VEnv) (lctx : VLctx)
     (hf : HasType env lctx f (.forallE n2 dom bodyTy bi2))
     (hflbr : f.looseBVarRange = 0)
     (hfresh : VLctx.find? lctx fid = none)
+    (hbFresh : b.occursFVar fid = false)
+    (hfFresh : f.occursFVar fid = false)
     (hbody : IsDefEq env ({ fvarId := fid, type := dom, val? := none } :: lctx)
       (b.instantiate1 (.fvar fid)) (.app f (.fvar fid))) :
     IsDefEq env lctx (.lam n1 dom b bi1) f := by
@@ -323,7 +325,7 @@ theorem test_eta_lam_vs_other (env : VEnv) (lctx : VLctx)
   have hlift : f.liftBVars 0 1 = f := VExpr.liftBVars_of_lbr_le 1 f 0 (by omega)
   rw [hlift] at heta
   have hlam : IsDefEq env lctx (.lam n1 dom b bi1) (.lam n2 dom (.app f (.bvar 0)) bi2) := by
-    refine IsDefEq.lam (IsDefEq.refl dom) hfresh ?_
+    refine IsDefEq.lam (IsDefEq.refl dom) hfresh hbFresh (by simp [VExpr.occursFVar, hfFresh]) ?_
     have happ : (VExpr.app f (.bvar 0)).instantiate1 (.fvar fid) = .app f (.fvar fid) := by
       simp [VExpr.instantiate1, VExpr.instantiate1At,
         VExpr.instantiate1At_of_lbr_le (.fvar fid) f 0 (by omega), liftBVars_zero_delta]
@@ -377,5 +379,52 @@ theorem test_litStr_typing :
     let env : VEnv := [.induct 200 [] (.sort (.succ .zero)) 0 0]
     HasType env [] (.litStr 0x100) (.const 200 []) :=
   HasType.litStr (d := .induct 200 [] (.sort (.succ .zero)) 0 0) rfl rfl
+
+-- =============================================================================
+-- 5. Wave 22 S0 Regression Tests: `occursFVar` Freshness & `HasType.proj`
+-- =============================================================================
+
+/-- `occursFVar` detects an unbound `fvar fid` inside a binder body. -/
+example : (VExpr.app (.bvar 0) (.fvar 7)).occursFVar 7 = true := rfl
+example : (VExpr.app (.bvar 0) (.fvar 7)).occursFVar 8 = false := rfl
+
+/-- Closed expressions contain no `fvar`, so `occursFVar fid = false` for every `fid`. -/
+theorem test_closed_not_occursFVar (e : VExpr) (fid : VName) (hc : e.isClosed) :
+    e.occursFVar fid = false :=
+  VExpr.occursFVar_of_containsFVar_false fid e hc.2
+
+/-- Concrete `HasType.proj` regression test for a 2-parameter structure `Pair A B`
+    with constructor `Pair.mk : ∀ (A : Prop) (B : Prop), A → B → Pair A B`. -/
+theorem test_proj_typing_pair :
+    let pairTy := VExpr.forallE 1 (.sort .zero) (.forallE 2 (.sort .zero) (.sort .zero) 0) 0
+    let ctorTy :=
+      VExpr.forallE 1 (.sort .zero)
+        (.forallE 2 (.sort .zero)
+          (.forallE 3 (.bvar 1)
+            (.forallE 4 (.bvar 1)
+              (.app (.app (.const 300 []) (.bvar 3)) (.bvar 2)) 0) 0) 0) 0
+    let env : VEnv := [
+      .axiom 304 [] (.app (.app (.const 300 []) (.const 302 [])) (.const 303 [])),
+      .axiom 303 [] (.sort .zero),
+      .axiom 302 [] (.sort .zero),
+      .ctor 301 [] ctorTy 300 0 2 2,
+      .induct 300 [] pairTy 2 0
+    ]
+    HasType env [] (.proj 300 0 (.const 304 [])) (.const 302 []) ∧
+    HasType env [] (.proj 300 1 (.const 304 [])) (.const 303 []) := by
+  intro pairTy ctorTy env
+  have hp : HasType env [] (.const 304 []) (VExpr.mkAppList (.const 300 []) [.const 302 [], .const 303 []]) := by
+    have h := HasType.const (env := env) (lctx := []) (c := 304)
+      (d := .axiom 304 [] (.app (.app (.const 300 []) (.const 302 [])) (.const 303 []))) (ls := []) rfl rfl
+    simpa [VDecl.type, VDecl.lparams, VExpr.substLevels_nil, VExpr.mkAppList] using h
+  constructor
+  · exact HasType.proj (sname := 300) (ctorName := 301) (idx := 0)
+      (indLparams := []) (indTy := pairTy) (ctorTy := ctorTy)
+      (numParams := 2) (numFields := 2) (ls := []) (params := [.const 302 [], .const 303 []])
+      rfl rfl rfl rfl (by decide) hp rfl
+  · exact HasType.proj (sname := 300) (ctorName := 301) (idx := 1)
+      (indLparams := []) (indTy := pairTy) (ctorTy := ctorTy)
+      (numParams := 2) (numFields := 2) (ls := []) (params := [.const 302 [], .const 303 []])
+      rfl rfl rfl rfl (by decide) hp rfl
 
 end Spec.SpecTests

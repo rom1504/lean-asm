@@ -210,6 +210,45 @@ def VExpr.containsFVar : VExpr → Bool
   | .proj _ _ inner  => inner.containsFVar
   | .mdata inner     => inner.containsFVar
 
+/-- Boolean predicate: does free variable `fvar fid` occur anywhere in `e`? -/
+def VExpr.occursFVar (fid : VName) : VExpr → Bool
+  | .bvar _          => false
+  | .fvar id         => id == fid
+  | .sort _          => false
+  | .const _ _       => false
+  | .app fn arg      => fn.occursFVar fid || arg.occursFVar fid
+  | .lam _ d b _     => d.occursFVar fid || b.occursFVar fid
+  | .forallE _ d b _ => d.occursFVar fid || b.occursFVar fid
+  | .letE _ ty v b   => ty.occursFVar fid || v.occursFVar fid || b.occursFVar fid
+  | .litNat _ _ _    => false
+  | .litStr _        => false
+  | .proj _ _ inner  => inner.occursFVar fid
+  | .mdata inner     => inner.occursFVar fid
+
+theorem VExpr.occursFVar_of_containsFVar_false (fid : VName) :
+    ∀ e : VExpr, e.containsFVar = false → e.occursFVar fid = false
+  | .bvar _, _ | .sort _, _ | .const _ _, _ | .litNat _ _ _, _ | .litStr _, _ => rfl
+  | .fvar _, h => by simp [containsFVar] at h
+  | .app fn arg, h => by
+    simp only [containsFVar, Bool.or_eq_false_iff] at h
+    simp [occursFVar, occursFVar_of_containsFVar_false fid fn h.1,
+      occursFVar_of_containsFVar_false fid arg h.2]
+  | .lam _ d b _, h => by
+    simp only [containsFVar, Bool.or_eq_false_iff] at h
+    simp [occursFVar, occursFVar_of_containsFVar_false fid d h.1,
+      occursFVar_of_containsFVar_false fid b h.2]
+  | .forallE _ d b _, h => by
+    simp only [containsFVar, Bool.or_eq_false_iff] at h
+    simp [occursFVar, occursFVar_of_containsFVar_false fid d h.1,
+      occursFVar_of_containsFVar_false fid b h.2]
+  | .letE _ ty v b, h => by
+    simp only [containsFVar, Bool.or_eq_false_iff] at h
+    simp [occursFVar, occursFVar_of_containsFVar_false fid ty h.1.1,
+      occursFVar_of_containsFVar_false fid v h.1.2,
+      occursFVar_of_containsFVar_false fid b h.2]
+  | .proj _ _ inner, h => occursFVar_of_containsFVar_false fid inner h
+  | .mdata inner, h => occursFVar_of_containsFVar_false fid inner h
+
 /-- A `VExpr` is closed iff it has no loose BVars and no FVars. -/
 def VExpr.isClosed (e : VExpr) : Prop :=
   e.looseBVarRange = 0 ∧ e.containsFVar = false
@@ -609,6 +648,33 @@ def VLevel.listEquiv : List VLevel → List VLevel → Prop
   | u :: us, v :: vs => u.isEquiv v ∧ VLevel.listEquiv us vs
   | _, _ => False
 
+/-- Left-associated application `f a₁ ... aₙ`. -/
+def VExpr.mkAppList (f : VExpr) : List VExpr → VExpr
+  | [] => f
+  | a :: as => VExpr.mkAppList (.app f a) as
+
+/-- Peel `∀` binders and instantiate each with the corresponding argument. -/
+def VExpr.instForallArgs : VExpr → List VExpr → Option VExpr
+  | ty, [] => some ty
+  | .forallE _ _ body _, a :: as => VExpr.instForallArgs (body.instantiate1 a) as
+  | _, _ :: _ => none
+
+/-- Peel `k` prior structure fields starting at index `i`, substituting `.proj sname j inner`. -/
+def VExpr.instProjFields (sname : VName) (inner : VExpr) : VExpr → Nat → Nat → Option VExpr
+  | ty, _, 0 => some ty
+  | .forallE _ _ body _, i, k + 1 =>
+      VExpr.instProjFields sname inner (body.instantiate1 (.proj sname (UInt32.ofNat i) inner)) (i + 1) k
+  | _, _, _ + 1 => none
+
+/-- Compute the field type of `.proj sname idx inner` from constructor type `ctorTy` and `params`. -/
+def VExpr.projFieldType (sname : VName) (inner ctorTy : VExpr) (params : List VExpr) (idx : Nat) :
+    Option VExpr := do
+  let ty1 ← VExpr.instForallArgs ctorTy params
+  let ty2 ← VExpr.instProjFields sname inner ty1 0 idx
+  match ty2 with
+  | .forallE _ fieldTy _ _ => some fieldTy
+  | _ => none
+
 mutual
   /-- Independent mathematical definitional equality judgment `env ; lctx ⊢ e1 ≡ e2`. -/
   inductive IsDefEq (env : VEnv) : VLctx → VExpr → VExpr → Prop where
@@ -644,12 +710,16 @@ mutual
     | lam {lctx : VLctx} {n1 n2 : VName} {d1 d2 b1 b2 : VExpr} {bi1 bi2 : UInt32} {fid : VName} :
         IsDefEq env lctx d1 d2 →
         VLctx.find? lctx fid = none →
+        b1.occursFVar fid = false →
+        b2.occursFVar fid = false →
         IsDefEq env ({ fvarId := fid, type := d1, val? := none } :: lctx)
           (b1.instantiate1 (.fvar fid)) (b2.instantiate1 (.fvar fid)) →
         IsDefEq env lctx (.lam n1 d1 b1 bi1) (.lam n2 d2 b2 bi2)
     | forallE {lctx : VLctx} {n1 n2 : VName} {d1 d2 b1 b2 : VExpr} {bi1 bi2 : UInt32} {fid : VName} :
         IsDefEq env lctx d1 d2 →
         VLctx.find? lctx fid = none →
+        b1.occursFVar fid = false →
+        b2.occursFVar fid = false →
         IsDefEq env ({ fvarId := fid, type := d1, val? := none } :: lctx)
           (b1.instantiate1 (.fvar fid)) (b2.instantiate1 (.fvar fid)) →
         IsDefEq env lctx (.forallE n1 d1 b1 bi1) (.forallE n2 d2 b2 bi2)
@@ -676,12 +746,17 @@ mutual
     | forallE {lctx : VLctx} {n : VName} {dom body : VExpr} {bi : UInt32} {u v : VLevel} {fid : VName} :
         HasType env lctx dom (.sort u) →
         VLctx.find? lctx fid = none →
+        dom.occursFVar fid = false →
+        body.occursFVar fid = false →
         HasType env ({ fvarId := fid, type := dom, val? := none } :: lctx)
           (body.instantiate1 (.fvar fid)) (.sort v) →
         HasType env lctx (.forallE n dom body bi) (.sort (.imax u v))
     | lam {lctx : VLctx} {n : VName} {dom body bodyTy : VExpr} {bi : UInt32} {u : VLevel} {fid : VName} :
         HasType env lctx dom (.sort u) →
         VLctx.find? lctx fid = none →
+        dom.occursFVar fid = false →
+        body.occursFVar fid = false →
+        bodyTy.occursFVar fid = false →
         HasType env ({ fvarId := fid, type := dom, val? := none } :: lctx)
           (body.instantiate1 (.fvar fid)) (bodyTy.instantiate1 (.fvar fid)) →
         HasType env lctx (.lam n dom body bi) (.forallE n dom bodyTy bi)
@@ -693,6 +768,10 @@ mutual
         HasType env lctx ty (.sort u) →
         HasType env lctx val ty →
         VLctx.find? lctx fid = none →
+        ty.occursFVar fid = false →
+        val.occursFVar fid = false →
+        body.occursFVar fid = false →
+        bodyTy.occursFVar fid = false →
         HasType env ({ fvarId := fid, type := ty, val? := some val } :: lctx)
           (body.instantiate1 (.fvar fid)) (bodyTy.instantiate1 (.fvar fid)) →
         HasType env lctx (.letE n ty val body) (bodyTy.instantiate1 val)
@@ -704,6 +783,17 @@ mutual
         VEnv.find? env strName = some d →
         d.lparams = [] →
         HasType env lctx (.litStr strOff) (.const strName [])
+    | proj {lctx : VLctx} {sname ctorName : VName} {idx : UInt32} {inner fieldTy : VExpr}
+        {indLparams : List VName} {indTy ctorTy : VExpr}
+        {numParams numFields : Nat} {ls : List VLevel} {params : List VExpr} :
+        VEnv.find? env sname = some (.induct sname indLparams indTy numParams 0) →
+        VEnv.find? env ctorName = some (.ctor ctorName indLparams ctorTy sname 0 numParams numFields) →
+        ls.length = indLparams.length →
+        params.length = numParams →
+        idx.toNat < numFields →
+        HasType env lctx inner (VExpr.mkAppList (.const sname ls) params) →
+        VExpr.projFieldType sname inner (ctorTy.substLevels indLparams ls) params idx.toNat = some fieldTy →
+        HasType env lctx (.proj sname idx inner) fieldTy
     | mdata {lctx : VLctx} {e ty : VExpr} :
         HasType env lctx e ty →
         HasType env lctx (.mdata e) ty
