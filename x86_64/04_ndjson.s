@@ -4,7 +4,7 @@
 # 04_ndjson.s — Streaming lean4export v3.0/v3.1 NDJSON Parser in x86_64 Assembly
 # =============================================================================
 
-.equ NAME_MAP,          0x3C000000
+.equ NAME_MAP,          0x7E000000
 .equ LEVEL_MAP,         0x3C800000
 .equ EXPR_MAP,          0x5C000000
 .equ STR_SCRATCH,       0x40C00000

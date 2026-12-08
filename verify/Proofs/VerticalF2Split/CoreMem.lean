@@ -32,8 +32,8 @@ mutual
     | _, _, _, .fvarDelta hf hv => .fvarDelta hf hv
     | _, _, _, .mdata e => .mdata e
     | _, _, _, .app h1 h2 => .app (isDefEq_weaken_env hfresh h1) (isDefEq_weaken_env hfresh h2)
-    | _, _, _, .lam h1 hfr h2 => .lam (isDefEq_weaken_env hfresh h1) hfr (isDefEq_weaken_env hfresh h2)
-    | _, _, _, .forallE h1 hfr h2 => .forallE (isDefEq_weaken_env hfresh h1) hfr (isDefEq_weaken_env hfresh h2)
+    | _, _, _, .lam h1 hfr hb1 hb2 h2 => .lam (isDefEq_weaken_env hfresh h1) hfr hb1 hb2 (isDefEq_weaken_env hfresh h2)
+    | _, _, _, .forallE h1 hfr hb1 hb2 h2 => .forallE (isDefEq_weaken_env hfresh h1) hfr hb1 hb2 (isDefEq_weaken_env hfresh h2)
     | _, _, _, .proofIrrel hp h1 h2 =>
       .proofIrrel (hasType_weaken_env hfresh hp) (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2)
     | _, _, _, .eta hf =>
@@ -44,12 +44,16 @@ mutual
     | _, _, _, .sort u => .sort u
     | _, _, _, .fvar hf => .fvar hf
     | _, _, _, .const hf hlen => .const (venv_find_cons_of_fresh hfresh hf) hlen
-    | _, _, _, .forallE h1 hfr h2 => .forallE (hasType_weaken_env hfresh h1) hfr (hasType_weaken_env hfresh h2)
-    | _, _, _, .lam h1 hfr h2 => .lam (hasType_weaken_env hfresh h1) hfr (hasType_weaken_env hfresh h2)
+    | _, _, _, .forallE h1 hfr hd hb h2 => .forallE (hasType_weaken_env hfresh h1) hfr hd hb (hasType_weaken_env hfresh h2)
+    | _, _, _, .lam h1 hfr hd hb hbt h2 => .lam (hasType_weaken_env hfresh h1) hfr hd hb hbt (hasType_weaken_env hfresh h2)
     | _, _, _, .app h1 h2 => .app (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2)
-    | _, _, _, .letE h1 h2 hfr h3 => .letE (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2) hfr (hasType_weaken_env hfresh h3)
+    | _, _, _, .letE h1 h2 hfr ht hv hb hbt h3 =>
+      .letE (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2) hfr ht hv hb hbt (hasType_weaken_env hfresh h3)
     | _, _, _, .litNat hf hlp => .litNat (venv_find_cons_of_fresh hfresh hf) hlp
     | _, _, _, .litStr hf hlp => .litStr (venv_find_cons_of_fresh hfresh hf) hlp
+    | _, _, _, .proj hind hctor hls hps hidx hinner hfty =>
+      .proj (venv_find_cons_of_fresh hfresh hind) (venv_find_cons_of_fresh hfresh hctor)
+        hls hps hidx (hasType_weaken_env hfresh hinner) hfty
     | _, _, _, .mdata h => .mdata (hasType_weaken_env hfresh h)
     | _, _, _, .conv h1 hde h2 => .conv (hasType_weaken_env hfresh h1) (isDefEq_weaken_env hfresh hde) (hasType_weaken_env hfresh h2)
 end

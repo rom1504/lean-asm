@@ -197,8 +197,6 @@ s_snd:          .ascii "snd"
 .align 4
 canary_offsets:
     .long 0x0000FFFC
-    .long 0x01FFFFFC
-    .long 0x03FFFFFC
     .long 0x04FFFFFC
     .long 0x05FFFFFC
     .long 0x067FFFFC
@@ -213,7 +211,11 @@ canary_offsets:
     .long 0x53FFFFFC
     .long 0x5BFFFFFC
     .long 0x6BFFFFFC
-.equ NUM_CANARIES, 17
+    .long 0x7BFFFFFC
+    .long 0x7DFFFFFC
+    .long 0x7EFFFFFC
+    .long 0x7F7FFFFC
+.equ NUM_CANARIES, 19
 
 .align 16
 .Lc_rt_nl:
@@ -317,7 +319,7 @@ str_intern:
     add     ecx, 7
     and     ecx, -4                     # 4 + align4(len)
     lea     edx, [rax + rcx]
-    cmp     edx, 0x01FFFFF0
+    cmp     edx, 0x04FFFFF0
     ja      .Lsi_oom
     mov     [rip + g_str_ptr], edx
     # Write length
@@ -593,14 +595,14 @@ kernel_init:
     mov     edx, 0x3FFFFFF
     call    presize_mask
     mov     [rip + g_expr_ht_mask], eax
-    # NAME_HT: target_slots = file_size / 200, clamped to [0xFFFF, 0x3FFFFF]
+    # NAME_HT: target_slots = file_size / 200, clamped to [0xFFFF, 0x7FFFFF]
     mov     rax, [rip + g_stdin_size]
     xor     edx, edx
     mov     rcx, 200
     div     rcx
     mov     rdi, rax
     mov     esi, 0xFFFF
-    mov     edx, 0x3FFFFF
+    mov     edx, 0x7FFFFF
     call    presize_mask
     mov     [rip + g_name_ht_mask], eax
     # ENV_HT: target_slots = file_size / 1500, clamped to [0xFFFF, 0x1FFFFF]
@@ -620,19 +622,20 @@ kernel_init:
     mov     dword ptr [rip + g_par_decl_epoch],    0xC0000001
     mov     dword ptr [rip + g_p1_direct],         0
 
-    # Initialize Name.anonymous at NameId=0 (0x02000000)
-    mov     eax, 0x02000000
+    # Initialize Name.anonymous at NameId=0 (0x78000000)
+    mov     eax, 0x78000000
     mov     dword ptr [r15 + rax],      0
     mov     dword ptr [r15 + rax + 4],  0
     mov     dword ptr [r15 + rax + 8],  0
     mov     dword ptr [r15 + rax + 12], 0x811C9DC5
 
-    # Initialize Level.zero at LevelId=0 (0x05000000)
+    # Initialize Level.zero at LevelId=0 (0x05000000) & LEVEL_NORM[0] (0x7F000000)
     mov     eax, 0x05000000
     mov     dword ptr [r15 + rax],      0
     mov     dword ptr [r15 + rax + 4],  0
     mov     dword ptr [r15 + rax + 8],  0
     mov     dword ptr [r15 + rax + 12], 0x9E3779B9
+    mov     qword ptr [r15 + 0x7F000000], 0
 
     call    write_canaries
 
@@ -1590,7 +1593,7 @@ par_run_phase2:
 
 # -----------------------------------------------------------------------------
 # par_precheck_decls_lt() — READ-ONLY on EXPR_ARENA/DECL_ARENA (zero COW!)
-# 1) Builds NameId -> DeclId direct lookup table in dead NAME_MAP (0x3C000000)
+# 1) Builds NameId -> DeclId direct lookup table in dead NAME_MAP (0x7E000000)
 #    and sets g_par_n2d_ready = g_name_cnt for 3-instruction O(1) env_find!
 # 2) Computes bottom-up max_dep[cid(e)] in dead EXPR_MAP (0x5C000000) and tags
 #    acyclic deferred Thm/Opaque decls in g_par_shm with bit 31.
@@ -1613,7 +1616,7 @@ par_precheck_decls_lt:
 
     mov     ecx, [rip + g_name_cnt]
     shl     ecx, 2
-    lea     rdi, [r15 + 0x3C000000]
+    lea     rdi, [r15 + 0x7E000000]
     xor     eax, eax
     rep     stosb
 
@@ -1625,7 +1628,7 @@ par_precheck_decls_lt:
     mov     rax, rdx
     shl     rax, 6
     mov     eax, [r15 + rax + 0x32800000 + 4]           # decl.name
-    mov     [r15 + rax * 4 + 0x3C000000], edx           # NAME_MAP[name] = d
+    mov     [r15 + rax * 4 + 0x7E000000], edx           # NAME_MAP[name] = d
     inc     edx
     jmp     .Lpdl_n2d_lp
 .Lpdl_n2d_done:
@@ -1711,12 +1714,12 @@ par_precheck_decls_lt:
 .Lpdl_lvl_done:
 
     mov     eax, [rip + g_name_Nat]
-    mov     r8d, [r15 + rax * 4 + 0x3C000000]
+    mov     r8d, [r15 + rax * 4 + 0x7E000000]
     mov     ecx, 0x000FFFFF
     test    r8d, r8d
     cmovz   r8d, ecx
     mov     eax, [rip + g_name_String]
-    mov     r9d, [r15 + rax * 4 + 0x3C000000]
+    mov     r9d, [r15 + rax * 4 + 0x7E000000]
     test    r9d, r9d
     cmovz   r9d, ecx
 
@@ -1776,7 +1779,7 @@ par_precheck_decls_lt:
     jmp     .Lpdl_store
 .Lpdl_const:
     mov     ecx, [r15 + rax + 0x06800000 + 4]
-    mov     edx, [r15 + rcx * 4 + 0x3C000000]
+    mov     edx, [r15 + rcx * 4 + 0x7E000000]
     mov     ecx, 0x000FFFFF
     test    edx, edx
     cmovz   edx, ecx
@@ -1847,7 +1850,7 @@ par_precheck_decls_lt:
     jmp     .Lpdl_store
 .Lpdl_proj:
     mov     ecx, [r15 + rax + 0x06800000 + 4]
-    mov     edx, [r15 + rcx * 4 + 0x3C000000]
+    mov     edx, [r15 + rcx * 4 + 0x7E000000]
     mov     esi, 0x000FFFFF
     test    edx, edx
     cmovz   edx, esi

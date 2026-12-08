@@ -5,7 +5,7 @@
 #                Declaration Checkers (Axiom, Def, Thm, Opaque, Quot, Inductive)
 # =============================================================================
 
-.equ NAME_ARENA,        0x02000000
+.equ NAME_ARENA,        0x78000000
 .equ LEVEL_ARENA,       0x05000000
 .equ EXPR_ARENA,        0x06800000
 .equ DECL_ARENA,        0x32800000
@@ -102,7 +102,7 @@ env_ht_grow:
 env_find:
     cmp     edi, [rip + g_par_n2d_ready]
     jae     .Lef_ht
-    mov     eax, [r15 + rdi * 4 + 0x3C000000]
+    mov     eax, [r15 + rdi * 4 + 0x7E000000]
     ret
 .Lef_ht:
     mov     edx, [rip + g_env_ht_mask]
@@ -259,7 +259,7 @@ infer_type_core:
     mov     ecx, [r15 + r8 + EXPR_ARENA + 4]            # name
     cmp     ecx, [rip + g_par_n2d_ready]
     jae     .Lit_slow_entry
-    mov     eax, [r15 + rcx * 4 + 0x3C000000]           # decl_id = NAME_MAP[name]
+    mov     eax, [r15 + rcx * 4 + 0x7E000000]           # decl_id = NAME_MAP[name]
     test    eax, eax
     jz      .Lit_slow_entry
     shl     rax, 6

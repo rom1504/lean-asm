@@ -2193,8 +2193,54 @@ unfold_delta_step:
 
 # -----------------------------------------------------------------------------
 # Helper: levels_equiv(edi=off1, esi=off2, edx=len) -> eax (0/1)
+# 4-way SSE2 pcmpeqd + pmovmskb fast path + zero-spill len<=1 fast path (Lab 6 Exp C)
 # -----------------------------------------------------------------------------
 levels_equiv:
+    test    edx, edx
+    jz      .Lle_yes_fast
+    cmp     edi, esi
+    je      .Lle_yes_fast
+    mov     edi, edi
+    mov     esi, esi
+    cmp     edx, 1
+    jne     .Lle_multi
+    mov     edi, [r15 + rdi]
+    mov     esi, [r15 + rsi]
+    cmp     edi, esi
+    je      .Lle_yes_fast
+    jmp     level_is_equiv
+.Lle_yes_fast:
+    mov     eax, 1
+    ret
+.Lle_multi:
+    # 4-way SSE2 chunk loop (no callee-saved spills when all 4-wide chunks match!)
+    cmp     edx, 4
+    jb      .Lle_tail_fast
+.Lle_sse_lp:
+    movdqu  xmm0, [r15 + rdi]
+    movdqu  xmm1, [r15 + rsi]
+    pcmpeqd xmm0, xmm1
+    pmovmskb eax, xmm0
+    cmp     eax, 0xFFFF
+    jne     .Lle_slow_entry
+    add     edi, 16
+    add     esi, 16
+    sub     edx, 4
+    cmp     edx, 4
+    jae     .Lle_sse_lp
+    test    edx, edx
+    jz      .Lle_yes_fast
+.Lle_tail_fast:
+    mov     eax, [r15 + rdi]
+    cmp     eax, [r15 + rsi]
+    jne     .Lle_slow_entry
+    add     edi, 4
+    add     esi, 4
+    dec     edx
+    jnz     .Lle_tail_fast
+    mov     eax, 1
+    ret
+.Lle_slow_entry:
     push    rbx
     push    r12
     push    r13
@@ -2210,9 +2256,12 @@ levels_equiv:
     lea     ecx, [r13d + ebx * 4]
     mov     edi, [r15 + rax]
     mov     esi, [r15 + rcx]
+    cmp     edi, esi
+    je      .Lle_next
     call    level_is_equiv
     test    eax, eax
     jz      .Lle_no
+.Lle_next:
     inc     ebx
     jmp     .Lle_loop
 .Lle_yes:
@@ -2384,7 +2433,7 @@ uninst_type:
     mov     edx, [r15 + r8 + EXPR_ARENA + 4]            # name
     cmp     edx, [rip + g_par_n2d_ready]
     jae     .Lut_const_find
-    mov     edx, [r15 + rdx * 4 + 0x3C000000]
+    mov     edx, [r15 + rdx * 4 + 0x7E000000]
     test    edx, edx
     jnz     .Lut_const_ok
     xor     eax, eax

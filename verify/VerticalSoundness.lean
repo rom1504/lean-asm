@@ -1414,10 +1414,12 @@ theorem pi_formation_f1_sound
     -- 2. Body `bd` (abstracted over fresh `fvarId`) in Fragment F1 under extended `lctx`
     --    infers `sortV` = `Sort v` via real Wasm `$infer_type` (245)
     (hfresh : VLctx.find? lctx fvarId = none)
+    (hdomFresh : (A.denoteExpr dom).occursFVar fvarId = false)
     (A_ext : ArenaValid m1 g1 env ({ fvarId := fvarId, type := A.denoteExpr dom, val? := none } :: lctx))
     (hExtLvlV : A_ext.lvlValid = A.lvlValid) (hExtLvlD : A_ext.denoteLevel = A.denoteLevel)
     (hbdV : A_ext.exprValid bd) (hbdF1 : FragmentF1 A_ext bd)
-    {bdAbs : VExpr} (hbdInst : bdAbs.instantiate1 (.fvar fvarId) = A_ext.denoteExpr bd)
+    {bdAbs : VExpr} (hbdFresh : bdAbs.occursFVar fvarId = false)
+    (hbdInst : bdAbs.instantiate1 (.fvar fvarId) = A_ext.denoteExpr bd)
     (hExecBd : byteExecRaw verticalEnv f2 rawBody_infer_type [bd] g1 m1 = some ([sortV], g2, m2))
     (hsortVNe0 : sortV ≠ 0)
     (hvV : A.lvlValid vLvl) (hsortVDen : A_ext.denoteExpr sortV = .sort (A.denoteLevel vLvl))
@@ -1455,7 +1457,7 @@ theorem pi_formation_f1_sound
   -- Step 5: Combine via `HasType.forallE` + `HasType.conv` + `IsDefEq.sort`!
   have hPi : Spec.HasType env lctx (.forallE name (A.denoteExpr dom) bdAbs bi)
       (.sort (.imax (A.denoteLevel uLvl) (A.denoteLevel vLvl))) :=
-    Spec.HasType.forallE hDomTyp hfresh hBdTyp
+    Spec.HasType.forallE hDomTyp hfresh hdomFresh hbdFresh hBdTyp
   have hDefEq : Spec.IsDefEq env lctx
       (.sort (.imax (A.denoteLevel uLvl) (A.denoteLevel vLvl)))
       (.sort (A2.denoteLevel wLvl)) :=

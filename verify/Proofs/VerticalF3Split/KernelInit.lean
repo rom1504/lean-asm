@@ -193,10 +193,12 @@ theorem execDeclSeqF3_sound
     rw [henv', List.reverse_cons, List.append_assoc]; rfl
 
 /--
-  Establishes `F3KernelState m_init postInitGlobals []` directly from
+  Establishes `F3KernelState m_init postInitGlobals []` with an explicit witness
+  that the initial expression arena is empty (`∀ e, ¬S.arena.exprValid e`) and
+  only `Level.zero` is valid (`∀ l, S.arena.lvlValid l ↔ l = 0`), directly from
   `Proofs.InitValid.postKernelInit_arenaValid` (`I0`).
 -/
-theorem postKernelInit_f3State :
+theorem postKernelInit_f3State_empty :
     ∃ m1 m2 m_init : ByteMem,
       initMem.store32 0x0200000C 0x811C9DC5 = some m1 ∧
       m1.store32 0x0500000C 0x9E3779B9 = some m2 ∧
@@ -204,7 +206,8 @@ theorem postKernelInit_f3State :
         some ([], postInitGlobals, m_init) ∧
       byteExecRaw kernelEnv 130 Generated.rawBody_check_canaries [] postInitGlobals m_init =
         some ([1], postInitGlobals, m_init) ∧
-      Nonempty (F3KernelState m_init postInitGlobals []) := by
+      ∃ S : F3KernelState m_init postInitGlobals [],
+        (∀ e, ¬S.arena.exprValid e) ∧ (∀ l, S.arena.lvlValid l ↔ l = 0) := by
   obtain ⟨m1, m2, m_final, hm1, hm2, hwc, ⟨hAV⟩, hcc⟩ := postKernelInit_arenaValid
   -- Identify `m_final = writeCanariesMem Kernel.canaryAddrs m2` via `write_canaries_spec`
   have hm1sz : m1.sizeBytes = Kernel.memSizeBytes := by
@@ -316,7 +319,7 @@ theorem postKernelInit_f3State :
           have ⟨h1, h2⟩ := hcanRange 0x35201800 0x35201804 (by decide) c hcm
           exact ⟨h1, by omega⟩))
       (fun slot hs => heht0 slot hs)
-  refine ⟨m1, m2, m_final, hm1, hm2, hwc, hcc, ⟨{
+  refine ⟨m1, m2, m_final, hm1, hm2, hwc, hcc, {
     arena := hAV0
     validEnv := Spec.ValidEnv.nil
     hgInit := Or.inr rfl
@@ -324,7 +327,23 @@ theorem postKernelInit_f3State :
     hdidLtCnt := fun slot hs => by rw [heht0 slot hs]; decide
     hAuxDisjExpr := fun _ h => by simp [hAV0, mkInitArenaValid] at h
     hAuxDisjDecl := fun slot hs => by dsimp only; rw [heht0 slot hs]; intro h; exact absurd rfl h
-  }⟩⟩
+  }, fun _ h => h, fun _ => Iff.rfl⟩
+
+/--
+  Establishes `F3KernelState m_init postInitGlobals []` directly from
+  `Proofs.InitValid.postKernelInit_arenaValid` (`I0`).
+-/
+theorem postKernelInit_f3State :
+    ∃ m1 m2 m_init : ByteMem,
+      initMem.store32 0x0200000C 0x811C9DC5 = some m1 ∧
+      m1.store32 0x0500000C 0x9E3779B9 = some m2 ∧
+      byteExecRaw kernelEnv 100 Generated.rawBody_write_canaries [] postInitGlobals m2 =
+        some ([], postInitGlobals, m_init) ∧
+      byteExecRaw kernelEnv 130 Generated.rawBody_check_canaries [] postInitGlobals m_init =
+        some ([1], postInitGlobals, m_init) ∧
+      Nonempty (F3KernelState m_init postInitGlobals []) := by
+  obtain ⟨m1, m2, m_init, hm1, hm2, hwc, hcc, S0, _, _⟩ := postKernelInit_f3State_empty
+  exact ⟨m1, m2, m_init, hm1, hm2, hwc, hcc, ⟨S0⟩⟩
 
 /--
   **Flagship Theorem F3-14 (`kernel_init_to_valid_env_f3`) — End-to-End
