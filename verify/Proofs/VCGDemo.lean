@@ -24,6 +24,11 @@ import Generated.VerticalBytes
        `$chk_expr_loose_bvar`, and `$chk_expr_flags`, proved compositionally
        (vs 108 lines manually in `Proofs/VerticalLeaf.lean`)!
   6. Bonus: `countdown_loop_triple` — verified Wasm `loop` using `hoare_loop` + `wasm_vcg`.
+  7. Straight-line store chain via `wasm_vcg_raw` (`let`-bound `write32Raw`).
+  8. `pwp_vcg_raw` + `pwp_frame` + `wasm_disjoint` on real `$set_error` (zero bounds preconditions!).
+  9. `pwp_vcg` + `pwp_call` on real `$aux_alloc` (lifting total `WasmTriple` callees into `PWP`!).
+  10. `pwp_vcg` + `pwp_call` on real `$chk_is_closed` (multi-callee, zero `apply pwp_*`, zero bounds preconditions!).
+  11. `pwp_loop` + `pwp_vcg` (pure fuel-induction loop proofs with ZERO termination measure!).
 -/
 
 namespace Proofs.VCGDemo
@@ -502,5 +507,249 @@ theorem raw_store_chain_triple (env : ModuleEnv) (base v0 v1 v2 : UInt32)
   rintro _ rfl
   unfold NormalPost
   wasm_vcg_raw
+
+-- =============================================================================
+-- Demo 8: `pwp_vcg_raw` + `pwp_frame` + `wasm_disjoint` on Real `$set_error`
+--   Notice: ZERO `12 ≤ st.mem.sizeBytes` precondition needed in `PWP`!
+-- =============================================================================
+
+/-- Exact `PartialTriple` for `$set_error` via `pwp_vcg_raw` + `wasm_disjoint`! -/
+theorem set_error_pwp (env : ModuleEnv) (code a b : UInt32) (st0 : ByteState) :
+    PartialTriple env
+      (fun st => st = st0 ∧ st.locals = initLocals [code, a, b] ∧ st.stack = [])
+      setErrorInstrs
+      (FuncPost (fun st' =>
+        st'.stack = [] ∧ st'.globals = st0.globals ∧
+        Modifies ErrorRegion (fun _ => False) st0 st' ∧
+        (st0.mem.read32 0 = 0 ∨ code = 0 →
+          st'.mem.read32 0 = code ∧ st'.mem.read32 4 = a ∧ st'.mem.read32 8 = b) ∧
+        (st0.mem.read32 0 ≠ 0 ∧ code ≠ 0 → st'.mem = st0.mem))) := by
+  rintro ⟨l, g, m, stk⟩ ⟨rfl, rfl, rfl⟩
+  unfold setErrorInstrs FuncPost
+  pwp_vcg_raw
+  · rename_i _hb0 hcond _hb1 m1 _hsz1 _hb2 m2 _hsz2 _hb3 m3 _hsz3
+    refine ⟨?_, ?_, ?_⟩
+    · exact Modifies.trans (s2 := ⟨initLocals [code, a, b], g, m1, []⟩)
+        (Modifies.write32Raw (by decide) (fun k hk => by simp only [ErrorRegion, UInt32.toNat_zero]; omega))
+        (Modifies.trans (s2 := ⟨initLocals [code, a, b], g, m2, []⟩)
+          (Modifies.write32Raw (by decide) (fun k hk => by simp only [ErrorRegion, UInt32.toNat_ofNat]; omega))
+          (Modifies.write32Raw (by decide) (fun k hk => by simp only [ErrorRegion, UInt32.toNat_ofNat]; omega)))
+    · intro _
+      refine ⟨?_, ?_, by wasm_disjoint⟩
+      · rw [write32Raw_read32_disjoint (by decide) (by decide) (Or.inl (by decide)),
+            write32Raw_read32_disjoint (by decide) (by decide) (Or.inl (by decide)),
+            write32Raw_read32_same (by decide)]
+      · rw [write32Raw_read32_disjoint (by decide) (by decide) (Or.inl (by decide)),
+            write32Raw_read32_same (by decide)]
+    · intro ⟨h0, hc⟩
+      have h1 : (m.read32 0 == 0) = false := beq_false_of_ne h0
+      have h2 : (code == 0) = false := beq_false_of_ne hc
+      simp only [h1, h2, Bool.or_self, Bool.false_eq_true] at hcond
+  · rename_i _hb0 hcond
+    refine ⟨by wasm_disjoint, ?_, fun _ => trivial⟩
+    rintro (h0 | hc)
+    · simp only [h0, beq_self_eq_true, Bool.true_or, Bool.true_eq_false] at hcond
+    · simp only [hc, beq_self_eq_true, Bool.or_true, Bool.true_eq_false] at hcond
+
+/-- Automatic 19-canary preservation for `$set_error` via `pwp_frame`! -/
+theorem set_error_pwp_preserves_canaries (env : ModuleEnv) (code a b : UInt32) :
+    PartialTriple env
+      (fun st => (st.locals = initLocals [code, a, b] ∧ st.stack = []) ∧ CanariesIntact st)
+      setErrorInstrs
+      (fun c st' => FuncPost (fun st'' => st''.stack = []) c st' ∧ CanariesIntact st') := by
+  pwp_frame ErrorRegion (fun _ => False) canariesIntact_dependsOnly
+  · exact canaryBytes_disjoint_errorRegion
+  · wasm_disjoint
+  · intro st0
+    exact partial_conseq_post (set_error_pwp env code a b st0)
+      (fun c st' ⟨hc, hstk, _, hmod, _, _⟩ => ⟨⟨hc, hstk⟩, hmod⟩)
+
+-- =============================================================================
+-- Demo 9: `pwp_vcg` + `pwp_call` on Real `$aux_alloc` (`kernelEnv`)
+--   Demonstrates `pwp_call` accepting BOTH `PartialTriple` AND total `WasmTriple` callees!
+-- =============================================================================
+
+/-- Exact `PartialTriple` for `$aux_alloc` using `pwp_vcg` + `pwp_call` with `set_error_pwp`. -/
+theorem aux_alloc_pwp (count_u32 : UInt32) (st0 : ByteState) :
+    let ptr  := st0.globals GlobalId.g_aux_ptr
+    let next := ptr + (count_u32 <<< (2 &&& 31))
+    PartialTriple kernelEnv
+      (fun st => st = st0 ∧ st.locals = initLocals [count_u32] ∧ st.stack = [])
+      auxAllocInstrs
+      (FuncPost (fun st' =>
+        Modifies ErrorRegion (fun i => i = GlobalId.g_aux_ptr) st0 st' ∧
+        if (0x61FFFFF0 : UInt32) < next then
+          st'.stack = [0] ∧ st'.globals = st0.globals
+        else
+          st'.stack = [ptr] ∧ st'.globals = setAt st0.globals GlobalId.g_aux_ptr next ∧
+          st'.mem = st0.mem)) := by
+  intro ptr next
+  rintro ⟨l, g, m, stk⟩ ⟨rfl, rfl, rfl⟩
+  unfold auxAllocInstrs FuncPost
+  pwp_vcg
+  · rename_i hoom
+    have hoom' : (0x61FFFFF0 : UInt32) < next := by simpa only [next, ptr, decide_eq_true_eq] using hoom
+    pwp_call (by rfl : kernelEnv FuncId.set_error = some _) decode_set_error
+      (set_error_pwp kernelEnv 1 ptr count_u32 ⟨initLocals [1, ptr, count_u32], g, m, []⟩)
+    · exact ⟨rfl, rfl, rfl⟩
+    · intro resSt ⟨_, hg, hmod, _, _⟩ retVals htr
+      rw [takeResults_zero_eq htr]; dsimp only [List.nil_append]
+      pwp_vcg
+      exact ⟨⟨hmod.1, hmod.2.1, fun i _ => hmod.2.2 i (fun h => h)⟩, by simp only [hoom', ↓reduceIte, hg]⟩
+  · rename_i hok
+    have hok' : ¬ ((0x61FFFFF0 : UInt32) < next) := by simpa only [next, ptr, decide_eq_false_iff_not] using hok
+    exact ⟨by wasm_disjoint, by simp only [hok', ↓reduceIte, next, ptr, and_self]⟩
+
+/-- Same `$aux_alloc` proof, but calling the TOTAL-correctness `set_error_triple` directly
+    via `pwp_call` (automatically lifted via `WasmWP.toPWP`)! -/
+theorem aux_alloc_pwp_calls_total (count_u32 : UInt32) (st0 : ByteState)
+    (hmem : 12 ≤ st0.mem.sizeBytes) :
+    let ptr  := st0.globals GlobalId.g_aux_ptr
+    let next := ptr + (count_u32 <<< (2 &&& 31))
+    PartialTriple kernelEnv
+      (fun st => st = st0 ∧ st.locals = initLocals [count_u32] ∧ st.stack = [])
+      auxAllocInstrs
+      (FuncPost (fun st' =>
+        if (0x61FFFFF0 : UInt32) < next then st'.stack = [0]
+        else st'.stack = [ptr])) := by
+  intro ptr next
+  rintro ⟨l, g, m, stk⟩ ⟨rfl, rfl, rfl⟩
+  unfold auxAllocInstrs FuncPost
+  pwp_vcg
+  · rename_i hoom
+    have hoom' : (0x61FFFFF0 : UInt32) < next := by simpa only [next, ptr, decide_eq_true_eq] using hoom
+    pwp_call (by rfl : kernelEnv FuncId.set_error = some _) decode_set_error
+      (set_error_triple kernelEnv 1 ptr count_u32 ⟨initLocals [1, ptr, count_u32], g, m, []⟩)
+    · exact ⟨rfl, rfl, rfl, hmem⟩
+    · intro _ _ retVals htr
+      rw [takeResults_zero_eq htr]; dsimp only [List.nil_append]
+      pwp_vcg
+      simp only [hoom', ↓reduceIte]
+  · rename_i hok
+    have hok' : ¬ ((0x61FFFFF0 : UInt32) < next) := by simpa only [next, ptr, decide_eq_false_iff_not] using hok
+    simp only [hok', ↓reduceIte, ptr]
+
+-- =============================================================================
+-- Demo 10: `pwp_vcg` + `pwp_call` on Real `$chk_is_closed` (`Generated.Vertical`)
+--   ZERO manual `apply pwp_*`, ZERO bounds preconditions (`hlb`/`hfl` not needed)!
+-- =============================================================================
+
+/-- Unified `PartialTriple` for `$chk_expr_*` field accessors in ONE line (no bounds premise!). -/
+theorem expr_field_pwp (env : ModuleEnv) (base e : UInt32) (g : Nat → UInt32) (m : ByteMem) :
+    PartialTriple env
+      (fun st => st = ⟨initLocals [e], g, m, []⟩)
+      (exprFieldInstrs base)
+      (FuncPost (fun st' =>
+        st'.stack = [m.read32 (base + (e <<< (5 &&& 31)))] ∧
+        st'.globals = g ∧ st'.mem = m)) := by
+  rintro _ rfl; unfold exprFieldInstrs FuncPost; pwp_vcg
+
+/-- Complete compositional `PartialTriple` for `$chk_is_closed` via `pwp_vcg` + `pwp_call`
+    with ZERO bounds preconditions and ZERO manual `apply pwp_*` lines! -/
+theorem chk_is_closed_pwp (e : UInt32) (g : Nat → UInt32) (m : ByteMem) :
+    let lb := m.read32 ((0x06800018 : UInt32) + (e <<< (5 &&& 31)))
+    let fl := m.read32 ((0x0680001C : UInt32) + (e <<< (5 &&& 31)))
+    PartialTriple chkClosedEnv
+      (fun st => st = ⟨initLocals [e], g, m, []⟩)
+      chkIsClosedInstrs
+      (FuncPost (fun st' =>
+        st'.globals = g ∧
+        if e != 0 && lb == 0 && (fl &&& 1) == 0 then
+          st'.stack = [1] ∧ st'.mem = m
+        else
+          st'.stack = [0])) := by
+  intro lb fl; rintro _ rfl; unfold chkIsClosedInstrs FuncPost
+  pwp_vcg
+  · rename_i he0
+    have hez : (e != 0) = false := by simp only [bne, he0, Bool.not_true]
+    pwp_call (by rfl : chkClosedEnv 4 = some _) decode_v_set_error
+      (set_error_pwp chkClosedEnv 12 0 0 ⟨initLocals [12, 0, 0], g, m, []⟩)
+    · exact ⟨rfl, rfl, rfl⟩
+    · intro _ ⟨_, hg, _, _, _⟩ rv htr
+      rw [takeResults_zero_eq htr]; dsimp only [List.nil_append]; pwp_vcg
+      exact ⟨hg, by simp only [hez, Bool.false_and, Bool.false_eq_true, ↓reduceIte]⟩
+  · rename_i hne0
+    have henz : (e != 0) = true := by simp only [bne, hne0, Bool.not_false]
+    pwp_call (by rfl : chkClosedEnv 211 = some _) decode_chk_expr_loose_bvar
+      (expr_field_pwp chkClosedEnv 0x06800018 e g m)
+    · rfl
+    · intro _ ⟨hstk, hg, hm⟩ rv htr
+      rw [hstk] at htr; simp only [takeResults_one_cons, Option.some.injEq] at htr
+      subst htr; rw [hg, hm]; dsimp only [List.cons_append, List.nil_append]
+      pwp_vcg
+      · rename_i hlb_nz
+        have hlb0 : (lb == 0) = false := by simpa only [lb, bne, Bool.not_eq_true'] using hlb_nz
+        pwp_call (by rfl : chkClosedEnv 211 = some _) decode_chk_expr_loose_bvar
+          (expr_field_pwp chkClosedEnv 0x06800018 e g m)
+        · rfl
+        · intro _ ⟨hstk2, hg2, hm2⟩ rv2 htr2
+          rw [hstk2] at htr2; simp only [takeResults_one_cons, Option.some.injEq] at htr2
+          subst htr2; rw [hg2, hm2]; dsimp only [List.cons_append, List.nil_append]
+          pwp_call (by rfl : chkClosedEnv 4 = some _) decode_v_set_error
+            (set_error_pwp chkClosedEnv 7 e lb ⟨initLocals [7, e, lb], g, m, []⟩)
+          · exact ⟨rfl, rfl, rfl⟩
+          · intro _ ⟨_, hg3, _, _, _⟩ rv3 htr3
+            rw [takeResults_zero_eq htr3]; dsimp only [List.nil_append]; pwp_vcg
+            exact ⟨hg3, by simp only [henz, hlb0, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]⟩
+      · rename_i hlb_z
+        have hlb0 : (lb == 0) = true := by simpa only [lb, bne, Bool.not_eq_false'] using hlb_z
+        pwp_call (by rfl : chkClosedEnv 212 = some _) decode_chk_expr_flags
+          (expr_field_pwp chkClosedEnv 0x0680001C e g m)
+        · rfl
+        · intro _ ⟨hstk3, hg3, hm3⟩ rv3 htr3
+          rw [hstk3] at htr3; simp only [takeResults_one_cons, Option.some.injEq] at htr3
+          subst htr3; rw [hg3, hm3]; dsimp only [List.cons_append, List.nil_append]
+          pwp_vcg
+          · rename_i hfl_nz
+            have hfl0 : ((fl &&& 1) == 0) = false := by simpa only [fl, bne, Bool.not_eq_true'] using hfl_nz
+            pwp_call (by rfl : chkClosedEnv 4 = some _) decode_v_set_error
+              (set_error_pwp chkClosedEnv 7 e 1 ⟨initLocals [7, e, 1], g, m, []⟩)
+            · exact ⟨rfl, rfl, rfl⟩
+            · intro _ ⟨_, hg4, _, _, _⟩ rv4 htr4
+              rw [takeResults_zero_eq htr4]; dsimp only [List.nil_append]; pwp_vcg
+              exact ⟨hg4, by simp only [henz, hlb0, hfl0, Bool.true_and, Bool.false_eq_true, ↓reduceIte]⟩
+          · rename_i hfl_z
+            have hfl0 : ((fl &&& 1) == 0) = true := by simpa only [fl, bne, Bool.not_eq_false'] using hfl_z
+            simp only [henz, hlb0, hfl0, Bool.true_and, ↓reduceIte]
+
+-- =============================================================================
+-- Demo 11: `pwp_loop` + `pwp_vcg` — ZERO Termination Measure Required!
+--   Compare Demo 6 (`countdown_loop_triple`, 18 lines + measure) vs 4 lines here!
+-- =============================================================================
+
+/-- Countdown loop proved in 4 lines via `pwp_loop` + `pwp_vcg` (NO termination measure!). -/
+theorem countdown_loop_pwp (env : ModuleEnv) (g : Nat → UInt32) (m : ByteMem) :
+    PartialTriple env
+      (fun st => st.globals = g ∧ st.mem = m ∧ st.stack = [])
+      [.loop .empty countdownLoopBody]
+      (NormalPost (fun st' => st'.locals 0 = 0 ∧ st'.globals = g ∧ st'.mem = m ∧ st'.stack = [])) := by
+  intro st hinit
+  pwp_loop (fun s => s.globals = g ∧ s.mem = m ∧ s.stack = [])
+  · exact hinit
+  · rintro ⟨l, _, _, _⟩ ⟨rfl, rfl, rfl⟩
+    unfold countdownLoopBody NormalPost; pwp_vcg
+    rename_i hz; simpa only [bne_eq_false_iff_eq] using hz
+
+/-- Kernel-style arena-scan loop (`while (mem[ptr] != 0) ptr += 4`) — impossible to prove
+    in total correctness without a sentinel-existence axiom, trivial in 6 lines with `pwp_loop` + `pwp_vcg`! -/
+def arenaScanLoopBody : List Instr :=
+  [ .localGet 0, .i32Load 2 0,
+    .ifElse .empty [
+      .localGet 0, .i32Const 4, .i32Add, .localSet 0,
+      .br 1
+    ] [] ]
+
+theorem arena_scan_loop_pwp (env : ModuleEnv) (g : Nat → UInt32) (m : ByteMem) :
+    PartialTriple env
+      (fun st => st.globals = g ∧ st.mem = m ∧ st.stack = [])
+      [.loop .empty arenaScanLoopBody]
+      (NormalPost (fun st' =>
+        m.read32 (st'.locals 0) = 0 ∧ st'.globals = g ∧ st'.mem = m ∧ st'.stack = [])) := by
+  intro st hinit
+  pwp_loop (fun s => s.globals = g ∧ s.mem = m ∧ s.stack = [])
+  · exact hinit
+  · rintro ⟨l, _, _, _⟩ ⟨rfl, rfl, rfl⟩
+    unfold arenaScanLoopBody NormalPost; pwp_vcg
+    rename_i _hb hz; simpa only [bne_eq_false_iff_eq] using hz
 
 end Proofs.VCGDemo
