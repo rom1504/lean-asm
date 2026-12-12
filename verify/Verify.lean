@@ -41,6 +41,10 @@ import Proofs.SubstAbstract
 import Proofs.InferAppBinder
 import Proofs.WhnfDefEqSound
 import Proofs.KernelWitness
+import Proofs.CoreDttSound
+import Proofs.Completeness
+import Proofs.E4InductQuot
+import Proofs.NdjsonEntry
 import Proofs.VCGDemo
 
 /-!

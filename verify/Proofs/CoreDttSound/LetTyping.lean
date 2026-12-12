@@ -13,7 +13,8 @@ import Generated.Decoded.InferLet
 
 namespace Proofs.CoreDttSound
 
-open Wasm Wasm.Hoare Wasm.VCG Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm Wasm.VCG Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm.Hoare hiding PWP
 open Proofs.VerticalCore Proofs.SubstRec Proofs.SubstAbstract Proofs.InferAppBinder
 
 -- =============================================================================

@@ -73,10 +73,15 @@ def main() -> int:
     audited = 0
     violations = []
 
+    # Join Lean pretty-printer continuation lines (indented lines following a long theorem name)
+    joined_lines = []
     for raw_line in proc.stdout.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
+        if raw_line and raw_line[0].isspace() and joined_lines:
+            joined_lines[-1] += " " + raw_line.strip()
+        elif raw_line.strip():
+            joined_lines.append(raw_line.strip())
+
+    for line in joined_lines:
         m_none = none_re.match(line)
         if m_none:
             audited += 1

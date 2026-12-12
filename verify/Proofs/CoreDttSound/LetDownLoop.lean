@@ -7,7 +7,9 @@ import Proofs.CoreDttSound.LetDownPush
 
 namespace Proofs.CoreDttSound
 
-open Wasm Wasm.Hoare Wasm.VCG Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm.Hoare (StatePred CtrlPred write32Raw ByteMem.store32_sizeBytes)
+open Wasm.VCG hiding takeResults_one_eq
 open Proofs.VerticalCore Proofs.SubstRec Proofs.SubstAbstract Proofs.InferAppBinder
 
 /-- Down loop (`$down`) of `$chk_infer_let`: instantiates & checks each let-binder's type and

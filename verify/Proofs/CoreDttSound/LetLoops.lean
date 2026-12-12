@@ -8,7 +8,9 @@ import Proofs.InferAppBinder.BinderDownHelpers
 
 namespace Proofs.CoreDttSound
 
-open Wasm Wasm.Hoare Wasm.VCG Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm Spec Generated.All Generated.Vertical Generated.Decoded
+open Wasm.Hoare (StatePred CtrlPred)
+open Wasm.VCG hiding takeResults_one_eq
 open Proofs.VerticalCore Proofs.SubstRec Proofs.SubstAbstract Proofs.InferAppBinder
 
 private theorem nat_le_max_or {a b c : Nat} (h : a ≤ Nat.max b c) : a ≤ b ∨ a ≤ c := by
