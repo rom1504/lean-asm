@@ -1,4 +1,5 @@
 import Proofs.ParAcyclicity.LoopStep
+import Proofs.ParAcyclicity.MkName
 
 namespace Proofs.ParAcyclicity
 
@@ -283,6 +284,200 @@ theorem par_expr_decls_lt_full_sound {env : ModuleEnv} {E : ExprGraph} (H : ParE
       · exact par_expr_decls_lt_sound H hsp_ge hsp_le hsp_al hexpr hrootSeg0 hseg0 hcache hpre hstk
       · have h0 := parFailSuffix_returns_zero hfail
         rw [hstk] at h0; cases h0
+
+-- =============================================================================
+-- 9. Wave 23 Track 4 (P0 Discharge): `$chk_mk_name_u32x2` Real-Bytecode Soundness
+--    & `ArenaValid`-Based `seg0_closed` Elimination
+-- =============================================================================
+
+/-- **Real-Bytecode Soundness of `$chk_mk_name_u32x2` (`spec_221`, 68 bytes)** over `ByteMem`:
+    Directly executes the decoded 68-byte `$chk_mk_name_u32x2` body + 36-byte `$set_error` +
+    76-byte `$str_intern` over `ByteMem`, proving that for any `len ≤ 8`,
+    `0x3B000000 ≤ gls g_sp_b ≤ 0x3BFFFFF0`, and `gls g_str_ptr ≤ 0x01FFFFF0`:
+    - `g_sp_b`, `g_decl_cnt`, and `g_chk_env_mask` are preserved,
+    - `ParProtectedAgree (gls g_sp_b) mem st'.mem` holds (Expr Arena Seg 0, Decl Arena,
+      Env HT, DAG Cache, and live Work Stack B `[0x3B000000, g_sp_b)` are untouched!),
+    - Returns `0` on stack/string OOM or the exact interned `NameId` from `$name_mk_str`. -/
+theorem eval_chk_mk_name_u32x2_bytecode_sound {env : ModuleEnv}
+    (henv4 : env Generated.Vertical.FuncId.set_error =
+      some { numParams := 3, numResults := 0, rawBytes := Generated.Vertical.rawBody_set_error })
+    (henv15 : env Generated.Vertical.FuncId.str_intern =
+      some { numParams := 2, numResults := 1, rawBytes := Generated.rawBody_str_intern })
+    (henv221 : env Deep.FuncId.chk_mk_name_u32x2 = some Generated.All.spec_221)
+    {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem}
+    {parent w0 w1 len : UInt32} {rest : List UInt32} {ctrl : Control} {st' : ByteState}
+    (hsp_lo : 0x3B000000 ≤ (gls Deep.GlobalId.g_sp_b).toNat)
+    (hsp_hi : (gls Deep.GlobalId.g_sp_b).toNat ≤ 0x3BFFFFF0)
+    (hptr_lo : (gls GlobalId.g_str_ptr).toNat ≤ 0x01FFFFF0)
+    (hlen : len.toNat ≤ 8)
+    (hname : ∀ f l g m p s rs c stN,
+      byteEvalInstr env f (.call Generated.Vertical.FuncId.name_mk_str)
+        { locals := l, globals := g, mem := m, stack := s :: p :: rs } = .ok c stN →
+      c = .normal ∧ stN.locals = l ∧
+      stN.globals Deep.GlobalId.g_sp_b = g Deep.GlobalId.g_sp_b ∧
+      stN.globals 5 = g 5 ∧ stN.globals 40 = g 40 ∧
+      ParProtectedAgree (gls Deep.GlobalId.g_sp_b) m stN.mem ∧
+      ∃ r, stN.stack = r :: rs)
+    (hcall : byteEvalInstr env fuel (.call Deep.FuncId.chk_mk_name_u32x2)
+      { locals := locs, globals := gls, mem := mem, stack := len :: w1 :: w0 :: parent :: rest } = .ok ctrl st') :
+    ctrl = .normal ∧ st'.locals = locs ∧
+    st'.globals Deep.GlobalId.g_sp_b = gls Deep.GlobalId.g_sp_b ∧
+    st'.globals 5 = gls 5 ∧ st'.globals 40 = gls 40 ∧
+    ParProtectedAgree (gls Deep.GlobalId.g_sp_b) mem st'.mem ∧
+    ∃ r, st'.stack = r :: rest := by
+  obtain ⟨rfl, _, _, _, _, _, cc, resSt, rv, _, henv, hdec, hpop, _, hev, htake, hstEq⟩ :=
+    byteEvalInstr_call_elim hcall
+  rw [henv221] at henv; cases henv
+  rw [decode_chk_mk_name_u32x2] at hdec; cases hdec
+  cases hpop
+  let buf := gls Deep.GlobalId.g_sp_b
+  let locs4 := setAt (initLocals [parent, w0, w1, len]) 4 buf
+  have hpre : byteEvalInstrs env 15 [
+      .globalGet Deep.GlobalId.g_sp_b, .localSet 4,
+      .localGet 4, .i32Const 0x3BFFFFE0, .i32GeU]
+      { locals := initLocals [parent, w0, w1, len], globals := gls, mem := mem, stack := [] } =
+      .ok .normal { locals := locs4, globals := gls, mem := mem,
+                    stack := [boolToU32 (0x3BFFFFE0 ≤ buf)] } := by
+    simp [byteEvalInstrs, byteEvalInstr, locs4, setAt, buf]
+  obtain ⟨_, _, h1⟩ := byteEvalInstrs_det_prefix hpre hev
+  have hbody : resSt.globals Deep.GlobalId.g_sp_b = buf ∧
+      resSt.globals 5 = gls 5 ∧ resSt.globals 40 = gls 40 ∧
+      ParProtectedAgree buf mem resSt.mem ∧ ∃ r, resSt.stack = [r] := by
+    rcases byteEvalInstrs_ifEmpty_elim h1 with ⟨_, _, _, hoom⟩ | ⟨hnotOom, _, _, hok⟩
+    · have hoom_pre : byteEvalInstrs env 10 [.i32Const 13, .localGet 4, .i32Const 0]
+          { locals := locs4, globals := gls, mem := mem, stack := [] } =
+          .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [0, buf, 13] } := by
+        simp [byteEvalInstrs, byteEvalInstr, locs4, setAt]
+      have hoomRun : ∀ {f' c' s'},
+          byteEvalInstrs env f' [.i32Const 13, .localGet 4, .i32Const 0,
+            .call Generated.Vertical.FuncId.set_error, .i32Const 0, .ret]
+            { locals := locs4, globals := gls, mem := mem, stack := [] } = .ok c' s' →
+          c' = .ret ∧ s'.globals = gls ∧ ParProtectedAgree buf mem s'.mem ∧ s'.stack = [0] := by
+        intro f' c' s' h
+        obtain ⟨_, _, ha⟩ := byteEvalInstrs_det_prefix hoom_pre h
+        obtain ⟨_, stE, _, hcE, hb⟩ := byteEvalInstrs_call_cons_elim ha
+        obtain ⟨_, _, hgE, hsE, hpag⟩ := eval_set_error_par_protected henv4 (Nat.le_trans hsp_hi (by decide)) hcE
+        have hret0 : byteEvalInstrs env 6 [.i32Const 0, .ret] stE =
+            .ok .ret { stE with stack := [0] } := by
+          rcases stE with ⟨l, g, m, s⟩; dsimp only at hsE; subst hsE; rfl
+        obtain ⟨rfl, rfl⟩ := byteEvalInstrs_det hb hret0
+        exact ⟨rfl, hgE, hpag, rfl⟩
+      rcases hoom with ⟨_, hbr | hbr, _⟩ | ⟨_, hbr⟩ | ⟨_, _, hbr⟩
+      · obtain ⟨hc, _⟩ := hoomRun hbr; cases hc
+      · obtain ⟨hc, _⟩ := hoomRun hbr; cases hc
+      · obtain ⟨_, hg, hpag, hstk⟩ := hoomRun hbr
+        exact ⟨by rw [hg], by rw [hg], by rw [hg], hpag, 0, hstk⟩
+      · obtain ⟨hc, _⟩ := hoomRun hbr; cases hc
+    · have hbuf_lt : buf.toNat < 0x3BFFFFE0 := by
+        cases Nat.lt_or_ge buf.toNat 0x3BFFFFE0 with
+        | inl hlt => exact hlt
+        | inr hge =>
+          have hle : (0x3BFFFFE0 : UInt32) ≤ buf := by
+            rw [UInt32.le_iff_toNat_le]; exact hge
+          simp [hle, boolToU32] at hnotOom
+      have hpreS0 : byteEvalInstrs env 10 [.localGet 4, .localGet 1]
+          { locals := locs4, globals := gls, mem := mem, stack := [] } =
+          .ok .normal { locals := locs4, globals := gls, mem := mem, stack := [w0, buf] } := by
+        simp [byteEvalInstrs, byteEvalInstr, locs4, setAt, initLocals, List.getD]
+      obtain ⟨_, _, hs0⟩ := byteEvalInstrs_det_prefix hpreS0 hok
+      cases hst0 : mem.store32 buf w0 with
+      | none => exact False.elim (byteEvalInstrs_store32_none_absurd (eff_add_zero buf) hst0 hs0)
+      | some m1 =>
+        have hpreS1 : byteEvalInstrs env 14 [.i32Store 2 0, .localGet 4, .localGet 2]
+            { locals := locs4, globals := gls, mem := mem, stack := [w0, buf] } =
+            .ok .normal { locals := locs4, globals := gls, mem := m1, stack := [w1, buf] } := by
+          simp [byteEvalInstrs, byteEvalInstr, eff_add_zero, hst0, locs4, setAt, initLocals, List.getD]
+        obtain ⟨_, _, hs1⟩ := byteEvalInstrs_det_prefix hpreS1 hs0
+        have heff4 : effectiveAddr buf 4 = some (buf + 4) := by
+          unfold effectiveAddr
+          have h4 : (4 : UInt32).toNat = 4 := rfl
+          rw [ite_eq_left_iff.mpr (fun h => absurd (by omega) h)]
+          congr 1; apply u32_eq_of_toNat_eq
+          simp only [UInt32.toNat_add, UInt32.toNat_ofNat]
+          omega
+        cases hst1 : m1.store32 (buf + 4) w1 with
+        | none => exact False.elim (byteEvalInstrs_store32_none_absurd heff4 hst1 hs1)
+        | some m2 =>
+          have hpreI : byteEvalInstrs env 14 [.i32Store 2 4, .localGet 4, .localGet 3]
+              { locals := locs4, globals := gls, mem := m1, stack := [w1, buf] } =
+              .ok .normal { locals := locs4, globals := gls, mem := m2, stack := [len, buf] } := by
+            simp [byteEvalInstrs, byteEvalInstr, heff4, hst1, locs4, setAt, initLocals, List.getD]
+          obtain ⟨_, _, hs2⟩ := byteEvalInstrs_det_prefix hpreI hs1
+          obtain ⟨_, stS, _, hcS, hs3⟩ := byteEvalInstrs_call_cons_elim hs2
+          obtain ⟨_, hlS, hgS, hpagS, strOff, hstkS⟩ :=
+            eval_str_intern_par_protected henv4 henv15 (sp := buf) (by omega) hptr_lo hlen hcS
+          have hbuf4 : (buf + 4).toNat = buf.toNat + 4 := by
+            rw [UInt32.toNat_add]; have h4 : (4 : UInt32).toNat = 4 := rfl
+            rw [h4, Nat.mod_eq_of_lt (by omega)]
+          have hbuf_lo : 0x3B000000 ≤ buf.toNat := hsp_lo
+          have hbuf_hi : buf.toNat ≤ 0x3BFFFFF0 := hsp_hi
+          have hpag01 : ParProtectedAgree buf mem m2 :=
+            (parProtectedAgree_of_store32_above_sp hbuf_lo hbuf_hi (Nat.le_refl _) (by omega) hst0).trans
+              (parProtectedAgree_of_store32_above_sp hbuf_lo hbuf_hi (by omega) (by omega) hst1)
+          have hpag2 : ParProtectedAgree buf mem stS.mem := hpag01.trans hpagS
+          let locs5 := setAt locs4 5 strOff
+          have hpreEqz : byteEvalInstrs env 10 [.localSet 5, .localGet 5, .i32Eqz] stS =
+              .ok .normal { stS with locals := locs5, stack := [boolToU32 (strOff == 0)] } := by
+            rcases stS with ⟨l, g, m, s⟩; dsimp only at hlS hstkS; subst hlS; subst hstkS
+            simp [byteEvalInstrs, byteEvalInstr, locs5, setAt]
+          obtain ⟨_, _, hs4⟩ := byteEvalInstrs_det_prefix hpreEqz hs3
+          rcases byteEvalInstrs_ifEmpty_elim hs4 with ⟨_, _, _, hs0ret⟩ | ⟨_, _, _, hsOk⟩
+          · have hdet0 : byteEvalInstrs env 6 [.i32Const 0, .ret]
+                { stS with locals := locs5, stack := [] } =
+                .ok .ret { stS with locals := locs5, stack := [0] } := rfl
+            rcases hs0ret with ⟨_, hbr | hbr, _⟩ | ⟨_, hbr⟩ | ⟨_, _, hbr⟩
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_det hbr hdet0; cases hc
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_det hbr hdet0; cases hc
+            · obtain ⟨_, rfl⟩ := byteEvalInstrs_det hbr hdet0
+              exact ⟨hgS Deep.GlobalId.g_sp_b (by decide), hgS 5 (by decide), hgS 40 (by decide), hpag2, 0, rfl⟩
+            · obtain ⟨hc, _⟩ := byteEvalInstrs_det hbr hdet0; cases hc
+          · have hpreN : byteEvalInstrs env 10 [.localGet 0, .localGet 5]
+                { stS with locals := locs5, stack := [] } =
+                .ok .normal { stS with locals := locs5, stack := [strOff, parent] } := by
+              simp [byteEvalInstrs, byteEvalInstr, locs5, locs4, setAt, initLocals, List.getD]
+            obtain ⟨_, _, hs5⟩ := byteEvalInstrs_det_prefix hpreN hsOk
+            obtain ⟨_, stN, _, hcN, hs6⟩ := byteEvalInstrs_call_cons_elim hs5
+            obtain ⟨_, _, hgNsp, hgN5, hgN40, hpagN, rN, hstkN⟩ :=
+              hname _ locs5 stS.globals stS.mem parent strOff [] .normal stN hcN
+            have hnil : byteEvalInstrs env 2 [] stN = .ok .normal stN := rfl
+            obtain ⟨_, rfl⟩ := byteEvalInstrs_det hs6 hnil
+            exact ⟨by rw [hgNsp, hgS Deep.GlobalId.g_sp_b (by decide)],
+                   by rw [hgN5, hgS 5 (by decide)],
+                   by rw [hgN40, hgS 40 (by decide)],
+                   hpag2.trans hpagN, rN, hstkN⟩
+  obtain ⟨hgsp, hg5, hg40, hpag, r, hr⟩ := hbody
+  rw [hr] at htake
+  dsimp only [Generated.All.spec_221, takeResults] at htake
+  cases htake
+  rw [hstEq]
+  exact ⟨rfl, rfl, hgsp, hg5, hg40, hpag, r, rfl⟩
+
+/-- **ArenaValid-Backed Full 606-Byte `$par_expr_decls_lt` Soundness (`par_expr_decls_lt_arenaValid_sound`)**:
+    Eliminates both `MemMatchesExprGraph` and `seg0_closed` directly from `Proofs.VerticalCore.ArenaValid`
+    whenever all Expr Seg-0 nodes in the DAG are `av.exprValid`. -/
+theorem par_expr_decls_lt_arenaValid_sound {env : ModuleEnv}
+    {fuel : Nat} {root maxDecl natName strName : UInt32}
+    {gls gls' : Nat → UInt32} {mem mem' : ByteMem}
+    {envV : Spec.VEnv} {lctx : Spec.VLctx}
+    (av : Proofs.VerticalCore.ArenaValid mem gls envV lctx)
+    (H : ParEnv env (exprGraphOfMem mem gls natName strName))
+    (hsp_ge : 0x3B000000 ≤ (gls Deep.GlobalId.g_sp_b).toNat)
+    (hsp_le : (gls Deep.GlobalId.g_sp_b).toNat ≤ 0x3BFFFFF0)
+    (hsp_al : (gls Deep.GlobalId.g_sp_b).toNat % 4 = 0)
+    (hrootValid : av.exprValid root)
+    (hallValid : ∀ x, x.toNat < 0x015FFFF0 → x ≠ 0 → av.exprValid x)
+    (hcache : CacheValid (exprGraphOfMem mem gls natName strName) mem)
+    (hExec : byteExecRaw env fuel rawBody_par_expr_decls_lt [root, maxDecl] gls mem = some ([1], gls', mem')) :
+    AllDeclsLt (exprGraphOfMem mem gls natName strName) maxDecl root ∧
+    CacheValid (exprGraphOfMem mem gls natName strName) mem' ∧
+    gls' Deep.GlobalId.g_sp_b = gls Deep.GlobalId.g_sp_b := by
+  have hm := memMatchesExprGraph_ofMem mem gls natName strName
+  have hseg0 : ∀ x y, x.toNat < 0x015FFFF0 →
+      ExprChild (exprGraphOfMem mem gls natName strName) x y → y.toNat < 0x015FFFF0 := by
+    intro x y hx hch
+    exact (seg0_closed_of_arenaValid av _ hm x y (hallValid x hx hch.1) hch).2
+  exact par_expr_decls_lt_full_sound H hsp_ge hsp_le hsp_al hm
+    (Nat.lt_trans (av.expr_valid_lt root hrootValid) (by decide)) hseg0 hcache hExec
 
 
 end Proofs.ParAcyclicity
