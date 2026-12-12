@@ -219,8 +219,8 @@ ensure_sort:
     mov     ebx, edi
     call    whnf
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_SORT
     jne     .Les_err
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]
     pop     rbx
@@ -248,8 +248,8 @@ infer_type_core:
     # Zero-overhead fast-return for FVar(1) and level-monomorphic Const(3) —
     # skips stack frame AND avoids polluting INFER_CACHE with trivial 1-load entries!
     mov     r8d, edi
-    shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    shl     r8, 4
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
     cmp     eax, EXPR_FVAR
     je      .Lit_fast_fvar
     cmp     eax, EXPR_CONST
@@ -361,8 +361,8 @@ infer_type_core:
 
 .Lit_miss:
     mov     r8, r12
-    shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    shl     r8, 4
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
 
     # Hot-tag peeled dispatch (Lab 4 Exp E: APP/CONST = ~80% of Mathlib nodes!)
     cmp     eax, EXPR_APP
@@ -421,9 +421,6 @@ infer_type_core:
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # name
     mov     r13d, [r15 + r8 + EXPR_ARENA + 8]           # lvls_off
     mov     r14d, [r15 + r8 + EXPR_ARENA + 12]          # lvls_len
-    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
-    test    eax, eax
-    jnz     .Lit_const_have_d
     mov     edi, ebx
     call    env_find
     test    eax, eax
@@ -470,8 +467,8 @@ infer_type_core:
     cmp     edx, 64
     jae     .Lit_app_sp_done
     mov     r8, rbx
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
     jne     .Lit_app_sp_done
     test    edx, edx
     jz      .Lit_app_sp_push
@@ -480,10 +477,15 @@ infer_type_core:
     mov     edi, [rip + g_lctx_sp]
     test    edi, edi
     jz      .Lit_app_sp_gok
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 28]
-    shr     ecx, 2
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 3]
     test    ecx, ecx
     jz      .Lit_app_sp_gok
+    cmp     ecx, 255
+    jne     .Lit_app_sp_fvok
+    mov     rcx, [rip + g_expr_cold]
+    mov     ecx, [rcx + r8 + 8]
+    shr     ecx, 2
+.Lit_app_sp_fvok:
     cmp     ecx, edi
     ja      .Lit_app_sp_gcur
     mov     ecx, [r15 + rcx * 4 + 0x39C00000]
@@ -589,8 +591,8 @@ infer_type_core:
     cmp     ebx, [rsp + 256]
     jae     .Lit_app_done
     mov     r9, r14
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
     je      .Lit_app_is_fa
     # Instantiate pending args[start..i-1] into f_ty, then whnf
     mov     ecx, [rsp + 260]                            # start
@@ -608,8 +610,8 @@ infer_type_core:
     call    whnf
     mov     r14d, eax
     mov     r9, r14
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_app_not_fn
 .Lit_app_is_fa:
     cmp     dword ptr [rbp - 52], 0
@@ -618,21 +620,21 @@ infer_type_core:
     # Avoids abstracting body_ty over Lam binders, allocating ForallE nodes, and re-instantiating in is_def_eq!
     mov     r13d, [rsp + rbx * 4]                       # arg_i
     mov     r8, r13
-    shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag(arg_i)
+    shl     r8, 4
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]                # tag(arg_i)
     cmp     eax, EXPR_LAM
     jne     .Lit_app_not_lam
     mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom (uninstantiated)
     mov     r10, rdi
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
+    shl     r10, 4
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_app_infer_arg
     mov     ecx, [rsp + 260]                            # start
     mov     edx, ebx
     sub     edx, ecx                                    # count = i - start
     test    edx, edx
     jz      .Lit_app_lam_chk
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA + 24], 0  # loose_bvar_range(dom) == 0?
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA + 2], 0  # loose_bvar_range(dom) == 0?
     je      .Lit_app_lam_chk
     lea     rsi, [rsp + rcx * 4]
     call    expr_instantiate_rev
@@ -644,7 +646,7 @@ infer_type_core:
     test    eax, eax
     jz      .Lit_app_fail0
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
     jmp     .Lit_app_next
 .Lit_app_not_lam:
     # Inline FVar fast path: skip infer_type call & INFER_CACHE probe!
@@ -662,7 +664,7 @@ infer_type_core:
 .Lit_app_have_arg_ty:
     mov     [rsp + 264], eax                            # arg_ty
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
     mov     edi, [r15 + r9 + EXPR_ARENA + 8]            # dom (uninstantiated)
     mov     ecx, [rsp + 260]                            # start
     mov     edx, ebx
@@ -691,7 +693,7 @@ infer_type_core:
     jz      .Lit_app_mismatch
 .Lit_app_fast_ok:
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
     jmp     .Lit_app_next
 .Lit_app_dom_n0:
     cmp     edi, eax                                    # dom == arg_ty?
@@ -702,7 +704,7 @@ infer_type_core:
     test    eax, eax
     jz      .Lit_app_mismatch
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
 .Lit_app_next:
     mov     r14d, [r15 + r9 + EXPR_ARENA + 12]          # body
     inc     ebx
@@ -746,18 +748,18 @@ infer_type_core:
 
 .Lit_lam:
     # Batched Lam(name=a, dom=b, body=c, binfo=d): peel up to 64 consecutive Lams!
-    # Stack frame: [rsp+0..255]=fvars, [rsp+256..511]=fids, [rsp+512..767]=doms,
-    #              [rsp+768..1023]=names, [rsp+1024..1279]=binfos (total 1280B = 16B aligned)
-    sub     rsp, 1280
+    # Stack frame: [rsp+0..255]=fvars, [rsp+256..511]=lam_es (total 512B = 16B aligned)
+    sub     rsp, 512
     mov     ebx, r12d                                   # cur
     xor     r13d, r13d                                  # k = 0
 .Lit_lam_loop:
     cmp     r13d, 64
     jae     .Lit_lam_body
     mov     r8, rbx
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
     jne     .Lit_lam_body
+    mov     [rsp + 256 + r13 * 4], ebx                  # save original lam_e
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
     mov     rsi, rsp
     mov     edx, r13d
@@ -775,24 +777,21 @@ infer_type_core:
     jl      .Lit_lam_pop_fail
 .Lit_lam_dom_ok:
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
-    mov     [rsp + 768 + r13 * 4], edi
-    mov     [rsp + 1024 + r13 * 4], ecx
-    mov     [rsp + 512 + r13 * 4], r14d
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     ecx, 2                                      # binfo
     mov     esi, r14d                                   # dom_inst
     xor     edx, edx
     call    lctx_push
     test    eax, eax
     jz      .Lit_lam_pop_fail
-    mov     [rsp + 256 + r13 * 4], eax                  # fid
     mov     edi, eax
     call    expr_mk_fvar
     mov     [rsp + r13 * 4], eax                        # fvar_expr
     inc     r13d
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     ebx, [r15 + r8 + EXPR_ARENA + 12]           # body
     jmp     .Lit_lam_loop
 
@@ -805,7 +804,7 @@ infer_type_core:
     mov     esi, [rbp - 52]
     call    infer_type_core
     mov     r14d, eax                                   # body_ty
-    # Pop all k lctx entries
+    # Pop all k lctx entries (leaving g_lctx_sp = fvar_base - 1!)
     mov     ecx, r13d
 .Lit_lam_pop:
     test    ecx, ecx
@@ -818,23 +817,30 @@ infer_type_core:
 .Lit_lam_pop_done:
     test    r14d, r14d
     jz      .Lit_lam_fail_free
-    # Wrap body_ty in Forall in reverse: i = k-1 .. 0
+    # Single-pass O(|body_ty|) batched abstraction of [g_lctx_sp + 1 .. g_lctx_sp + k]!
+    mov     edi, r14d
+    mov     esi, [rip + g_lctx_sp]
+    inc     esi                                         # fvar_base
+    mov     edx, r13d                                   # k
+    call    expr_abstract_range
+    mov     r14d, eax
+    # Wrap abstracted body_ty in original Lam domains in reverse: i = k-1 .. 0
 .Lit_lam_wrap:
     dec     r13d
     js      .Lit_lam_done
-    mov     edi, r14d
-    mov     esi, [rsp + 256 + r13 * 4]                  # fid
-    call    expr_abstract1
-    mov     edx, eax                                    # body_ty_abs
-    mov     edi, [rsp + 768 + r13 * 4]                  # name
-    mov     esi, [rsp + 512 + r13 * 4]                  # dom_inst
-    mov     ecx, [rsp + 1024 + r13 * 4]                 # binfo
+    mov     ebx, [rsp + 256 + r13 * 4]                  # orig lam_e
+    shl     rbx, 4
+    mov     edi, [r15 + rbx + EXPR_ARENA + 4]           # name
+    mov     esi, [r15 + rbx + EXPR_ARENA + 8]           # orig dom (already bound!)
+    mov     edx, r14d                                   # body
+    movzx   ecx, byte ptr [r15 + rbx + EXPR_ARENA + 1]
+    shr     ecx, 2                                      # binfo
     call    expr_mk_forall
     mov     r14d, eax
     jmp     .Lit_lam_wrap
 .Lit_lam_done:
     mov     eax, r14d
-    add     rsp, 1280
+    add     rsp, 512
     jmp     .Lit_store_cache
 .Lit_lam_pop_fail:
     test    r13d, r13d
@@ -843,7 +849,7 @@ infer_type_core:
     dec     r13d
     jmp     .Lit_lam_pop_fail
 .Lit_lam_fail_free:
-    add     rsp, 1280
+    add     rsp, 512
     jmp     .Lit_fail0
 
 .Lit_forall:
@@ -856,8 +862,8 @@ infer_type_core:
     cmp     r13d, 64
     jae     .Lit_fa_body
     mov     r8, rbx
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_fa_body
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
     mov     rsi, rsp
@@ -875,11 +881,12 @@ infer_type_core:
     jl      .Lit_fa_pop_fail
     mov     [rsp + 256 + r13 * 4], eax                  # u_i
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
     mov     esi, r14d                                   # dom_inst
     xor     edx, edx
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # binfo
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     ecx, 2                                      # binfo
     call    lctx_push
     test    eax, eax
     jz      .Lit_fa_pop_fail
@@ -888,7 +895,7 @@ infer_type_core:
     mov     [rsp + r13 * 4], eax                        # fvar_expr
     inc     r13d
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     ebx, [r15 + r8 + EXPR_ARENA + 12]           # body
     jmp     .Lit_fa_loop
 
@@ -968,7 +975,7 @@ infer_type_core:
     jz      .Lit_type_mismatch
 .Lit_let_push:
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # name
     mov     esi, ebx                                    # ty
     mov     edx, r13d                                   # val
@@ -980,8 +987,9 @@ infer_type_core:
     mov     edi, eax
     call    expr_mk_fvar
     mov     r8, r12
-    shl     r8, 5
-    mov     edi, [r15 + r8 + EXPR_ARENA + 16]           # body
+    shl     r8, 4
+    mov     rdi, [rip + g_expr_cold]
+    mov     edi, [rdi + r8]                             # body
     mov     esi, eax
     call    expr_instantiate1
     mov     edi, eax
@@ -1065,8 +1073,8 @@ infer_type_core:
     mov     [rbp - 48], edx                             # nargs
 
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
     jne     .Lit_proj_err
     cmp     [r15 + r8 + EXPR_ARENA + 4], ebx            # head.name == sname?
     jne     .Lit_proj_err
@@ -1089,7 +1097,7 @@ infer_type_core:
     jne     .Lit_proj_err
     mov     eax, [rbp - 44]                             # head
     mov     r8, rax
-    shl     r8, 5
+    shl     r8, 4
     mov     edx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
     cmp     edx, [r15 + r9 + DECL_ARENA + 12]           # == ind.lparams_len
     jne     .Lit_proj_err
@@ -1111,7 +1119,7 @@ infer_type_core:
     push    rcx                                         # save num_params
     mov     eax, [rbp - 44]
     mov     r8, rax
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r10 + DECL_ARENA + 16]          # ctor.type
     mov     esi, [r15 + r10 + DECL_ARENA + 8]           # ctor.lparams_off
     mov     edx, [r15 + r8 + EXPR_ARENA + 8]            # head.lvls_off
@@ -1129,8 +1137,8 @@ infer_type_core:
     mov     edi, eax
     call    whnf
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_proj_err2
     mov     edx, [rsp]                                  # i
     mov     esi, [rsp + 16 + rdx * 4]                   # params[i]
@@ -1152,8 +1160,8 @@ infer_type_core:
     mov     edi, eax
     call    whnf
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_proj_err1
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]      # body
     mov     edi, ebx                                    # sname
@@ -1171,8 +1179,8 @@ infer_type_core:
     mov     edi, eax
     call    whnf
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
     jne     .Lit_proj_err0
     mov     r14d, [r15 + r8 + EXPR_ARENA + 8]           # field_ty
 
@@ -1228,15 +1236,20 @@ infer_type_core:
     test    eax, eax
     jz      .Lit_ret_nocache
     mov     r9, r12
-    shl     r9, 5
+    shl     r9, 4
     xor     edx, edx
     mov     ecx, [rip + g_lctx_sp]
     test    ecx, ecx
     jz      .Lit_sgen_ok
-    mov     edx, [r15 + r9 + EXPR_ARENA + 28]
-    shr     edx, 2
+    movzx   edx, byte ptr [r15 + r9 + EXPR_ARENA + 3]
     test    edx, edx
     jz      .Lit_sgen_ok
+    cmp     edx, 255
+    jne     .Lit_sgen_fvok
+    mov     rdx, [rip + g_expr_cold]
+    mov     edx, [rdx + r9 + 8]
+    shr     edx, 2
+.Lit_sgen_fvok:
     cmp     edx, ecx
     ja      .Lit_sgen_cur
     mov     edx, [r15 + rdx * 4 + 0x39C00000]
@@ -1361,12 +1374,12 @@ chk_verify_decl_pair:
     xor     r8d, r8d                                    # n = 0
 .Lvdp_cnt:
     mov     r9, rax
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_LAM
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_LAM
     jne     .Lvdp_cnt_done
     mov     r10, rcx
-    shl     r10, 5
-    cmp     dword ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
+    shl     r10, 4
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA], EXPR_FORALL
     jne     .Lvdp_cnt_done
     mov     eax, [r15 + r9 + EXPR_ARENA + 12]           # cur_v = cur_v.body
     mov     ecx, [r15 + r10 + EXPR_ARENA + 12]          # cur_t = cur_t.body
@@ -1435,11 +1448,11 @@ chk_verify_decl_pair:
     jae     .Lvdp_bodies
 
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # orig_v_dom
     mov     [rbp - 64], eax
     mov     r9, r13
-    shl     r9, 5
+    shl     r9, 4
     mov     ecx, [r15 + r9 + EXPR_ARENA + 8]            # orig_t_dom
     mov     [rbp - 68], ecx
 
@@ -1448,8 +1461,8 @@ chk_verify_decl_pair:
     test    r14d, r14d
     jz      .Lvdp_tdom_ok
     mov     rax, rbx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     je      .Lvdp_tdom_ok
     mov     edi, ebx
     mov     eax, [rbp - 56]
@@ -1477,8 +1490,8 @@ chk_verify_decl_pair:
     test    r14d, r14d
     jz      .Lvdp_vdom_ok
     mov     rcx, rax
-    shl     rcx, 5
-    cmp     dword ptr [r15 + rcx + EXPR_ARENA + 24], 0
+    shl     rcx, 4
+    cmp     byte ptr [r15 + rcx + EXPR_ARENA + 2], 0
     je      .Lvdp_vdom_ok
     mov     edi, eax
     mov     ecx, [rbp - 56]
@@ -1505,11 +1518,12 @@ chk_verify_decl_pair:
 
 .Lvdp_push_fvar:
     mov     r9, r13
-    shl     r9, 5
+    shl     r9, 4
     mov     edi, [r15 + r9 + EXPR_ARENA + 4]            # cur_t.name
     mov     esi, ebx                                    # t_dom
     xor     edx, edx                                    # val = 0
-    mov     ecx, [r15 + r9 + EXPR_ARENA + 16]           # cur_t.binfo
+    movzx   ecx, byte ptr [r15 + r9 + EXPR_ARENA + 1]
+    shr     ecx, 2                                      # cur_t.binfo
     call    lctx_push
     test    eax, eax
     jz      .Lvdp_cleanup_fail
@@ -1520,10 +1534,10 @@ chk_verify_decl_pair:
     mov     [r15 + rcx], eax
 
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     r12d, [r15 + r8 + EXPR_ARENA + 12]          # cur_v = cur_v.body
     mov     r9, r13
-    shl     r9, 5
+    shl     r9, 4
     mov     r13d, [r15 + r9 + EXPR_ARENA + 12]          # cur_t = cur_t.body
     inc     r14d
     jmp     .Lvdp_loop
@@ -1531,8 +1545,8 @@ chk_verify_decl_pair:
 .Lvdp_bodies:
     # Instantiate cur_t with all n fvars
     mov     rax, r13
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     je      .Lvdp_t_inst_ok
     mov     edi, r13d
     mov     eax, [rbp - 56]
@@ -1560,8 +1574,8 @@ chk_verify_decl_pair:
 
 .Lvdp_v_inst:
     mov     rax, r12
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     je      .Lvdp_v_inst_ok
     mov     edi, r12d
     mov     eax, [rbp - 56]
@@ -1643,12 +1657,12 @@ chk_check_type:
     mov     edx, esi
 .Lcct_cnt:
     mov     rax, rcx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
     jne     .Lcct_cnt_done
     mov     r9, rdx
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_FORALL
     jne     .Lcct_cnt_done
     mov     ecx, [r15 + rax + EXPR_ARENA + 12]
     mov     edx, [r15 + r9 + EXPR_ARENA + 12]
@@ -1699,11 +1713,11 @@ chk_check_type:
     cmp     r14d, [rbp - 52]
     jae     .Lcct_bodies
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # orig_v_dom
     mov     [rbp - 64], eax
     mov     r9, r13
-    shl     r9, 5
+    shl     r9, 4
     mov     ecx, [r15 + r9 + EXPR_ARENA + 8]            # orig_t_dom
     mov     [rbp - 68], ecx
 
@@ -1716,8 +1730,8 @@ chk_check_type:
     test    r14d, r14d
     jz      .Lcct_push_fvar
     mov     rdx, rbx
-    shl     rdx, 5
-    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    shl     rdx, 4
+    cmp     byte ptr [r15 + rdx + EXPR_ARENA + 2], 0
     je      .Lcct_push_fvar
     mov     edi, ebx
     mov     edx, [rbp - 56]
@@ -1736,8 +1750,8 @@ chk_check_type:
     test    r14d, r14d
     jz      .Lcct_vdom_ok
     mov     rdx, rbx
-    shl     rdx, 5
-    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    shl     rdx, 4
+    cmp     byte ptr [r15 + rdx + EXPR_ARENA + 2], 0
     je      .Lcct_vdom_ok
     mov     edi, ebx
     mov     edx, [rbp - 56]
@@ -1753,8 +1767,8 @@ chk_check_type:
     test    r14d, r14d
     jz      .Lcct_tdom_ok
     mov     rdx, rax
-    shl     rdx, 5
-    cmp     dword ptr [r15 + rdx + EXPR_ARENA + 24], 0
+    shl     rdx, 4
+    cmp     byte ptr [r15 + rdx + EXPR_ARENA + 2], 0
     je      .Lcct_tdom_ok
     mov     edi, eax
     mov     edx, [rbp - 56]
@@ -1781,11 +1795,12 @@ chk_check_type:
 
 .Lcct_push_fvar:
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # cur_v.name
     mov     esi, ebx                                    # v_dom
     xor     edx, edx                                    # val = 0
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 16]           # cur_v.binfo
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     ecx, 2                                      # cur_v.binfo
     call    lctx_push
     test    eax, eax
     jz      .Lcct_cleanup_fail
@@ -1795,18 +1810,18 @@ chk_check_type:
     lea     ecx, [ecx + r14d * 4]
     mov     [r15 + rcx], eax
     mov     r8, r12
-    shl     r8, 5
+    shl     r8, 4
     mov     r12d, [r15 + r8 + EXPR_ARENA + 12]          # cur_v = cur_v.body
     mov     r9, r13
-    shl     r9, 5
+    shl     r9, 4
     mov     r13d, [r15 + r9 + EXPR_ARENA + 12]          # cur_t = cur_t.body
     inc     r14d
     jmp     .Lcct_loop
 
 .Lcct_bodies:
     mov     rax, r12
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     je      .Lcct_v_ok
     mov     edi, r12d
     mov     eax, [rbp - 56]
@@ -1818,8 +1833,8 @@ chk_check_type:
     jz      .Lcct_cleanup_fail
 .Lcct_v_ok:
     mov     rax, r13
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     je      .Lcct_t_ok
     mov     edi, r13d
     mov     eax, [rbp - 56]
@@ -2081,8 +2096,8 @@ add_quot_decl:
     mov     edi, r12d
     call    whnf
     mov     rcx, rax
-    shl     rcx, 5
-    cmp     dword ptr [r15 + rcx + EXPR_ARENA], EXPR_FORALL
+    shl     rcx, 4
+    cmp     byte ptr [r15 + rcx + EXPR_ARENA], EXPR_FORALL
     jne     .Lqd_inv
 
     mov     edi, r12d
@@ -2204,8 +2219,8 @@ expr_check_lparams:
     test    edi, edi
     jz      .Lecl_ret1
     mov     rax, rdi
-    shl     rax, 5
-    test    dword ptr [r15 + rax + EXPR_ARENA + 28], 2  # has_level_param?
+    shl     rax, 4
+    test    byte ptr [r15 + rax + EXPR_ARENA + 1], 2  # has_level_param?
     jnz     .Lecl_slow
 .Lecl_ret1:
     mov     eax, 1
@@ -2248,8 +2263,8 @@ expr_check_lparams:
     jz      .Lecl_lp
 
     mov     r8, rbx
-    shl     r8, 5
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 2   # has_level_param?
     jz      .Lecl_lp
 
     # DAG memoization in SUBST_CACHE (0x38000000) with epoch r14d & sentinel 0xFFFFFFFD
@@ -2270,7 +2285,7 @@ expr_check_lparams:
     mov     dword ptr [r15 + rax + SUBST_CACHE + 8], 0xFFFFFFFD
     mov     dword ptr [r15 + rax + SUBST_CACHE + 12], 1
 
-    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]                # tag
     cmp     eax, EXPR_APP
     je      .Lecl_ab
     cmp     eax, EXPR_LAM
@@ -2330,7 +2345,7 @@ expr_check_lparams:
     test    eax, eax
     jz      .Lecl_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     call    par_spb_push
     test    eax, eax
@@ -2342,7 +2357,7 @@ expr_check_lparams:
     test    eax, eax
     jz      .Lecl_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     call    par_spb_push
     test    eax, eax
@@ -2355,18 +2370,19 @@ expr_check_lparams:
     jz      .Lecl_fail
     jmp     .Lecl_lp
 .Lecl_let:
-    mov     edi, [r15 + r8 + EXPR_ARENA + 16]
+    mov     rdi, [rip + g_expr_cold]
+    mov     edi, [rdi + r8]
     call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]
     call    par_spb_push
     test    eax, eax
     jz      .Lecl_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     call    par_spb_push
     test    eax, eax
@@ -2395,8 +2411,8 @@ expr_check_consts_exist:
     push    rbx
     mov     ebx, edi
     mov     rax, rbx
-    shl     rax, 5
-    mov     ecx, [r15 + rax + EXPR_ARENA]
+    shl     rax, 4
+    movzx     ecx, byte ptr [r15 + rax + EXPR_ARENA]
     cmp     ecx, EXPR_CONST
     je      .Lece_const
     cmp     ecx, EXPR_APP
@@ -2428,7 +2444,7 @@ expr_check_consts_exist:
     test    eax, eax
     jz      .Lece_fail
     mov     rax, rbx
-    shl     rax, 5
+    shl     rax, 4
 .Lece_b:
     mov     edi, [r15 + rax + EXPR_ARENA + 8]
     call    expr_check_consts_exist
@@ -2440,7 +2456,7 @@ expr_check_consts_exist:
     test    eax, eax
     jz      .Lece_fail
     mov     rax, rbx
-    shl     rax, 5
+    shl     rax, 4
 .Lece_c:
     mov     edi, [r15 + rax + EXPR_ARENA + 12]
     call    expr_check_consts_exist
@@ -2452,14 +2468,15 @@ expr_check_consts_exist:
     test    eax, eax
     jz      .Lece_fail
     mov     rax, rbx
-    shl     rax, 5
+    shl     rax, 4
     mov     edi, [r15 + rax + EXPR_ARENA + 12]
     call    expr_check_consts_exist
     test    eax, eax
     jz      .Lece_fail
     mov     rax, rbx
-    shl     rax, 5
-    mov     edi, [r15 + rax + EXPR_ARENA + 16]
+    shl     rax, 4
+    mov     rdi, [rip + g_expr_cold]
+    mov     edi, [rdi + rax]
     call    expr_check_consts_exist
     pop     rbx
     ret
@@ -2536,8 +2553,8 @@ add_inductive_group:
     mov     edi, r13d
     call    whnf
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FORALL
     jne     .Lig_inv_ind
     mov     r13d, [r15 + r8 + EXPR_ARENA + 12]          # body
     dec     r14d
@@ -2823,8 +2840,8 @@ add_inductive_group:
     xor     r9d, r9d                                    # nlam = 0
 .Lig_peel_lam:
     mov     rax, rdx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
     jne     .Lig_peel_lam_done
     mov     edx, [r15 + rax + EXPR_ARENA + 12]
     inc     r9d
@@ -2840,13 +2857,13 @@ add_inductive_group:
     # Unwrap App head of body (edx)
 .Lig_peel_app:
     mov     rax, rdx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_APP
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_APP
     jne     .Lig_peel_app_done
     mov     edx, [r15 + rax + EXPR_ARENA + 4]
     jmp     .Lig_peel_app
 .Lig_peel_app_done:
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_BVAR
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_BVAR
     jne     .Lig_rule_next
     mov     r9d, [r15 + rax + EXPR_ARENA + 4]           # head bvar idx
     # Look up ctor decl to get cidx
@@ -2992,8 +3009,8 @@ par_expr_decls_lt:
     mov     dword ptr [r15 + rax + SUBST_CACHE + 12], 1
 
     mov     r8, rbx
-    shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA]                # tag
+    shl     r8, 4
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]                # tag
 
     cmp     eax, EXPR_CONST
     je      .Lped_const
@@ -3017,9 +3034,6 @@ par_expr_decls_lt:
 
 .Lped_const:
     mov     ebx, [r15 + r8 + EXPR_ARENA + 4]            # name
-    mov     eax, [r15 + r8 + EXPR_ARENA + 16]           # cached decl_id
-    test    eax, eax
-    jnz     .Lped_const_chk
     mov     edi, ebx
     call    env_find
     test    eax, eax
@@ -3035,7 +3049,7 @@ par_expr_decls_lt:
     test    eax, eax
     jz      .Lped_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # fn
     call    par_spb_push
     test    eax, eax
@@ -3048,7 +3062,7 @@ par_expr_decls_lt:
     test    eax, eax
     jz      .Lped_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
     call    par_spb_push
     test    eax, eax
@@ -3056,18 +3070,19 @@ par_expr_decls_lt:
     jmp     .Lped_lp
 
 .Lped_let:
-    mov     edi, [r15 + r8 + EXPR_ARENA + 16]           # body
+    mov     rdi, [rip + g_expr_cold]
+    mov     edi, [rdi + r8]                             # body
     call    par_spb_push
     test    eax, eax
     jz      .Lped_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # val
     call    par_spb_push
     test    eax, eax
     jz      .Lped_fail
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # ty
     call    par_spb_push
     test    eax, eax
@@ -3113,7 +3128,7 @@ par_expr_decls_lt:
     jae     .Lped_proj_unk
     pop     rbx
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]           # struct_expr
     call    par_spb_push
     test    eax, eax
@@ -3192,12 +3207,12 @@ par_register_common:
     test    r13d, r13d
     jz      .Lprc_malformed
     mov     rax, r12
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     jne     .Lprc_loose
     mov     rax, r13
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA + 24], 0
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA + 2], 0
     jne     .Lprc_loose
 
     # 3. Level-parameter uniqueness check
@@ -3394,7 +3409,7 @@ par_verify_decl:
     test    ecx, ecx
     jz      .Lpvd_ok
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 0x07A00000
+    cmp     eax, 46000000
     ja      .Lpvd_reclaim
     lea     edx, [ecx + 8192]
     cmp     eax, edx
@@ -3458,18 +3473,19 @@ inst_eq_closed:
     mov     dword ptr [rip + g_ieq_budget], 128
 inst_eq_closed_rec:
     mov     r9d, edi
-    shl     r9, 5
-    cmp     [r15 + r9 + EXPR_ARENA + 24], ecx
+    shl     r9, 4
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     eax, ecx
     jbe     .Lieq_eq_direct
-    mov     eax, [r15 + r9 + EXPR_ARENA]
+    movzx     eax, byte ptr [r15 + r9 + EXPR_ARENA]
     test    eax, eax
     jz      .Lieq_bvar
 
     dec     dword ptr [rip + g_ieq_budget]
     jle     .Lieq_no
     mov     r10d, r8d
-    shl     r10, 5
-    cmp     [r15 + r10 + EXPR_ARENA], eax
+    shl     r10, 4
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA], al
     jne     .Lieq_no
     cmp     eax, EXPR_APP
     je      .Lieq_app
@@ -3510,8 +3526,8 @@ inst_eq_closed_rec:
     add     r10d, ecx
     sub     r10d, edx
     mov     r11d, r8d
-    shl     r11, 5
-    cmp     dword ptr [r15 + r11 + EXPR_ARENA], EXPR_BVAR
+    shl     r11, 4
+    cmp     byte ptr [r15 + r11 + EXPR_ARENA], EXPR_BVAR
     jne     .Lieq_no
     xor     eax, eax
     cmp     [r15 + r11 + EXPR_ARENA + 4], r10d
@@ -3574,8 +3590,9 @@ inst_eq_closed_rec:
     mov     r9,  [rsp + 16]
     mov     r10, [rsp + 8]
     inc     ecx
-    mov     edi, [r15 + r9 + EXPR_ARENA + 16]
-    mov     r8d, [r15 + r10 + EXPR_ARENA + 16]
+    mov     rax, [rip + g_expr_cold]
+    mov     edi, [rax + r9]
+    mov     r8d, [rax + r10]
     call    inst_eq_closed_rec
     dec     ecx
     add     rsp, 8

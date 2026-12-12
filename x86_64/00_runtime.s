@@ -32,12 +32,16 @@
 .section .bss
 .align 8
 
-.globl g_arena_base, g_par_shm, g_stdin_size
+.globl g_arena_base, g_par_shm, g_stdin_size, g_expr_cold
 g_arena_base:       .quad 0
 g_par_shm:          .quad 0
 g_stdin_size:       .quad 0
+g_expr_cold:        .quad 0
 g_start_ts:         .quad 0, 0      # tv_sec, tv_nsec
 g_end_ts:           .quad 0, 0
+.globl g_p1_aux_base, g_p1_nonapp_cnt
+g_p1_aux_base:      .quad 0
+g_p1_nonapp_cnt:    .long 0
 
 .align 4
 .globl g_str_ptr, g_name_cnt, g_level_cnt, g_expr_cnt
@@ -455,15 +459,22 @@ ctx_for:
     test    ecx, ecx
     jz      .Lcf_zero
     mov     eax, edi
-    shl     rax, 5
-    mov     edx, [r15 + rax + 0x06800000 + 28]          # flags: bits 2..31 = max_fvar
-    shr     edx, 2
+    shl     rax, 4
+    movzx   edx, byte ptr [r15 + rax + 0x06800000 + 3]  # small_max_fvar (0..254, 255=Cold)
     test    edx, edx
     jz      .Lcf_zero
+    cmp     edx, 255
+    je      .Lcf_cold
+.Lcf_have:
     cmp     edx, ecx
     ja      .Lcf_cur
     mov     eax, [r15 + rdx * 4 + LCTX_GEN_TABLE]
     ret
+.Lcf_cold:
+    mov     rdx, [rip + g_expr_cold]
+    mov     edx, [rdx + rax + 8]
+    shr     edx, 2
+    jmp     .Lcf_have
 .Lcf_cur:
     mov     eax, [rip + g_lctx_gen]
     ret
@@ -481,20 +492,35 @@ ctx_for2:
     test    ecx, ecx
     jz      .Lcf2_zero
     mov     eax, edi
-    shl     rax, 5
-    mov     edx, [r15 + rax + 0x06800000 + 28]
+    shl     rax, 4
+    movzx   edx, byte ptr [r15 + rax + 0x06800000 + 3]
     mov     eax, esi
-    shl     rax, 5
-    mov     eax, [r15 + rax + 0x06800000 + 28]
+    shl     rax, 4
+    movzx   eax, byte ptr [r15 + rax + 0x06800000 + 3]
     cmp     edx, eax
     cmovb   edx, eax
-    shr     edx, 2
     test    edx, edx
     jz      .Lcf2_zero
+    cmp     edx, 255
+    je      .Lcf2_cold
+.Lcf2_have:
     cmp     edx, ecx
     ja      .Lcf2_cur
     mov     eax, [r15 + rdx * 4 + LCTX_GEN_TABLE]
     ret
+.Lcf2_cold:
+    mov     eax, edi
+    shl     rax, 4
+    add     rax, [rip + g_expr_cold]
+    mov     edx, [rax + 8]
+    mov     eax, esi
+    shl     rax, 4
+    add     rax, [rip + g_expr_cold]
+    mov     eax, [rax + 8]
+    cmp     edx, eax
+    cmovb   edx, eax
+    shr     edx, 2
+    jmp     .Lcf2_have
 .Lcf2_cur:
     mov     eax, [rip + g_lctx_gen]
     ret
@@ -621,6 +647,9 @@ kernel_init:
     mov     dword ptr [rip + g_par_base_aux_ptr],  0
     mov     dword ptr [rip + g_par_decl_epoch],    0xC0000001
     mov     dword ptr [rip + g_p1_direct],         0
+    mov     rax, 0x80000000
+    add     rax, r15
+    mov     [rip + g_expr_cold], rax
 
     # Initialize Name.anonymous at NameId=0 (0x78000000)
     mov     eax, 0x78000000
@@ -1104,6 +1133,9 @@ _start:
     jae     .Lstart_mmap_fail
     mov     r15, rax
     mov     [rip + g_arena_base], rax
+    mov     rdx, 0x80000000
+    add     rdx, rax
+    mov     [rip + g_expr_cold], rdx
 
     # 2b. If -j N > 1, allocate shared work-queue page(s) via mmap(MAP_SHARED|MAP_ANONYMOUS)
     cmp     dword ptr [rip + g_num_jobs], 1
@@ -1649,6 +1681,10 @@ par_precheck_decls_lt:
     cmp     eax, 0x03FFFFF0
     jae     .Lpdl_ret
 
+    # Bottom-up scan over contiguous 16B EXPR_ARENA using complete NAME_MAP (exact even for
+    # forward-referenced inductive Consts like Nat/Eq/Prod created before their own `ind`!).
+.Lpdl_slow_scan:
+    mov     r13d, [rip + g_expr_cnt]
     # Phase 1a: Bottom-up 12-bit Level.Param bitmask in dead WORK_STACK_A (0x3A000000)
     # Tracks up to 11 unique LVL_PARAM NameIds on stack [rsp..rsp+44]; bit 11 (0x800) = overflow.
     sub     rsp, 64                                     # [rsp..rsp+43] = lp_names[11], [rsp+48] = n_lp
@@ -1724,20 +1760,13 @@ par_precheck_decls_lt:
     cmovz   r9d, ecx
 
     mov     dword ptr [r15 + 0x5C000000], 0
-    mov     ebx, 1                                      # id
-    mov     ebp, 1                                      # compact cid
+    mov     ebx, 1                                      # id (contiguous 16B EXPR_ARENA: cid == id!)
 .Lpdl_lp:
     cmp     ebx, r13d
     jae     .Lpdl_tag
-    cmp     ebx, 23068670
-    jne     .Lpdl_ok
-    mov     ebx, 0x04000000
-    cmp     ebx, r13d
-    jae     .Lpdl_tag
-.Lpdl_ok:
     mov     rax, rbx
-    shl     rax, 5
-    mov     ecx, [r15 + rax + 0x06800000]
+    shl     rax, 4
+    movzx   ecx, byte ptr [r15 + rax + 0x06800000]
     cmp     ecx, 4
     je      .Lpdl_app
     cmp     ecx, 3
@@ -1757,10 +1786,7 @@ par_precheck_decls_lt:
     je      .Lpdl_str
     cmp     ecx, 10
     je      .Lpdl_proj
-    mov     eax, [r15 + rax + 0x06800000 + 8]           # MData.expr (+8!)
-    lea     edx, [eax - (0x04000000 - 23068670)]
-    cmp     eax, 0x04000000
-    cmovae  eax, edx
+    mov     eax, [r15 + rax + 0x06800000 + 4]           # MData.expr (+4!)
     mov     edx, [r15 + rax * 4 + 0x5C000000]
     jmp     .Lpdl_store
 .Lpdl_zero:
@@ -1801,14 +1827,8 @@ par_precheck_decls_lt:
     add     rax, 4
 .Lpdl_app:
     mov     ecx, [r15 + rax + 0x06800000 + 4]
-    lea     edx, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, edx
     mov     edx, [r15 + rcx * 4 + 0x5C000000]
     mov     ecx, [r15 + rax + 0x06800000 + 8]
-    lea     esi, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, esi
     mov     esi, [r15 + rcx * 4 + 0x5C000000]
     mov     edi, edx
     or      edi, esi
@@ -1821,14 +1841,8 @@ par_precheck_decls_lt:
     jmp     .Lpdl_store
 .Lpdl_let:
     mov     ecx, [r15 + rax + 0x06800000 + 8]
-    lea     edx, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, edx
     mov     edx, [r15 + rcx * 4 + 0x5C000000]
     mov     ecx, [r15 + rax + 0x06800000 + 12]
-    lea     esi, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, esi
     mov     esi, [r15 + rcx * 4 + 0x5C000000]
     mov     edi, edx
     or      edi, esi
@@ -1836,10 +1850,8 @@ par_precheck_decls_lt:
     and     esi, 0x000FFFFF
     cmp     edx, esi
     cmovb   edx, esi
-    mov     ecx, [r15 + rax + 0x06800000 + 16]
-    lea     esi, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, esi
+    mov     rsi, [rip + g_expr_cold]
+    mov     ecx, [rsi + rax]                            # Let.body in Cold +0
     mov     esi, [r15 + rcx * 4 + 0x5C000000]
     or      edi, esi
     and     esi, 0x000FFFFF
@@ -1855,9 +1867,6 @@ par_precheck_decls_lt:
     test    edx, edx
     cmovz   edx, esi
     mov     ecx, [r15 + rax + 0x06800000 + 12]
-    lea     esi, [ecx - (0x04000000 - 23068670)]
-    cmp     ecx, 0x04000000
-    cmovae  ecx, esi
     mov     esi, [r15 + rcx * 4 + 0x5C000000]
     mov     edi, esi
     and     edi, 0xFFF00000
@@ -1866,9 +1875,8 @@ par_precheck_decls_lt:
     cmovb   edx, esi
     or      edx, edi
 .Lpdl_store:
-    mov     [r15 + rbp * 4 + 0x5C000000], edx
+    mov     [r15 + rbx * 4 + 0x5C000000], edx
     inc     ebx
-    inc     ebp
     jmp     .Lpdl_lp
 
 .Lpdl_tag:
@@ -1879,17 +1887,12 @@ par_precheck_decls_lt:
     mov     ecx, [r14 + 16 + rbx * 4]
     mov     rax, rcx
     shl     rax, 6
-    # Load packed dep_lp for type (r8d) and val (r9d)
+    # Load exact packed dep_lp for type (r8d) and val (r9d) from EXPR_MAP (0x5C000000)
     mov     edx, [r15 + rax + 0x32800000 + 16]
-    lea     esi, [edx - (0x04000000 - 23068670)]
-    cmp     edx, 0x04000000
-    cmovae  edx, esi
     mov     r8d, [r15 + rdx * 4 + 0x5C000000]
     mov     edx, [r15 + rax + 0x32800000 + 20]
-    lea     esi, [edx - (0x04000000 - 23068670)]
-    cmp     edx, 0x04000000
-    cmovae  edx, esi
     mov     r9d, [r15 + rdx * 4 + 0x5C000000]
+.Lpdl_td_loaded:
 
     # 1) Check acyclicity (bit 31 = skip_decls_lt) for non-Def decls
     cmp     dword ptr [r15 + rax + 0x32800000], 2
@@ -1960,4 +1963,22 @@ par_precheck_decls_lt:
     pop     r12
     pop     rbx
     pop     rbp
+    ret
+
+# -----------------------------------------------------------------------------
+# p1_update_metadep(edi=expr_id) -> eax=expr_id
+# Stores compact u16 META[expr_id] = (small_lbr << 8) | (flags & 3) in g_p1_aux_base.
+# -----------------------------------------------------------------------------
+.globl p1_update_metadep
+p1_update_metadep:
+    mov     eax, edi
+    mov     r11, [rip + g_p1_aux_base]
+    test    r11, r11
+    jz      .Lp1um_ret
+    mov     r8, rdi
+    shl     r8, 4
+    movzx   ecx, word ptr [r15 + r8 + 0x06800000 + 1]   # lo=flags_binfo, hi=small_lbr
+    and     ecx, 0xFF03                                 # clear binfo bits 2..3
+    mov     [r11 + rdi * 2], cx
+.Lp1um_ret:
     ret

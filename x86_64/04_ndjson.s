@@ -2685,6 +2685,8 @@ ndj_process_line:
 .equ P1_REC_CONST_1,    10
 .equ P1_REC_CONST_2,    11
 .equ P1_REC_IN_NUM,     12
+.equ P1_REC_THM_01,     13
+.equ P1_REC_DEF_01,     14
 
 # Helper: SSSE3 pmaddubsw+pmaddwd 8-digit decimal u32 parser for Phase 1 worker
 # Input: rsi = ptr (in/out), r12 = end; Output: eax = u32, CF=1 if no digit.
@@ -2838,18 +2840,18 @@ p1_parse_chunk_sse2:
     push    r15
     sub     rsp, 40
     # [rsp+0]  = desc
-    # [rsp+8]  = file_base
+    # [rsp+8]  = chunk_start (file_base + start_off)
     # [rsp+16] = out_end
     mov     [rsp + 0], rdi
     mov     r8,  [rdi + 48]                     # file_base
-    mov     [rsp + 8], r8
     mov     rsi, [rdi + 0]
-    add     rsi, r8                             # cur
+    add     rsi, r8                             # cur = chunk_start
+    mov     [rsp + 8], rsi
     mov     r12, [rdi + 8]
     add     r12, r8                             # end
     mov     rcx, [rdi + 24]                     # rec_cap
     mov     rdi, [rdi + 16]                     # out_recs cur
-    shl     rcx, 5
+    shl     rcx, 4                              # 16B per P1ChunkRec!
     add     rcx, rdi
     mov     [rsp + 16], rcx                     # out_end
     xor     r15, r15                            # n_recs = 0
@@ -2932,11 +2934,11 @@ p1_parse_chunk_sse2:
     jne     .Lp1_fallback
     inc     rsi
 .Lp1_app_emit:
-    mov     byte ptr [rdi + 0], P1_REC_APP
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    mov     dword ptr [rdi + 12], r9d
-    add     rdi, 32
+    or      ebp, (P1_REC_APP << 28)
+    mov     dword ptr [rdi + 0], ebp
+    mov     dword ptr [rdi + 4], r8d
+    mov     dword ptr [rdi + 8], r9d
+    add     rdi, 16
     inc     r15
     jmp     .Lp1_line
 
@@ -2954,6 +2956,10 @@ p1_parse_chunk_sse2:
     je      .Lp1_try_i
     cmp     al, 'c'
     je      .Lp1_try_const
+    cmp     al, 't'
+    je      .Lp1_try_thm
+    cmp     al, 'd'
+    je      .Lp1_try_def
     cmp     al, 'b'
     je      .Lp1_try_bvar
     cmp     al, 's'
@@ -3123,13 +3129,13 @@ p1_parse_chunk_sse2:
     jne     .Lp1_fallback
     inc     rsi
 .Lp1_str_emit:
-    sub     r10, [rsp + 8]                      # raw_off
-    mov     byte ptr [rdi + 0], P1_REC_IN_STR
-    mov     word ptr [rdi + 2], r9w
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    mov     qword ptr [rdi + 24], r10
-    add     rdi, 32
+    sub     r10, [rsp + 8]                      # rel_off from chunk_start
+    or      ebp, (P1_REC_IN_STR << 28)
+    mov     dword ptr [rdi + 0], ebp
+    mov     dword ptr [rdi + 4], r8d
+    mov     dword ptr [rdi + 8], r10d
+    mov     dword ptr [rdi + 12], r9d
+    add     rdi, 16
     inc     r15
     jmp     .Lp1_line
 
@@ -3240,13 +3246,285 @@ p1_parse_chunk_sse2:
     jne     .Lp1_fallback
     inc     rsi
 .Lp1_do_emit:
-    mov     byte ptr [rdi + 0], r11b
-    mov     byte ptr [rdi + 1], r10b
-    mov     dword ptr [rdi + 4], ebp
-    mov     dword ptr [rdi + 8], r8d
-    mov     dword ptr [rdi + 12], r9d
-    mov     dword ptr [rdi + 16], r14d
-    add     rdi, 32
+    shl     r11d, 28
+    or      ebp, r11d
+    cmp     r11d, (P1_REC_LAM << 28)
+    je      .Lp1_do_emit_bind
+    cmp     r11d, (P1_REC_FORALL << 28)
+    jne     .Lp1_do_emit_plain
+.Lp1_do_emit_bind:
+    shl     r10d, 29
+    or      r8d, r10d
+.Lp1_do_emit_plain:
+    mov     dword ptr [rdi + 0], ebp
+    mov     dword ptr [rdi + 4], r8d
+    mov     dword ptr [rdi + 8], r9d
+    mov     dword ptr [rdi + 12], r14d
+    add     rdi, 16
+    inc     r15
+    jmp     .Lp1_line
+
+.Lp1_try_thm:
+    # {"thm":{"all":[...],"levelParams":[...],"name":<N>,"type":<T>,"value":<V>}}
+    lea     rax, [rbx + 56]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x7B3A226D6874227B             # {"thm":{
+    cmp     [rbx], rax
+    jne     .Lp1_fallback
+    cmp     dword ptr [rbx + 8], 0x6C6C6122     # "all
+    jne     .Lp1_fallback
+    cmp     word ptr [rbx + 12], 0x3A22         # ":
+    jne     .Lp1_fallback
+    cmp     byte ptr [rbx + 14], '['
+    jne     .Lp1_fallback
+    lea     rsi, [rbx + 15]
+    # Skip "all":[...] up to ']'
+.Lp1_thm_all:
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    movzx   eax, byte ptr [rsi]
+    inc     rsi
+    cmp     al, ']'
+    jne     .Lp1_thm_all
+    lea     rax, [rsi + 24]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x506C6576656C222C             # ,"levelP
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    mov     rax, 0x5B3A22736D617261             # arams":[
+    cmp     [rsi + 8], rax
+    jne     .Lp1_fallback
+    add     rsi, 16
+    mov     r14d, 0xFFFFFFFF                    # lp0 = none
+    cmp     byte ptr [rsi], ']'
+    je      .Lp1_thm_lp_end
+    P1_U32_C .Lp1_fallback
+    mov     r14d, eax                           # lp0
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    cmp     byte ptr [rsi], ']'
+    jne     .Lp1_fallback                       # >1 levelParam -> fallback
+.Lp1_thm_lp_end:
+    inc     rsi                                 # skip ']'
+    lea     rax, [rsi + 26]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A22656D616E222C             # ,"name":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32_C .Lp1_fallback
+    mov     ebp, eax                            # name_idx
+    lea     rax, [rsi + 18]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A2265707974222C             # ,"type":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32_C .Lp1_fallback
+    mov     r8d, eax                            # type_idx
+    lea     rax, [rsi + 14]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x2265756C6176222C             # ,"value"
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 8], ':'
+    jne     .Lp1_fallback
+    add     rsi, 9
+    P1_U32_C .Lp1_fallback
+    mov     r9d, eax                            # val_idx
+    lea     rax, [rsi + 2]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    cmp     word ptr [rsi], 0x7D7D              # }}
+    jne     .Lp1_fallback
+    add     rsi, 2
+    cmp     rsi, r12
+    je      .Lp1_thm_emit
+    cmp     byte ptr [rsi], 10
+    jne     .Lp1_fallback
+    inc     rsi
+.Lp1_thm_emit:
+    or      ebp, (P1_REC_THM_01 << 28)
+    mov     dword ptr [rdi + 0], ebp
+    mov     dword ptr [rdi + 4], r8d
+    mov     dword ptr [rdi + 8], r9d
+    mov     dword ptr [rdi + 12], r14d
+    add     rdi, 16
+    inc     r15
+    jmp     .Lp1_line
+
+.Lp1_try_def:
+    # {"def":{"all":[...],"hints":...,"levelParams":[...],"name":<N>,"safety":"...","type":<T>,"value":<V>}}
+    lea     rax, [rbx + 64]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x7B3A22666564227B             # {"def":{
+    cmp     [rbx], rax
+    jne     .Lp1_fallback
+    cmp     dword ptr [rbx + 8], 0x6C6C6122     # "all
+    jne     .Lp1_fallback
+    cmp     word ptr [rbx + 12], 0x3A22         # ":
+    jne     .Lp1_fallback
+    cmp     byte ptr [rbx + 14], '['
+    jne     .Lp1_fallback
+    lea     rsi, [rbx + 15]
+.Lp1_def_all:
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    movzx   eax, byte ptr [rsi]
+    inc     rsi
+    cmp     al, ']'
+    jne     .Lp1_def_all
+    lea     rax, [rsi + 24]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x2273746E6968222C             # ,"hints"
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 8], ':'
+    jne     .Lp1_fallback
+    add     rsi, 9
+    # Parse hints: "opaque"(0), "abbrev"(1), or {"regular":<H>}(H+2)
+    movzx   eax, byte ptr [rsi]
+    cmp     al, '{'
+    je      .Lp1_def_hreg
+    cmp     al, '"'
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 1], 'a'
+    je      .Lp1_def_habb
+    cmp     byte ptr [rsi + 1], 'o'
+    jne     .Lp1_fallback
+    mov     rax, 0x2265757161706F22             # "opaque"
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    xor     r10d, r10d                          # hints = 0
+    add     rsi, 8
+    jmp     .Lp1_def_lp
+.Lp1_def_habb:
+    mov     rax, 0x2276657262626122             # "abbrev"
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    mov     r10d, 1                             # hints = 1
+    add     rsi, 8
+    jmp     .Lp1_def_lp
+.Lp1_def_hreg:
+    mov     rax, 0x616C75676572227B             # {"regula
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     dword ptr [rsi + 8], 0x3A2272       # r": (3 bytes)
+    jne     .Lp1_def_hreg2
+.Lp1_def_hreg2:
+    cmp     word ptr [rsi + 8], 0x2272          # r"
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 10], ':'
+    jne     .Lp1_fallback
+    add     rsi, 11
+    P1_U32_C .Lp1_fallback
+    cmp     eax, 65530
+    jae     .Lp1_fallback
+    lea     r10d, [eax + 2]                     # hints = H + 2
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    cmp     byte ptr [rsi], '}'
+    jne     .Lp1_fallback
+    inc     rsi
+.Lp1_def_lp:
+    lea     rax, [rsi + 24]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x506C6576656C222C             # ,"levelP
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    mov     rax, 0x5B3A22736D617261             # arams":[
+    cmp     [rsi + 8], rax
+    jne     .Lp1_fallback
+    add     rsi, 16
+    xor     r14d, r14d                          # lp0_plus1 = 0
+    cmp     byte ptr [rsi], ']'
+    je      .Lp1_def_lp_end
+    P1_U32_C .Lp1_fallback
+    cmp     eax, 65534
+    jae     .Lp1_fallback
+    lea     r14d, [eax + 1]
+    shl     r14d, 16
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    cmp     byte ptr [rsi], ']'
+    jne     .Lp1_fallback
+.Lp1_def_lp_end:
+    inc     rsi                                 # skip ']'
+    or      r14d, r10d                          # w3 = (lp0_plus1 << 16) | hints
+    lea     rax, [rsi + 28]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A22656D616E222C             # ,"name":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32_C .Lp1_fallback
+    mov     ebp, eax                            # name_idx
+    # Skip ,"safety":"..."
+    lea     rax, [rsi + 16]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x797465666173222C             # ,"safety
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     word ptr [rsi + 8], 0x3A22          # ":
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 10], '"'
+    jne     .Lp1_fallback
+    add     rsi, 11
+.Lp1_def_saf:
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    movzx   eax, byte ptr [rsi]
+    inc     rsi
+    cmp     al, '"'
+    jne     .Lp1_def_saf
+    lea     rax, [rsi + 18]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A2265707974222C             # ,"type":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32_C .Lp1_fallback
+    mov     r8d, eax                            # type_idx
+    lea     rax, [rsi + 14]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x2265756C6176222C             # ,"value"
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     byte ptr [rsi + 8], ':'
+    jne     .Lp1_fallback
+    add     rsi, 9
+    P1_U32_C .Lp1_fallback
+    mov     r9d, eax                            # val_idx
+    lea     rax, [rsi + 2]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    cmp     word ptr [rsi], 0x7D7D              # }}
+    jne     .Lp1_fallback
+    add     rsi, 2
+    cmp     rsi, r12
+    je      .Lp1_def_emit
+    cmp     byte ptr [rsi], 10
+    jne     .Lp1_fallback
+    inc     rsi
+.Lp1_def_emit:
+    or      ebp, (P1_REC_DEF_01 << 28)
+    mov     dword ptr [rdi + 0], ebp
+    mov     dword ptr [rdi + 4], r8d
+    mov     dword ptr [rdi + 8], r9d
+    mov     dword ptr [rdi + 12], r14d
+    add     rdi, 16
     inc     r15
     jmp     .Lp1_line
 
@@ -3333,11 +3611,11 @@ p1_parse_chunk_sse2:
     mov     r14, r13
     sub     r14, rbx                            # line_len
     mov     rax, rbx
-    sub     rax, [rsp + 8]                      # raw_off
-    mov     byte ptr [rdi + 0], P1_REC_FALLBACK
-    mov     dword ptr [rdi + 8], r14d
-    mov     qword ptr [rdi + 24], rax
-    add     rdi, 32
+    sub     rax, [rsp + 8]                      # rel_off from chunk_start
+    mov     dword ptr [rdi + 0], P1_REC_FALLBACK
+    mov     dword ptr [rdi + 4], r14d
+    mov     dword ptr [rdi + 8], eax
+    add     rdi, 16
     inc     r15
     mov     rsi, r13
     cmp     rsi, r12
@@ -3406,14 +3684,14 @@ p1_run_parallel:
 .Lp1r_w_ok:
     mov     [rbp - 68], ecx
 
-    # Compute total shm_size = 4096 + (file_size / 8 + W * 4096) * 32, aligned to 4096
+    # Compute total shm_size = 4096 + (file_size / 8 + W * 4096) * 16, aligned to 4096
     mov     rax, [rbp - 48]
     shr     rax, 3
     mov     edx, ecx
     shl     edx, 12
     add     rax, rdx
     add     rax, 4096
-    shl     rax, 5
+    shl     rax, 4
     add     rax, 8191
     and     rax, -4096
     mov     [rbp - 64], rax                     # shm_size
@@ -3482,7 +3760,7 @@ p1_run_parallel:
     mov     qword ptr [rdx + 32], 0             # n_recs
     mov     qword ptr [rdx + 40], 0             # err_flag
     mov     [rdx + 48], r12                     # file_base
-    shl     r8, 5
+    shl     r8, 4
     add     r10, r8                             # advance rec_base
     mov     r11, rax                            # prev_off = end_off
     inc     ebx
@@ -3559,6 +3837,20 @@ p1_run_parallel:
 
     # 6. Merge chunks 0 .. W-1 in order into arenas (Direct Arena Populate: zero EXPR_HT misses!)
 .Lp1r_merge_start:
+    # Allocate temporary Phase-1 aux buffer (MAP_NORESERVE):
+    #   +0x00000000: u16 META[64M x 2B] (128 MiB)   +0x20000000: NON_APP_LIST[16M x 8B]
+    mov     eax, 9                              # SYS_MMAP
+    xor     edi, edi
+    mov     esi, 0x2A000000
+    mov     edx, 3                              # PROT_READ | PROT_WRITE
+    mov     r10d, 0x4022                        # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+    mov     r8, -1
+    xor     r9d, r9d
+    syscall
+    cmp     rax, -4096
+    jae     .Lp1r_fb_unmap_both
+    mov     [rip + g_p1_aux_base], rax
+    mov     dword ptr [rip + g_p1_nonapp_cnt], 0
     mov     dword ptr [rip + g_p1_direct], 1
     mov     dword ptr [rip + g_p1_app_cnt], 0
     xor     ebx, ebx                            # chunk idx
@@ -3568,84 +3860,118 @@ p1_run_parallel:
     mov     rax, rbx
     shl     rax, 6
     add     rax, [rbp - 56]                     # desc
+    mov     rcx, [rax + 0]                      # start_off
+    add     rcx, [rbp - 40]                     # chunk_base = file_base + start_off
+    mov     [rbp - 80], rcx
     mov     r12, [rax + 16]                     # cur rec ptr
     mov     r13, [rax + 32]                     # n_recs
-    shl     r13, 5
+    shl     r13, 4                              # 16B per P1ChunkRec
     add     r13, r12                            # rec_end
 
 .align 16
 .Lp1m_loop:
     cmp     r12, r13
     jae     .Lp1r_chunk_next
-    movzx   eax, byte ptr [r12 + 0]             # tag
-    cmp     al, P1_REC_APP
+    mov     r14d, [r12 + 0]                     # w0 = (tag << 28) | id
+    mov     eax, r14d
+    shr     eax, 28                             # tag
+    and     r14d, 0x0FFFFFFF                    # id
+    cmp     eax, P1_REC_APP
     je      .Lp1m_app
-    cmp     al, P1_REC_LAM
+    cmp     eax, P1_REC_LAM
     je      .Lp1m_lam
-    cmp     al, P1_REC_FORALL
+    cmp     eax, P1_REC_FORALL
     je      .Lp1m_forall
-    cmp     al, P1_REC_IN_STR
+    cmp     eax, P1_REC_IN_STR
     je      .Lp1m_in_str
-    cmp     al, P1_REC_CONST_0
+    cmp     eax, P1_REC_CONST_0
     je      .Lp1m_const0
-    cmp     al, P1_REC_FALLBACK
+    cmp     eax, P1_REC_THM_01
+    je      .Lp1m_thm01
+    cmp     eax, P1_REC_DEF_01
+    je      .Lp1m_def01
+    cmp     eax, P1_REC_FALLBACK
     je      .Lp1m_fallback
-    cmp     al, P1_REC_CONST_1
+    cmp     eax, P1_REC_CONST_1
     je      .Lp1m_const1
-    cmp     al, P1_REC_CONST_2
+    cmp     eax, P1_REC_CONST_2
     je      .Lp1m_const2
-    cmp     al, P1_REC_BVAR
+    cmp     eax, P1_REC_BVAR
     je      .Lp1m_bvar
-    cmp     al, P1_REC_SORT
+    cmp     eax, P1_REC_SORT
     je      .Lp1m_sort
-    cmp     al, P1_REC_IL_SUCC
+    cmp     eax, P1_REC_IL_SUCC
     je      .Lp1m_il_succ
-    cmp     al, P1_REC_IL_PARAM
+    cmp     eax, P1_REC_IL_PARAM
     je      .Lp1m_il_param
-    cmp     al, P1_REC_IN_NUM
+    cmp     eax, P1_REC_IN_NUM
     je      .Lp1m_in_num
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_app:
-    prefetcht0 [r12 + 512]
-    mov     r14d, [r12 + 4]                     # ie
-    mov     eax, [r12 + 8]                      # fn_idx
-    mov     ecx, [r12 + 12]                     # arg_idx
+    # 2-stage software prefetch: i+12 -> EXPR_MAP, i+4 -> 8B METADEP (16B stride!)
+    lea     rax, [r12 + 192]
+    cmp     rax, r13
+    jae     .Lp1m_app_npf12
+    mov     ecx, [rax]
+    shr     ecx, 28
+    cmp     ecx, P1_REC_APP
+    jne     .Lp1m_app_npf12
+    mov     ecx, [rax + 4]
+    mov     edx, [rax + 8]
+    prefetcht0 [r15 + rcx * 4 + EXPR_MAP]
+    prefetcht0 [r15 + rdx * 4 + EXPR_MAP]
+.Lp1m_app_npf12:
+    mov     r10, [rip + g_p1_aux_base]
+    lea     rax, [r12 + 64]
+    cmp     rax, r13
+    jae     .Lp1m_app_npf4
+    mov     ecx, [rax]
+    shr     ecx, 28
+    cmp     ecx, P1_REC_APP
+    jne     .Lp1m_app_npf4
+    mov     ecx, [rax + 4]
+    mov     edx, [rax + 8]
+    mov     ecx, [r15 + rcx * 4 + EXPR_MAP]
+    mov     edx, [r15 + rdx * 4 + EXPR_MAP]
+    prefetcht0 [r10 + rcx * 2]
+    prefetcht0 [r10 + rdx * 2]
+.Lp1m_app_npf4:
+    mov     eax, [r12 + 4]                      # fn_idx
+    mov     ecx, [r12 + 8]                      # arg_idx
     mov     edi, [r15 + rax * 4 + EXPR_MAP]     # fn
     mov     esi, [r15 + rcx * 4 + EXPR_MAP]     # arg
-    # Inline direct-arena App insert (g_p1_direct == 1; non-App-only EXPR_HT skips App hashing!)
+    # Inline 16B Hot App insert (zero EXPR_ARENA reads, zero EXPR_COLD writes, compact u16 META!)
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Lp1m_app_nogap
-    mov     eax, 0x04000000
-.Lp1m_app_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Lp1m_app_oom
     lea     edx, [eax + 1]
     mov     [rip + g_expr_cnt], edx
     inc     dword ptr [rip + g_p1_app_cnt]
     mov     r8, rax
-    shl     r8, 5
-    mov     dword ptr [r15 + r8 + 0x06800000],      4
+    shl     r8, 4
     mov     [r15 + r8 + 0x06800000 + 4],            edi
     mov     [r15 + r8 + 0x06800000 + 8],            esi
-    mov     qword ptr [r15 + r8 + 0x06800000 + 12], 0
-    mov     [r15 + r8 + 0x06800000 + 20],           eax
-    mov     r9, rdi
-    shl     r9, 5
-    mov     r11, rsi
-    shl     r11, 5
-    mov     ecx, [r15 + r9 + 0x06800000 + 24]
-    mov     edx, [r15 + r11 + 0x06800000 + 24]
+    mov     dword ptr [r15 + r8 + 0x06800000 + 12], 0
+    # Load u16 META[fn] and META[arg]: lo=flags&3, hi=small_lbr
+    movzx   ecx, word ptr [r10 + rdi * 2]
+    movzx   edx, word ptr [r10 + rsi * 2]
+    mov     r9d, ecx
+    or      r9d, edx
+    and     r9d, 3                              # merged flags
+    shr     ecx, 8                              # fn.lbr
+    shr     edx, 8                              # arg.lbr
     cmp     ecx, edx
-    cmovb   ecx, edx
-    mov     [r15 + r8 + 0x06800000 + 24],           ecx
-    mov     ecx, [r15 + r9 + 0x06800000 + 28]
-    or      ecx, [r15 + r11 + 0x06800000 + 28]
-    mov     [r15 + r8 + 0x06800000 + 28],           ecx
+    cmovb   ecx, edx                            # max_lbr
+    shl     ecx, 8
+    or      ecx, r9d                            # u16 (max_lbr << 8) | flags
+    mov     [r10 + rax * 2], cx
+    shl     ecx, 8
+    or      ecx, 4                              # (max_lbr << 16) | (flags << 8) | EXPR_APP
+    mov     [r15 + r8 + 0x06800000], ecx
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 .Lp1m_app_oom:
     call    expr_mk_app
@@ -3657,12 +3983,13 @@ p1_run_parallel:
 .Lp1m_forall:
     mov     r10d, 6                             # EXPR_FORALL
 .Lp1m_binder:
-    prefetcht0 [r12 + 512]
-    mov     r14d, [r12 + 4]                     # ie
-    mov     eax, [r12 + 8]                      # name_idx
-    mov     edx, [r12 + 12]                     # type_idx
-    mov     r8d, [r12 + 16]                     # body_idx
-    movzx   ecx, byte ptr [r12 + 1]             # binfo
+    prefetcht0 [r12 + 256]
+    mov     eax, [r12 + 4]                      # (binfo << 29) | name_idx
+    mov     ecx, eax
+    shr     ecx, 29                             # binfo
+    and     eax, 0x1FFFFFFF                     # name_idx
+    mov     edx, [r12 + 8]                      # type_idx
+    mov     r8d, [r12 + 12]                     # body_idx
     mov     edi, [r15 + rax * 4 + NAME_MAP]     # name
     mov     esi, [r15 + rdx * 4 + EXPR_MAP]     # dom
     mov     edx, [r15 + r8 * 4 + EXPR_MAP]      # body
@@ -3678,158 +4005,256 @@ p1_run_parallel:
     crc32   r9, rax
     crc32   r9d, ecx                    # binfo -> r9d = hash
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Lp1m_bind_nogap
-    mov     eax, 0x04000000
-.Lp1m_bind_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Lp1m_bind_oom
     lea     r11d, [eax + 1]
     mov     [rip + g_expr_cnt], r11d
     mov     r8, rax
-    shl     r8, 5
-    mov     [r15 + r8 + 0x06800000],      r10d  # tag
+    shl     r8, 4
     mov     [r15 + r8 + 0x06800000 + 4],  edi   # name
     mov     [r15 + r8 + 0x06800000 + 8],  esi   # dom
     mov     [r15 + r8 + 0x06800000 + 12], edx   # body
-    mov     [r15 + r8 + 0x06800000 + 16], ecx   # binfo
-    mov     [r15 + r8 + 0x06800000 + 20], r9d   # hash
-    mov     r9, rsi
-    shl     r9, 5
-    mov     r11, rdx
-    shl     r11, 5
-    mov     ecx, [r15 + r11 + 0x06800000 + 24]  # body.lbr
-    test    ecx, ecx
+    # Write binfo (d) + hash to EXPR_COLD +0..+4
+    mov     r11, [rip + g_expr_cold]
+    mov     [r11 + r8],     ecx
+    mov     [r11 + r8 + 4], r9d
+    # Combine tag | (binfo << 10) into r10d for header dword
+    shl     ecx, 10                             # binfo << (8 + 2)
+    or      r10d, ecx
+    # Record (hash, id) in NON_APP_LIST
+    mov     r11, [rip + g_p1_aux_base]
+    mov     ecx, [rip + g_p1_nonapp_cnt]
+    cmp     ecx, 0x1000000
+    jae     .Lp1m_bind_noapp
+    mov     [r11 + rcx * 8 + 0x20000000],     r9d
+    mov     [r11 + rcx * 8 + 0x20000000 + 4], eax
+    inc     ecx
+    mov     [rip + g_p1_nonapp_cnt], ecx
+.Lp1m_bind_noapp:
+    # Load u16 META[dom] and META[body]: lo=flags&3, hi=small_lbr
+    movzx   ecx, word ptr [r11 + rsi * 2]       # dom meta
+    movzx   edx, word ptr [r11 + rdx * 2]       # body meta
+    mov     r9d, ecx
+    or      r9d, edx
+    and     r9d, 3                              # merged flags
+    shr     ecx, 8                              # dom.lbr
+    shr     edx, 8                              # body.lbr
+    test    edx, edx
     jz      .Lp1m_bind_lbr1
-    dec     ecx
+    dec     edx
 .Lp1m_bind_lbr1:
-    mov     edx, [r15 + r9 + 0x06800000 + 24]   # dom.lbr
     cmp     ecx, edx
-    cmovb   ecx, edx
-    mov     [r15 + r8 + 0x06800000 + 24], ecx
-    mov     ecx, [r15 + r9 + 0x06800000 + 28]
-    or      ecx, [r15 + r11 + 0x06800000 + 28]
-    mov     [r15 + r8 + 0x06800000 + 28], ecx
+    cmovb   ecx, edx                            # max_lbr
+    shl     ecx, 8
+    or      ecx, r9d                            # u16 (max_lbr << 8) | flags
+    mov     [r11 + rax * 2], cx
+    shl     ecx, 8
+    or      ecx, r10d                           # (max_lbr << 16) | (flags << 8) | (binfo << 10) | tag
+    mov     [r15 + r8 + 0x06800000], ecx
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 .Lp1m_bind_oom:
     call    expr_mk_lam
     jmp     .Lp1r_err
 
 .Lp1m_in_str:
-    mov     r14d, [r12 + 4]                     # in
-    mov     rdi, [r12 + 24]                     # raw_off
-    add     rdi, [rbp - 40]                     # str_ptr
-    movzx   esi, word ptr [r12 + 2]             # str_len
+    mov     edi, [r12 + 8]                      # rel_off
+    add     rdi, [rbp - 80]                     # str_ptr = chunk_base + rel_off
+    mov     esi, [r12 + 12]                     # str_len
     call    str_intern
-    mov     ecx, [r12 + 8]                      # pre_idx
+    mov     ecx, [r12 + 4]                      # pre_idx
     mov     edi, [r15 + rcx * 4 + NAME_MAP]
     mov     esi, eax
     call    name_mk_str
     mov     [r15 + r14 * 4 + NAME_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_in_num:
-    mov     r14d, [r12 + 4]                     # in
-    mov     ecx, [r12 + 8]                      # pre_idx
+    mov     ecx, [r12 + 4]                      # pre_idx
     mov     edi, [r15 + rcx * 4 + NAME_MAP]
-    mov     esi, [r12 + 12]                     # num
+    mov     esi, [r12 + 8]                      # num
     call    name_mk_num
     mov     [r15 + r14 * 4 + NAME_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_const0:
-    mov     r14d, [r12 + 4]                     # ie
-    mov     ecx, [r12 + 8]                      # name_idx
-    mov     edi, [r15 + rcx * 4 + NAME_MAP]
+    # Inline direct-arena Const(name, []) insert (zero call overhead!)
+    mov     ecx, [r12 + 4]                      # name_idx
+    mov     edi, [r15 + rcx * 4 + NAME_MAP]     # name
+    imul    esi, edi, 0x85EBCA6B
+    xor     esi, 0x44444444
+    mov     r9d, 0x9E3779B9
+    crc32   r9d, esi
+    mov     ecx, r9d
+    ror     ecx, 16
+    crc32   r9d, ecx                            # r9d = mix32(name*P1 ^ 0x44444444)
+    mov     eax, [rip + g_expr_cnt]
+    cmp     eax, 46137340
+    jae     .Lp1m_c0_oom
+    lea     edx, [eax + 1]
+    mov     [rip + g_expr_cnt], edx
+    mov     r8, rax
+    shl     r8, 4
+    mov     dword ptr [r15 + r8 + 0x06800000],      3
+    mov     [r15 + r8 + 0x06800000 + 4],            edi
+    mov     qword ptr [r15 + r8 + 0x06800000 + 8],  0
+    mov     r11, [rip + g_expr_cold]
+    mov     dword ptr [r11 + r8], 0
+    mov     [r11 + r8 + 4], r9d
+    mov     r10, [rip + g_p1_aux_base]
+    mov     ecx, [rip + g_p1_nonapp_cnt]
+    cmp     ecx, 0x1000000
+    jae     .Lp1m_c0_noapp
+    mov     [r10 + rcx * 8 + 0x20000000],     r9d
+    mov     [r10 + rcx * 8 + 0x20000000 + 4], eax
+    inc     ecx
+    mov     [rip + g_p1_nonapp_cnt], ecx
+.Lp1m_c0_noapp:
+    # u16 META[eax] is already 0 from anonymous mmap!
+    mov     [r15 + r14 * 4 + EXPR_MAP], eax
+    add     r12, 16
+    jmp     .Lp1m_loop
+.Lp1m_c0_oom:
     xor     esi, esi
     xor     edx, edx
     call    expr_mk_const
-    mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
-    jmp     .Lp1m_loop
+    jmp     .Lp1r_err
 
 .Lp1m_const1:
     mov     edi, 1
     call    aux_alloc
     mov     esi, eax                            # us_off
-    mov     ecx, [r12 + 12]                     # us0_idx
+    mov     ecx, [r12 + 8]                      # us0_idx
     mov     edx, [r15 + rcx * 4 + LEVEL_MAP]
     mov     [r15 + rsi], edx
-    mov     r14d, [r12 + 4]                     # ie
-    mov     ecx, [r12 + 8]                      # name_idx
+    mov     ecx, [r12 + 4]                      # name_idx
     mov     edi, [r15 + rcx * 4 + NAME_MAP]
     mov     edx, 1
     call    expr_mk_const
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_const2:
     mov     edi, 2
     call    aux_alloc
     mov     esi, eax                            # us_off
-    mov     ecx, [r12 + 12]                     # us0_idx
+    mov     ecx, [r12 + 8]                      # us0_idx
     mov     edx, [r15 + rcx * 4 + LEVEL_MAP]
     mov     [r15 + rsi], edx
-    mov     ecx, [r12 + 16]                     # us1_idx
+    mov     ecx, [r12 + 12]                     # us1_idx
     mov     edx, [r15 + rcx * 4 + LEVEL_MAP]
     mov     [r15 + rsi + 4], edx
-    mov     r14d, [r12 + 4]                     # ie
-    mov     ecx, [r12 + 8]                      # name_idx
+    mov     ecx, [r12 + 4]                      # name_idx
     mov     edi, [r15 + rcx * 4 + NAME_MAP]
     mov     edx, 2
     call    expr_mk_const
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_bvar:
-    mov     r14d, [r12 + 4]
-    mov     edi, [r12 + 8]
+    mov     edi, [r12 + 4]
     call    expr_mk_bvar
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_sort:
-    mov     r14d, [r12 + 4]
-    mov     ecx, [r12 + 8]
+    mov     ecx, [r12 + 4]
     mov     edi, [r15 + rcx * 4 + LEVEL_MAP]
     call    expr_mk_sort
     mov     [r15 + r14 * 4 + EXPR_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_il_succ:
-    mov     r14d, [r12 + 4]
-    mov     ecx, [r12 + 8]
+    mov     ecx, [r12 + 4]
     mov     edi, [r15 + rcx * 4 + LEVEL_MAP]
     call    level_mk_succ
     mov     [r15 + r14 * 4 + LEVEL_MAP], eax
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_il_param:
-    mov     r14d, [r12 + 4]
-    mov     ecx, [r12 + 8]
+    mov     ecx, [r12 + 4]
     mov     edi, [r15 + rcx * 4 + NAME_MAP]
     call    level_mk_param
     mov     [r15 + r14 * 4 + LEVEL_MAP], eax
-    add     r12, 32
+    add     r12, 16
+    jmp     .Lp1m_loop
+
+.Lp1m_thm01:
+    # r14d = name_idx, w1 = type_idx, w2 = val_idx, w3 = lp0_idx (0xFFFFFFFF if 0)
+    mov     eax, [r12 + 12]
+    cmp     eax, 0xFFFFFFFF
+    je      .Lp1m_thm_lp0
+    mov     edi, 1
+    call    aux_alloc
+    mov     esi, eax                            # lp_off
+    mov     ecx, [r12 + 12]
+    mov     edx, [r15 + rcx * 4 + NAME_MAP]
+    mov     [r15 + rsi], edx
+    mov     edx, 1                              # lp_len = 1
+    jmp     .Lp1m_thm_call
+.Lp1m_thm_lp0:
+    xor     esi, esi
+    xor     edx, edx
+.Lp1m_thm_call:
+    mov     edi, [r15 + r14 * 4 + NAME_MAP]     # name
+    mov     eax, [r12 + 4]
+    mov     ecx, [r15 + rax * 4 + EXPR_MAP]     # type
+    mov     eax, [r12 + 8]
+    mov     r8d, [r15 + rax * 4 + EXPR_MAP]     # val
+    call    par_register_thm
+    test    eax, eax
+    jz      .Lp1r_err
+    add     r12, 16
+    jmp     .Lp1m_loop
+
+.Lp1m_def01:
+    # r14d = name_idx, w1 = type_idx, w2 = val_idx, w3 = (lp0_plus1 << 16) | hints
+    mov     eax, [r12 + 12]
+    shr     eax, 16                             # lp0_plus1
+    test    eax, eax
+    jz      .Lp1m_def_lp0
+    mov     edi, 1
+    call    aux_alloc
+    mov     esi, eax                            # lp_off
+    mov     ecx, [r12 + 12]
+    shr     ecx, 16
+    dec     ecx                                 # lp0_idx
+    mov     edx, [r15 + rcx * 4 + NAME_MAP]
+    mov     [r15 + rsi], edx
+    mov     edx, 1                              # lp_len = 1
+    jmp     .Lp1m_def_call
+.Lp1m_def_lp0:
+    xor     esi, esi
+    xor     edx, edx
+.Lp1m_def_call:
+    mov     edi, [r15 + r14 * 4 + NAME_MAP]     # name
+    mov     eax, [r12 + 4]
+    mov     ecx, [r15 + rax * 4 + EXPR_MAP]     # type
+    mov     eax, [r12 + 8]
+    mov     r8d, [r15 + rax * 4 + EXPR_MAP]     # val
+    movzx   r9d, word ptr [r12 + 12]            # hints
+    call    par_register_def
+    test    eax, eax
+    jz      .Lp1r_err
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1m_fallback:
-    mov     rdi, [r12 + 24]                     # raw_off
-    add     rdi, [rbp - 40]                     # line_ptr
-    mov     esi, [r12 + 8]                      # line_len
+    mov     edi, [r12 + 8]                      # rel_off
+    add     rdi, [rbp - 80]                     # line_ptr = chunk_base + rel_off
+    mov     esi, [r12 + 4]                      # line_len
     call    ndj_process_line
     test    eax, eax
     jz      .Lp1r_err
-    add     r12, 32
+    add     r12, 16
     jmp     .Lp1m_loop
 
 .Lp1r_chunk_next:
@@ -3850,6 +4275,14 @@ p1_run_parallel:
 .Lp1r_fb_unmap_both:
     mov     dword ptr [rbp - 72], -1
 .Lp1r_cleanup_both:
+    mov     rdi, [rip + g_p1_aux_base]
+    test    rdi, rdi
+    jz      .Lp1r_no_aux_unmap
+    mov     qword ptr [rip + g_p1_aux_base], 0
+    mov     eax, 11                             # SYS_MUNMAP
+    mov     esi, 0x2A000000
+    syscall
+.Lp1r_no_aux_unmap:
     mov     eax, 11                             # SYS_MUNMAP
     mov     rdi, [rbp - 56]
     mov     rsi, [rbp - 64]
@@ -3915,15 +4348,13 @@ p1_build_expr_ht_sharded:
 .Lp1ht_na_sub:
     sub     ecx, edx
 .Lp1ht_na_ok:
-    # Choose mask in [0x3FFFF .. 0x3FFFFFF] with <= 75% load factor
+    # Choose mask in [0x3FFFF .. 0x3FFFFFF] with <= 50% load factor (short probes + low fp misses!)
     mov     edx, 0x3FFFF
 .Lp1ht_m_lp:
     cmp     edx, 0x3FFFFFF
     jae     .Lp1ht_m_done
-    mov     eax, edx
-    shr     eax, 2
     mov     r8d, edx
-    sub     r8d, eax                            # mask - (mask >> 2)
+    shr     r8d, 1                              # mask >> 1 (50% capacity)
     cmp     r8d, ecx
     ja      .Lp1ht_m_done
     lea     edx, [edx * 2 + 1]
@@ -3999,6 +4430,76 @@ p1_build_expr_ht_sharded:
     xor     r11d, r11d                          # ovf_cnt = 0
     sub     rsp, 128                            # 8-way prefetch batch: 8 x (slot, packed, h, id)
     xor     edi, edi                            # b = 0
+    # Fast path: iterate compact 8B NON_APP_LIST (~48 MiB) instead of 1+ GiB EXPR_ARENA!
+    mov     rax, [rip + g_p1_aux_base]
+    test    rax, rax
+    jz      .Lp1ht_wscan_arena
+    mov     edx, [rip + g_p1_nonapp_cnt]
+    cmp     edx, 0x1000000
+    jae     .Lp1ht_wscan_arena
+    lea     r13, [rax + 0x20000000]             # list ptr
+    lea     rax, [r13 + rdx * 8]                # list end
+    push    rax                                 # [rsp+0] = list_end, batch at [rsp+8..135]
+.Lp1ht_wlist_lp:
+    cmp     r13, [rsp]
+    jae     .Lp1ht_wlist_fin
+    mov     r8d, [r13]                          # h
+    mov     edx, [r13 + 4]                      # id
+    add     r13, 8
+    mov     r9d, r8d
+    and     r9d, r12d                           # slot = h & mask
+    cmp     r9d, 0x3FFFFFF
+    jne     .Lp1ht_ls0
+    xor     r9d, r9d
+.Lp1ht_ls0:
+    mov     eax, r9d
+    shr     eax, cl
+    cmp     eax, ebx
+    jne     .Lp1ht_wlist_lp
+    prefetcht0 [r15 + r9 * 4 + 0x44000000]
+    mov     r10d, r8d
+    and     r10d, 0xFC000000
+    or      r10d, edx
+    mov     rax, rdi
+    shl     rax, 4
+    mov     [rsp + 8 + rax],      r9d
+    mov     [rsp + 8 + rax + 4],  r10d
+    mov     [rsp + 8 + rax + 8],  r8d
+    mov     [rsp + 8 + rax + 12], edx
+    inc     edi
+    cmp     edi, 8
+    jb      .Lp1ht_wlist_lp
+    xor     eax, eax
+.Lp1ht_lfl_lp:
+    mov     r9d,  [rsp + 8 + rax]
+    mov     r10d, [rsp + 8 + rax + 4]
+.Lp1ht_lprobe:
+    cmp     dword ptr [r15 + r9 * 4 + 0x44000000], 0
+    je      .Lp1ht_lput
+    inc     r9d
+    cmp     r9d, r14d
+    jb      .Lp1ht_lprobe
+    cmp     r11d, 8192
+    jae     .Lp1ht_lfl_next
+    mov     r8d, [rsp + 8 + rax + 8]
+    mov     r9d, [rsp + 8 + rax + 12]
+    mov     [rsi + r11 * 8], r8d
+    mov     [rsi + r11 * 8 + 4], r9d
+    inc     r11d
+    jmp     .Lp1ht_lfl_next
+.Lp1ht_lput:
+    mov     [r15 + r9 * 4 + 0x44000000], r10d
+.Lp1ht_lfl_next:
+    add     eax, 16
+    cmp     eax, 128
+    jb      .Lp1ht_lfl_lp
+    xor     edi, edi
+    jmp     .Lp1ht_wlist_lp
+.Lp1ht_wlist_fin:
+    add     rsp, 8                              # pop list_end; batch now at [rsp..rsp+127]
+    jmp     .Lp1ht_wflush_final
+
+.Lp1ht_wscan_arena:
     mov     edx, 1                              # id = 1
 .Lp1ht_wlp:
     cmp     edx, r13d
@@ -4010,10 +4511,11 @@ p1_build_expr_ht_sharded:
     jae     .Lp1ht_wflush_final
 .Lp1ht_wid_ok:
     mov     rax, rdx
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + 0x06800000], 4   # skip EXPR_APP (~85% of nodes!)
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + 0x06800000], 4    # skip EXPR_APP (~85% of nodes!)
     je      .Lp1ht_wnext
-    mov     r8d, [r15 + rax + 0x06800000 + 20]      # h
+    mov     r8, [rip + g_expr_cold]
+    mov     r8d, [r8 + rax + 4]                     # h in Cold +4
     mov     r9d, r8d
     and     r9d, r12d                           # slot = h & mask
     cmp     r9d, 0x3FFFFFF
@@ -4027,7 +4529,7 @@ p1_build_expr_ht_sharded:
     # Issue prefetcht0 immediately and buffer in 8-way batch (Lab 4 Exp B)
     prefetcht0 [r15 + r9 * 4 + 0x44000000]
     mov     r10d, r8d
-    and     r10d, 0xF8000000
+    and     r10d, 0xFC000000
     or      r10d, edx                           # packed = fp5 | id27
     mov     rax, rdi
     shl     rax, 4
@@ -4148,7 +4650,7 @@ p1_build_expr_ht_sharded:
     mov     r8d, [rsi + r13 * 8]                # h
     mov     edx, [rsi + r13 * 8 + 4]            # id
     mov     r10d, r8d
-    and     r10d, 0xF8000000
+    and     r10d, 0xFC000000
     or      r10d, edx
     mov     r9d, r8d
     and     r9d, r12d

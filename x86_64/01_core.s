@@ -1249,17 +1249,12 @@ expr_ht_grow:
 .Lehg_reins:
     cmp     edx, r12d
     jae     .Lehg_done
-    cmp     edx, 23068670
-    jne     .Lehg_id_ok
-    mov     edx, 0x04000000
-    cmp     edx, r12d
-    jae     .Lehg_done
-.Lehg_id_ok:
     mov     eax, edx
-    shl     rax, 5
-    mov     r8d, [r15 + rax + EXPR_ARENA + 20]
+    shl     rax, 4
+    mov     r8, [rip + g_expr_cold]
+    mov     r8d, [r8 + rax + 4]
     mov     r10d, r8d
-    and     r10d, 0xF8000000
+    and     r10d, 0xFC000000
     or      r10d, edx                           # packed (fp7 | id25)
     and     r8d, ebx
 .Lehg_probe:
@@ -1335,15 +1330,9 @@ trans_app_ht_grow:
 .Ltahg_lp:
     cmp     r13d, r14d
     jae     .Ltahg_fin
-    cmp     r13d, 23068670
-    jne     .Ltahg_id_ok
-    mov     r13d, 0x04000000
-    cmp     r13d, r14d
-    jae     .Ltahg_fin
-.Ltahg_id_ok:
     mov     rax, r13
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_APP
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_APP
     jne     .Ltahg_next
     mov     r10, [r15 + rax + EXPR_ARENA + 4]   # packed (arg << 32) | fn
     mov     eax, 0x9E3779B9
@@ -1395,19 +1384,14 @@ trans_expr_ht_grow:
 .Ltehg_lp:
     cmp     r13d, r14d
     jae     .Ltehg_fin
-    cmp     r13d, 23068670
-    jne     .Ltehg_id_ok
-    mov     r13d, 0x04000000
-    cmp     r13d, r14d
-    jae     .Ltehg_fin
-.Ltehg_id_ok:
     mov     rax, r13
-    shl     rax, 5
-    cmp     dword ptr [r15 + rax + EXPR_ARENA], EXPR_APP
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_APP
     je      .Ltehg_next
-    mov     ecx, [r15 + rax + EXPR_ARENA + 20]  # hash
+    mov     rcx, [rip + g_expr_cold]
+    mov     ecx, [rcx + rax + 4]                # hash in Cold +4
     mov     r9d, ecx
-    and     r9d, 0xF8000000
+    and     r9d, 0xFC000000
     or      r9d, r13d                   # fp7 | id25
     and     ecx, ebx
 .Ltehg_probe:
@@ -1478,7 +1462,37 @@ expr_intern_core:
     mov     r9d, r8d                    # zero-extend d
     or      rax, r9
     mov     [rbp - 48], rax             # qword (hash << 32) | d
-    movd    xmm0, edi
+    # Pack header_u32 = tag | ((flags & 3) << 8) | ((binfo if Lam/Forall) << 10)
+    #                 | (min(lbr,255) << 16) | (min(flags>>2,255) << 24)
+    mov     eax, [rbp + 24]             # flags
+    and     eax, 3
+    shl     eax, 8
+    or      eax, edi
+    cmp     edi, EXPR_LAM
+    je      .Leic_hdr_bi
+    cmp     edi, EXPR_FORALL
+    jne     .Leic_hdr_nobi
+.Leic_hdr_bi:
+    mov     r10d, r8d
+    shl     r10d, 10
+    or      eax, r10d
+.Leic_hdr_nobi:
+    mov     r10d, [rbp + 16]            # lbr
+    cmp     r10d, 255
+    jb      .Leic_lbr_ok
+    mov     r10d, 255
+.Leic_lbr_ok:
+    shl     r10d, 16
+    or      eax, r10d
+    mov     r10d, [rbp + 24]            # flags -> max_fvar = flags >> 2
+    shr     r10d, 2
+    cmp     r10d, 255
+    jb      .Leic_fv_ok
+    mov     r10d, 255
+.Leic_fv_ok:
+    shl     r10d, 24
+    or      eax, r10d
+    movd    xmm0, eax
     pinsrd  xmm0, esi, 1
     pinsrd  xmm0, edx, 2
     pinsrd  xmm0, ecx, 3
@@ -1493,10 +1507,6 @@ expr_intern_core:
     jne     .Leic_insert
 
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 0x04000000
-    jb      .Leic_lf_ok
-    sub     eax, (0x04000000 - 23068670)
-.Leic_lf_ok:
     shl     eax, 1
     cmp     eax, [rip + g_expr_ht_mask]
     jbe     .Leic_probe_init
@@ -1514,17 +1524,14 @@ expr_intern_core:
     mov     r12d, [r15 + r10 + EXPR_HT]
     test    r12d, r12d
     jz      .Leic_insert
-    # 7-bit hash fingerprint check BEFORE touching 704 MiB EXPR_ARENA!
+    # 6-bit hash fingerprint check BEFORE touching EXPR_ARENA!
     mov     eax, r12d
     xor     eax, r14d
-    test    eax, 0xF8000000
+    test    eax, 0xFC000000
     jnz     .Leic_next
-    and     r12d, 0x07FFFFFF
+    and     r12d, 0x03FFFFFF
     mov     r13, r12
-    shl     r13, 5
-    # Quick hash & tag check
-    cmp     [r15 + r13 + EXPR_ARENA + 20], r14d
-    jne     .Leic_next
+    shl     r13, 4
     mov     eax, [rbp - 64]
     cmp     eax, EXPR_CONST
     je      .Leic_eq_const
@@ -1533,19 +1540,22 @@ expr_intern_core:
     cmp     eax, EXPR_LIT_NAT
     je      .Leic_eq_nat
 
-    # SSE2 24B structural equality on (tag, a, b, c) + (d, hash) (Lab 5 Exp B)
+    # SSE2 16B Hot structural equality (ZERO Cold read for all tags except Let!)
     movdqa  xmm1, [r15 + r13 + EXPR_ARENA]
     pcmpeqd xmm1, xmm0
-    pmovmskb eax, xmm1
-    cmp     eax, 0xFFFF
+    pmovmskb ecx, xmm1
+    cmp     ecx, 0xFFFF
     jne     .Leic_next
-    mov     rax, [rbp - 48]
-    cmp     [r15 + r13 + EXPR_ARENA + 16], rax
+    cmp     eax, EXPR_LET
+    jne     .Leic_hit
+    mov     r10, [rip + g_expr_cold]
+    mov     eax, [rbp - 48]
+    cmp     [r10 + r13], eax
     je      .Leic_hit
     jmp     .Leic_next
 
 .Leic_eq_const:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
     jne     .Leic_next
     mov     ecx, [rbp - 60]             # name
     cmp     [r15 + r13 + EXPR_ARENA + 4], ecx
@@ -1563,7 +1573,7 @@ expr_intern_core:
     jmp     .Leic_next
 
 .Leic_eq_str:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
     jne     .Leic_next
     mov     edi, [r15 + r13 + EXPR_ARENA + 4]
     mov     esi, [rbp - 60]
@@ -1573,7 +1583,7 @@ expr_intern_core:
     jmp     .Leic_next
 
 .Leic_eq_nat:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
     jne     .Leic_next
     mov     edx, [rbp - 52]             # c (0 for <=64b, else num_limbs)
     cmp     [r15 + r13 + EXPR_ARENA + 12], edx
@@ -1654,13 +1664,11 @@ expr_intern_core:
     jz      .Leic_tht_init
     mov     eax, r12d
     xor     eax, r14d
-    test    eax, 0xF8000000
+    test    eax, 0xFC000000
     jnz     .Leic_ro_next
-    and     r12d, 0x07FFFFFF
+    and     r12d, 0x03FFFFFF
     mov     r13, r12
-    shl     r13, 5
-    cmp     [r15 + r13 + EXPR_ARENA + 20], r14d
-    jne     .Leic_ro_next
+    shl     r13, 4
     mov     eax, [rbp - 64]
     cmp     eax, EXPR_CONST
     je      .Leic_ro_const
@@ -1670,15 +1678,18 @@ expr_intern_core:
     je      .Leic_ro_nat
     movdqa  xmm1, [r15 + r13 + EXPR_ARENA]
     pcmpeqd xmm1, xmm0
-    pmovmskb eax, xmm1
-    cmp     eax, 0xFFFF
+    pmovmskb ecx, xmm1
+    cmp     ecx, 0xFFFF
     jne     .Leic_ro_next
-    mov     rax, [rbp - 48]
-    cmp     [r15 + r13 + EXPR_ARENA + 16], rax
+    cmp     eax, EXPR_LET
+    jne     .Leic_hit
+    mov     r10, [rip + g_expr_cold]
+    mov     eax, [rbp - 48]
+    cmp     [r10 + r13], eax
     je      .Leic_hit
     jmp     .Leic_ro_next
 .Leic_ro_const:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
     jne     .Leic_ro_next
     mov     ecx, [rbp - 60]
     cmp     [r15 + r13 + EXPR_ARENA + 4], ecx
@@ -1695,7 +1706,7 @@ expr_intern_core:
     jnz     .Leic_hit
     jmp     .Leic_ro_next
 .Leic_ro_str:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
     jne     .Leic_ro_next
     mov     edi, [r15 + r13 + EXPR_ARENA + 4]
     mov     esi, [rbp - 60]
@@ -1704,7 +1715,7 @@ expr_intern_core:
     jnz     .Leic_hit
     jmp     .Leic_ro_next
 .Leic_ro_nat:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
     jne     .Leic_ro_next
     mov     edx, [rbp - 52]
     cmp     [r15 + r13 + EXPR_ARENA + 12], edx
@@ -1743,13 +1754,11 @@ expr_intern_core:
     mov     r12d, [r15 + r10 + TRANS_EXPR_HT]
     mov     eax, r12d
     xor     eax, r14d
-    test    eax, 0xF8000000
+    test    eax, 0xFC000000
     jnz     .Leic_tht_next
-    and     r12d, 0x07FFFFFF
+    and     r12d, 0x03FFFFFF
     mov     r13, r12
-    shl     r13, 5
-    cmp     [r15 + r13 + EXPR_ARENA + 20], r14d
-    jne     .Leic_tht_next
+    shl     r13, 4
     mov     eax, [rbp - 64]
     cmp     eax, EXPR_CONST
     je      .Leic_tht_const
@@ -1759,15 +1768,18 @@ expr_intern_core:
     je      .Leic_tht_nat
     movdqa  xmm1, [r15 + r13 + EXPR_ARENA]
     pcmpeqd xmm1, xmm0
-    pmovmskb eax, xmm1
-    cmp     eax, 0xFFFF
+    pmovmskb ecx, xmm1
+    cmp     ecx, 0xFFFF
     jne     .Leic_tht_next
-    mov     rax, [rbp - 48]
-    cmp     [r15 + r13 + EXPR_ARENA + 16], rax
+    cmp     eax, EXPR_LET
+    jne     .Leic_hit
+    mov     r10, [rip + g_expr_cold]
+    mov     eax, [rbp - 48]
+    cmp     [r10 + r13], eax
     je      .Leic_hit
     jmp     .Leic_tht_next
 .Leic_tht_const:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
     jne     .Leic_tht_next
     mov     ecx, [rbp - 60]
     cmp     [r15 + r13 + EXPR_ARENA + 4], ecx
@@ -1784,7 +1796,7 @@ expr_intern_core:
     jnz     .Leic_hit
     jmp     .Leic_tht_next
 .Leic_tht_str:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
     jne     .Leic_tht_next
     mov     edi, [r15 + r13 + EXPR_ARENA + 4]
     mov     esi, [rbp - 60]
@@ -1793,7 +1805,7 @@ expr_intern_core:
     jnz     .Leic_hit
     jmp     .Leic_tht_next
 .Leic_tht_nat:
-    cmp     dword ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
     jne     .Leic_tht_next
     mov     edx, [rbp - 52]
     cmp     [r15 + r13 + EXPR_ARENA + 12], edx
@@ -1817,26 +1829,21 @@ expr_intern_core:
 
 .Leic_tht_insert:
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Leic_tht_nogap
-    mov     eax, 0x04000000
-.Leic_tht_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Leic_oom
     lea     edx, [eax + 1]
     mov     [rip + g_expr_cnt], edx
     mov     r13, rax
-    shl     r13, 5
+    shl     r13, 4
     movdqa  [r15 + r13 + EXPR_ARENA], xmm0
+    mov     r10, [rip + g_expr_cold]
     mov     rcx, [rbp - 48]
-    mov     [r15 + r13 + EXPR_ARENA + 16], rcx
-    mov     ecx, [rbp + 16]             # lbr
-    mov     [r15 + r13 + EXPR_ARENA + 24], ecx
-    mov     ecx, [rbp + 24]             # flags
-    mov     [r15 + r13 + EXPR_ARENA + 28], ecx
+    mov     [r10 + r13], rcx
+    mov     ecx, [rbp + 24]             # flags (max_fvar in bits 2..31)
+    mov     [r10 + r13 + 8], ecx
     lea     r10, [rbx * 8]
     mov     ecx, r14d
-    and     ecx, 0xF8000000
+    and     ecx, 0xFC000000
     or      ecx, eax
     mov     [r15 + r10 + TRANS_EXPR_HT], ecx
     mov     edx, [rip + g_trans_expr_epoch]
@@ -1850,30 +1857,40 @@ expr_intern_core:
 
 .Leic_insert:
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Leic_ins_nogap
-    mov     eax, 0x04000000
-.Leic_ins_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Leic_oom
     lea     edx, [eax + 1]
     mov     [rip + g_expr_cnt], edx
     mov     r13, rax
-    shl     r13, 5
+    shl     r13, 4
     movdqa  [r15 + r13 + EXPR_ARENA], xmm0
+    mov     r10, [rip + g_expr_cold]
     mov     rcx, [rbp - 48]
-    mov     [r15 + r13 + EXPR_ARENA + 16], rcx
-    mov     ecx, [rbp + 16]             # lbr
-    mov     [r15 + r13 + EXPR_ARENA + 24], ecx
-    mov     ecx, [rbp + 24]             # flags
-    mov     [r15 + r13 + EXPR_ARENA + 28], ecx
+    mov     [r10 + r13], rcx
+    mov     ecx, [rbp + 24]             # flags (max_fvar in bits 2..31)
+    mov     [r10 + r13 + 8], ecx
     cmp     dword ptr [rip + g_p1_direct], 0
-    jne     .Leic_ret
+    jne     .Leic_p1_direct
     lea     r10, [rbx * 4]
     mov     ecx, r14d
-    and     ecx, 0xF8000000
+    and     ecx, 0xFC000000
     or      ecx, eax
     mov     [r15 + r10 + EXPR_HT], ecx
+    jmp     .Leic_ret
+.Leic_p1_direct:
+    mov     rcx, [rip + g_p1_aux_base]
+    test    rcx, rcx
+    jz      .Leic_ret
+    mov     edx, [rip + g_p1_nonapp_cnt]
+    cmp     edx, 0x1000000
+    jae     .Leic_p1_noappend
+    mov     [rcx + rdx * 8 + 0x20000000],     r14d
+    mov     [rcx + rdx * 8 + 0x20000000 + 4], eax
+    inc     edx
+    mov     [rip + g_p1_nonapp_cnt], edx
+.Leic_p1_noappend:
+    mov     edi, eax
+    call    p1_update_metadep
     jmp     .Leic_ret
 
 .Leic_oom:
@@ -1897,6 +1914,7 @@ expr_intern_core:
 .align 8
 g_bvar_cache:       .space 512      # 64 x (u32 id, u32 epoch)
 g_fvar_cache:       .space 1024     # 128 x (u32 id, u32 epoch)
+g_sort_cache:       .space 512      # 64 x (u32 id, u32 epoch)
 .section .text
 
 # expr_mk_bvar(edi=idx) -> eax
@@ -2001,6 +2019,22 @@ expr_mk_fvar:
 # expr_mk_sort(edi=lvl) -> eax
 .globl expr_mk_sort
 expr_mk_sort:
+    cmp     edi, 64
+    jae     .Lems_slow
+    cmp     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
+    je      .Lems_slow
+    lea     rcx, [rip + g_sort_cache]
+    mov     eax, [rcx + rdi * 8 + 4]
+    cmp     eax, 1
+    je      .Lems_hit
+    mov     edx, [rip + g_trans_epoch]
+    shl     edx, 1
+    cmp     eax, edx
+    jne     .Lems_slow
+.Lems_hit:
+    mov     eax, [rcx + rdi * 8]
+    ret
+.Lems_slow:
     push    rbx
     push    r12
     mov     ebx, edi
@@ -2020,6 +2054,23 @@ expr_mk_sort:
     xor     r8d, r8d
     call    expr_intern_core
     add     rsp, 16
+    cmp     ebx, 64
+    jae     .Lems_ret
+    mov     ecx, [rip + g_decl_mark]
+    cmp     ecx, 0xFFFFFFFF
+    je      .Lems_ret
+    test    eax, eax
+    jz      .Lems_ret
+    mov     edx, 1
+    cmp     eax, ecx
+    jb      .Lems_st
+    mov     edx, [rip + g_trans_epoch]
+    shl     edx, 1
+.Lems_st:
+    lea     rcx, [rip + g_sort_cache]
+    mov     [rcx + rbx * 8], eax
+    mov     [rcx + rbx * 8 + 4], edx
+.Lems_ret:
     pop     r12
     pop     rbx
     ret
@@ -2121,43 +2172,63 @@ expr_mk_app:
 
 .Lema_talloc:
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Lema_ta_nogap
-    mov     eax, 0x04000000
-.Lema_ta_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Lema_toom
     lea     r9d, [eax + 1]
     mov     [rip + g_expr_cnt], r9d
     mov     r9, rax
-    shl     r9, 5
-    mov     dword ptr [r15 + r9 + EXPR_ARENA],      EXPR_APP
+    shl     r9, 4
     mov     qword ptr [r15 + r9 + EXPR_ARENA + 4],  rcx
     mov     dword ptr [r15 + r9 + EXPR_ARENA + 12], 0
-    mov     dword ptr [r15 + r9 + EXPR_ARENA + 16], 0
-    mov     dword ptr [r15 + r9 + EXPR_ARENA + 20], eax
     mov     r10d, edi
-    shl     r10, 5
+    shl     r10, 4
     mov     r11d, esi
-    shl     r11, 5
-    mov     edi, [r15 + r10 + EXPR_ARENA + 24]
-    mov     esi, [r15 + r11 + EXPR_ARENA + 24]
+    shl     r11, 4
+    movzx   edi, byte ptr [r15 + r10 + EXPR_ARENA + 2]
+    movzx   esi, byte ptr [r15 + r11 + EXPR_ARENA + 2]
     cmp     edi, esi
     cmovb   edi, esi
-    mov     [r15 + r9 + EXPR_ARENA + 24], edi
-    mov     edi, [r15 + r10 + EXPR_ARENA + 28]
-    mov     esi, [r15 + r11 + EXPR_ARENA + 28]
-    mov     r10d, edi
-    or      r10d, esi
-    and     r10d, 2
-    cmp     edi, esi
-    cmovb   edi, esi
+    shl     edi, 16
+    movzx   esi, byte ptr [r15 + r10 + EXPR_ARENA + 1]
+    or      sil, byte ptr [r15 + r11 + EXPR_ARENA + 1]
+    and     esi, 3
+    shl     esi, 8
+    or      edi, esi
+    or      edi, EXPR_APP
+    movzx   esi, byte ptr [r15 + r10 + EXPR_ARENA + 3]  # fn.small_max_fvar
+    movzx   r10d, byte ptr [r15 + r11 + EXPR_ARENA + 3] # arg.small_max_fvar
+    cmp     esi, r10d
+    cmovb   esi, r10d
+    mov     r10d, esi
+    shl     r10d, 24
     or      edi, r10d
-    mov     [r15 + r9 + EXPR_ARENA + 28], edi
+    mov     [r15 + r9 + EXPR_ARENA], edi
+    cmp     esi, 255
+    jne     .Lema_tcache
+    # Rare overflow (max_fvar >= 255): merge full max_fvar in Cold +8
+    push    rbx
+    mov     rbx, [rip + g_expr_cold]
+    mov     r10d, ecx                                   # fn
+    shl     r10, 4
+    xor     edi, edi
+    test    byte ptr [r15 + r10 + EXPR_ARENA + 1], 1
+    jz      .Lema_tfv2
+    mov     edi, [rbx + r10 + 8]
+.Lema_tfv2:
+    test    byte ptr [r15 + r11 + EXPR_ARENA + 1], 1
+    jz      .Lema_tfv_st
+    mov     esi, [rbx + r11 + 8]
+    cmp     edi, esi
+    cmovb   edi, esi
+.Lema_tfv_st:
+    mov     [rbx + r9 + 8], edi
+    pop     rbx
 
 .Lema_tcache:
     mov     r9d, [rip + g_trans_app_cnt]
-    lea     r10d, [r9d * 2]
+    mov     r10d, r9d
+    shr     r10d, 1
+    add     r10d, r9d                   # 1.5 * cnt >= mask => 66.7% load (10,922 at 0x3FFF > 8192 reclaim!)
     cmp     r10d, [rip + g_trans_app_mask]
     jae     .Lema_tgrow
     inc     r9d
@@ -2238,10 +2309,6 @@ expr_mk_app:
 
     # Check load factor
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 0x04000000
-    jb      .Lema_p_lf_ok
-    sub     eax, (0x04000000 - 23068670)
-.Lema_p_lf_ok:
     shl     eax, 1
     cmp     eax, [rip + g_expr_ht_mask]
     jbe     .Lema_p_go
@@ -2264,12 +2331,12 @@ expr_mk_app:
     jz      .Lema_p_insert
     mov     r8d, eax
     xor     r8d, r10d
-    test    r8d, 0xF8000000
+    test    r8d, 0xFC000000
     jnz     .Lema_p_next
-    and     eax, 0x07FFFFFF
+    and     eax, 0x03FFFFFF
     mov     r8, rax
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
     jne     .Lema_p_next
     cmp     qword ptr [r15 + r8 + EXPR_ARENA + 4], rcx
     je      .Lema_p_ret
@@ -2280,44 +2347,66 @@ expr_mk_app:
 
 .Lema_p_insert:
     mov     eax, [rip + g_expr_cnt]
-    cmp     eax, 23068670
-    jne     .Lema_p_nogap
-    mov     eax, 0x04000000
-.Lema_p_nogap:
-    cmp     eax, 0x07BFFFFE
+    cmp     eax, 46137340
     jae     .Lema_p_oom
     lea     r8d, [eax + 1]
     mov     [rip + g_expr_cnt], r8d
     mov     r8, rax
-    shl     r8, 5
-    mov     dword ptr [r15 + r8 + EXPR_ARENA],      EXPR_APP
+    shl     r8, 4
     mov     qword ptr [r15 + r8 + EXPR_ARENA + 4],  rcx
     mov     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0
-    mov     dword ptr [r15 + r8 + EXPR_ARENA + 16], 0
-    mov     [r15 + r8 + EXPR_ARENA + 20], r10d
     mov     r9, rbx
-    shl     r9, 5
+    shl     r9, 4
     mov     r11, r12
-    shl     r11, 5
-    mov     ecx, [r15 + r9 + EXPR_ARENA + 24]
-    mov     esi, [r15 + r11 + EXPR_ARENA + 24]
+    shl     r11, 4
+    movzx   ecx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    movzx   esi, byte ptr [r15 + r11 + EXPR_ARENA + 2]
     cmp     ecx, esi
     cmovb   ecx, esi
-    mov     [r15 + r8 + EXPR_ARENA + 24], ecx
-    mov     ecx, [r15 + r9 + EXPR_ARENA + 28]
-    mov     esi, [r15 + r11 + EXPR_ARENA + 28]
-    mov     r9d, ecx
-    or      r9d, esi
-    and     r9d, 2
-    cmp     ecx, esi
-    cmovb   ecx, esi
-    or      ecx, r9d
-    mov     [r15 + r8 + EXPR_ARENA + 28], ecx
+    shl     ecx, 16
+    movzx   esi, byte ptr [r15 + r9 + EXPR_ARENA + 1]
+    or      sil, byte ptr [r15 + r11 + EXPR_ARENA + 1]
+    and     esi, 3
+    shl     esi, 8
+    or      ecx, esi
+    or      ecx, EXPR_APP
+    movzx   esi, byte ptr [r15 + r9 + EXPR_ARENA + 3]
+    movzx   edi, byte ptr [r15 + r11 + EXPR_ARENA + 3]
+    cmp     esi, edi
+    cmovb   esi, edi
+    mov     edi, esi
+    shl     edi, 24
+    or      ecx, edi
+    mov     [r15 + r8 + EXPR_ARENA], ecx
+    mov     rcx, [rip + g_expr_cold]
+    mov     dword ptr [rcx + r8], 0
+    mov     [rcx + r8 + 4], r10d
+    cmp     esi, 255
+    jne     .Lema_p_nofv
+    xor     edi, edi
+    test    byte ptr [r15 + r9 + EXPR_ARENA + 1], 1
+    jz      .Lema_pfv2
+    mov     edi, [rcx + r9 + 8]
+.Lema_pfv2:
+    test    byte ptr [r15 + r11 + EXPR_ARENA + 1], 1
+    jz      .Lema_pfv_st
+    mov     esi, [rcx + r11 + 8]
+    cmp     edi, esi
+    cmovb   edi, esi
+.Lema_pfv_st:
+    mov     [rcx + r8 + 8], edi
+.Lema_p_nofv:
     cmp     dword ptr [rip + g_p1_direct], 0
-    jne     .Lema_p_ret
-    and     r10d, 0xF8000000
+    jne     .Lema_p1_direct
+    and     r10d, 0xFC000000
     or      r10d, eax
     mov     [r15 + rdx * 4 + EXPR_HT], r10d
+    jmp     .Lema_p_ret
+.Lema_p1_direct:
+    cmp     qword ptr [rip + g_p1_aux_base], 0
+    je      .Lema_p_ret
+    mov     edi, eax
+    call    p1_update_metadep
 .Lema_p_ret:
     pop     r12
     pop     rbx
@@ -2345,27 +2434,48 @@ expr_mk_binder:
     mov     ebx, ecx                    # binfo
 
     mov     r8, r13
-    shl     r8, 5
+    shl     r8, 4
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
     # lbr = max(dom.lbr, max(0, body.lbr - 1))
-    mov     ecx, [r15 + r9 + EXPR_ARENA + 24]
+    movzx   ecx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
     test    ecx, ecx
     jz      .Lemb_lbr1
     dec     ecx
 .Lemb_lbr1:
-    mov     edx, [r15 + r8 + EXPR_ARENA + 24]
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
     cmp     ecx, edx
     cmovb   ecx, edx
-    # flags = max_fvar(dom, body) | ((dom.flags | body.flags) & 2)
-    mov     edx, [r15 + r8 + EXPR_ARENA + 28]
-    mov     r11d, [r15 + r9 + EXPR_ARENA + 28]
-    mov     eax, edx
-    or      eax, r11d
-    and     eax, 2
-    cmp     edx, r11d
-    cmovb   edx, r11d
-    or      edx, eax
+    # flags = max_fvar(dom, body) | ((dom.flags | body.flags) & 3)
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    movzx   r11d, byte ptr [r15 + r9 + EXPR_ARENA + 1]
+    or      edx, r11d
+    and     edx, 3
+    movzx   r11d, byte ptr [r15 + r8 + EXPR_ARENA + 3]
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 3]
+    cmp     r11d, eax
+    cmovb   r11d, eax
+    cmp     r11d, 255
+    je      .Lemb_fv_cold
+    shl     r11d, 2
+    or      edx, r11d
+    jmp     .Lemb_fl_done
+.Lemb_fv_cold:
+    mov     rax, [rip + g_expr_cold]
+    xor     r11d, r11d
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 1
+    jz      .Lemb_fv2
+    mov     r11d, [rax + r8 + 8]
+.Lemb_fv2:
+    test    byte ptr [r15 + r9 + EXPR_ARENA + 1], 1
+    jz      .Lemb_fv_m
+    mov     esi, [rax + r9 + 8]
+    cmp     r11d, esi
+    cmovb   r11d, esi
+.Lemb_fv_m:
+    and     r11d, -4
+    or      edx, r11d
+.Lemb_fl_done:
 
     pop     r10                         # tag
     push    rdx                         # flags
@@ -2418,36 +2528,62 @@ expr_mk_let:
     mov     ebx, ecx                    # body
 
     mov     r8, r13
-    shl     r8, 5
+    shl     r8, 4
     mov     r9, r14
-    shl     r9, 5
+    shl     r9, 4
     mov     r10, rbx
-    shl     r10, 5
+    shl     r10, 4
     # lbr = max(ty.lbr, val.lbr, max(0, body.lbr - 1))
-    mov     ecx, [r15 + r10 + EXPR_ARENA + 24]
+    movzx   ecx, byte ptr [r15 + r10 + EXPR_ARENA + 2]
     test    ecx, ecx
     jz      .Leml_lbr1
     dec     ecx
 .Leml_lbr1:
-    mov     edx, [r15 + r8 + EXPR_ARENA + 24]
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
     cmp     ecx, edx
     cmovb   ecx, edx
-    mov     edx, [r15 + r9 + EXPR_ARENA + 24]
+    movzx   edx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
     cmp     ecx, edx
     cmovb   ecx, edx
-    # flags = max_fvar(ty, val, body) | ((ty.flags | val.flags | body.flags) & 2)
-    mov     edx, [r15 + r8 + EXPR_ARENA + 28]
-    mov     r11d, [r15 + r9 + EXPR_ARENA + 28]
-    mov     eax, edx
-    or      eax, r11d
-    cmp     edx, r11d
-    cmovb   edx, r11d
-    mov     r11d, [r15 + r10 + EXPR_ARENA + 28]
-    or      eax, r11d
-    cmp     edx, r11d
-    cmovb   edx, r11d
-    and     eax, 2
-    or      edx, eax
+    # flags = max_fvar(ty, val, body) | ((ty.flags | val.flags | body.flags) & 3)
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    or      dl, byte ptr [r15 + r9 + EXPR_ARENA + 1]
+    or      dl, byte ptr [r15 + r10 + EXPR_ARENA + 1]
+    and     edx, 3
+    movzx   r11d, byte ptr [r15 + r8 + EXPR_ARENA + 3]
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 3]
+    cmp     r11d, eax
+    cmovb   r11d, eax
+    movzx   eax, byte ptr [r15 + r10 + EXPR_ARENA + 3]
+    cmp     r11d, eax
+    cmovb   r11d, eax
+    cmp     r11d, 255
+    je      .Leml_fv_cold
+    shl     r11d, 2
+    or      edx, r11d
+    jmp     .Leml_fl_done
+.Leml_fv_cold:
+    mov     rax, [rip + g_expr_cold]
+    xor     r11d, r11d
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 1
+    jz      .Leml_fv2
+    mov     r11d, [rax + r8 + 8]
+.Leml_fv2:
+    test    byte ptr [r15 + r9 + EXPR_ARENA + 1], 1
+    jz      .Leml_fv3
+    mov     esi, [rax + r9 + 8]
+    cmp     r11d, esi
+    cmovb   r11d, esi
+.Leml_fv3:
+    test    byte ptr [r15 + r10 + EXPR_ARENA + 1], 1
+    jz      .Leml_fv_m
+    mov     esi, [rax + r10 + 8]
+    cmp     r11d, esi
+    cmovb   r11d, esi
+.Leml_fv_m:
+    and     r11d, -4
+    or      edx, r11d
+.Leml_fl_done:
 
     push    rdx                         # flags
     push    rcx                         # lbr
@@ -2595,9 +2731,22 @@ expr_mk_proj:
     mov     r12d, esi
     mov     r13d, edx
     mov     r8, r13
-    shl     r8, 5
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 24]
-    mov     edx, [r15 + r8 + EXPR_ARENA + 28]
+    shl     r8, 4
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    and     edx, 3
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]
+    cmp     eax, 255
+    je      .Lemp_fl_cold
+    shl     eax, 2
+    or      edx, eax
+    jmp     .Lemp_fl_ok
+.Lemp_fl_cold:
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 8]
+    and     eax, -4
+    or      edx, eax
+.Lemp_fl_ok:
     push    rdx                         # flags
     push    rcx                         # lbr
     imul    edi, ebx, 0x85EBCA6B
@@ -2626,9 +2775,22 @@ expr_mk_mdata:
     push    rbx
     mov     ebx, edi
     mov     r8, rbx
-    shl     r8, 5
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 24]
-    mov     edx, [r15 + r8 + EXPR_ARENA + 28]
+    shl     r8, 4
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    and     edx, 3
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]
+    cmp     eax, 255
+    je      .Lemm_fl_cold
+    shl     eax, 2
+    or      edx, eax
+    jmp     .Lemm_fl_ok
+.Lemm_fl_cold:
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 8]
+    and     eax, -4
+    or      edx, eax
+.Lemm_fl_ok:
     push    rdx
     push    rcx
     imul    edi, ebx, 0x85EBCA6B
@@ -2656,8 +2818,9 @@ expr_lift_bvars:
     test    edx, edx
     jz      .Lelb_self
     mov     r8d, edi
-    shl     r8, 5
-    cmp     [r15 + r8 + EXPR_ARENA + 24], esi
+    shl     r8, 4
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, esi
     jbe     .Lelb_self                  # lbr <= start => no bvars >= start
 
     push    rbx
@@ -2667,7 +2830,7 @@ expr_lift_bvars:
     mov     ebx, edi
     mov     r12d, esi                   # start
     mov     r13d, edx                   # delta
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
 
     cmp     eax, EXPR_BVAR
     je      .Lelb_bvar
@@ -2716,7 +2879,9 @@ expr_lift_bvars:
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]   # dom
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]  # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12] # body
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16] # binfo
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     eax, 2
+    push    rax                                    # binfo
     mov     esi, r12d
     mov     edx, r13d
     call    expr_lift_bvars
@@ -2737,7 +2902,9 @@ expr_lift_bvars:
 .Lelb_let:
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]  # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12] # val
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16] # body
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8]
+    push    rax                                    # body
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]       # ty
     mov     esi, r12d
     mov     edx, r13d
@@ -2801,8 +2968,9 @@ expr_lift_bvars:
 #   - if j >= offset + n: BVar(j - n)
 expr_inst_rev_rec:
     mov     r8d, edi
-    shl     r8, 5
-    cmp     [r15 + r8 + EXPR_ARENA + 24], ecx
+    shl     r8, 4
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, ecx
     jbe     .Leir_self                  # lbr <= offset => unchanged
 
     push    rbx
@@ -2855,8 +3023,8 @@ expr_inst_rev_rec:
 
 .Leir_dispatch:
     mov     r8, rbx
-    shl     r8, 5
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    shl     r8, 4
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
     cmp     eax, EXPR_APP
     je      .Leir_app
     cmp     eax, EXPR_BVAR
@@ -2895,8 +3063,8 @@ expr_inst_rev_rec:
     test    r14d, r14d
     jz      .Leir_cache_store
     mov     r9, rax
-    shl     r9, 5
-    cmp     dword ptr [r15 + r9 + EXPR_ARENA + 24], 0
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA + 2], 0
     je      .Leir_cache_store
     mov     edi, eax
     xor     esi, esi
@@ -2921,7 +3089,7 @@ expr_inst_rev_rec:
     pop     rdi
     mov     esi, eax
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     cmp     edi, [r15 + r8 + EXPR_ARENA + 4]
     jne     .Leir_app_mk
     cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
@@ -2934,7 +3102,9 @@ expr_inst_rev_rec:
     push    rax                                 # tag
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]  # body
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]  # binfo
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     eax, 2
+    push    rax                                     # binfo
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]        # dom
     mov     rsi, r12
     mov     edx, r13d
@@ -2958,7 +3128,9 @@ expr_inst_rev_rec:
 .Leir_let:
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]  # val
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]  # body
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8]
+    push    rax                                     # body
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]        # ty
     mov     rsi, r12
     mov     edx, r13d
@@ -3058,8 +3230,8 @@ expr_instantiate_rev:
     test    edx, edx
     jz      .Leirv_self
     mov     r8d, edi
-    shl     r8, 5
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA + 2], 0
     je      .Leirv_self
     mov     eax, [rip + g_sl_epoch]
     inc     eax
@@ -3096,8 +3268,8 @@ expr_instantiate1:
 # Internal helper: expr_abs1_rec(edi=e, esi=fvar_id, edx=depth) -> eax
 expr_abs1_rec:
     mov     r8d, edi
-    shl     r8, 5
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1   # has_fvar?
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 1   # has_fvar?
     jz      .Leab_no_fvar
 
     # DAG memo lookup in SUBST_CACHE keyed by (g_sl_epoch, e, depth)
@@ -3124,7 +3296,7 @@ expr_abs1_rec:
     mov     ebx, edi
     mov     r12d, esi                   # fvar_id
     mov     r13d, edx                   # depth
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
 
     cmp     eax, EXPR_FVAR
     je      .Leab_fvar
@@ -3181,7 +3353,9 @@ expr_abs1_rec:
     push    rax
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]  # body
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]  # binfo
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     eax, 2
+    push    rax                                     # binfo
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]        # dom
     mov     esi, r12d
     mov     edx, r13d
@@ -3203,7 +3377,9 @@ expr_abs1_rec:
 .Leab_let:
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]  # val
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]  # body
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8]
+    push    rax                                     # body
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]        # ty
     mov     esi, r12d
     mov     edx, r13d
@@ -3268,7 +3444,8 @@ expr_abs1_rec:
     ret
 .Leab_no_fvar:
     # No fvar: if lbr <= depth, return e immediately; else lift loose bvars >= depth by 1
-    cmp     [r15 + r8 + EXPR_ARENA + 24], edx
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, edx
     jbe     .Leab_no_fvar_self
     mov     esi, edx
     mov     edx, 1
@@ -3277,12 +3454,246 @@ expr_abs1_rec:
     mov     eax, edi
     ret
 
+# expr_abstract_range(edi=e, esi=fvar_base, edx=n) -> eax
+# Single-pass O(|e|) batched abstraction of consecutive FVars [fvar_base .. fvar_base + n - 1].
+# Replaces FVar(fvar_base + j) -> BVar(depth + n - 1 - j) and shifts BVar(m >= depth) -> BVar(m + n).
+.globl expr_abstract_range
+expr_abstract_range:
+    test    edx, edx
+    jz      .Lear_noop
+    cmp     edx, 1
+    je      expr_abstract1
+    # Quick closed/below-range check before bumping epoch
+    mov     r8d, edi
+    shl     r8, 4
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]   # small_max_fvar
+    cmp     eax, 255
+    je      .Lear_go
+    cmp     eax, esi
+    jae     .Lear_go
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]   # small_lbr
+    test    eax, eax
+    jz      .Lear_noop
+    xor     esi, esi                                    # start = 0
+    jmp     expr_lift_bvars                             # edx = n
+.Lear_noop:
+    mov     eax, edi
+    ret
+.Lear_go:
+    inc     dword ptr [rip + g_sl_epoch]
+    xor     ecx, ecx                                    # depth = 0
+expr_abs_range_rec:
+    mov     r8d, edi
+    shl     r8, 4
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]   # small_max_fvar
+    cmp     eax, 255
+    je      .Lear_chk_cache
+    cmp     eax, esi
+    jae     .Lear_chk_cache
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]   # small_lbr
+    cmp     eax, 255
+    je      .Lear_lift
+    cmp     eax, ecx
+    jbe     .Lear_noop
+.Lear_lift:
+    mov     esi, ecx                                    # start = depth
+    jmp     expr_lift_bvars                             # edx = n
+.Lear_chk_cache:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    eax, edi, 0x85EBCA6B
+    imul    r10d, ecx, 0xC2B2AE35
+    xor     eax, r10d
+    xor     eax, r9d
+    and     eax, SUBST_CACHE_MASK
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r9d
+    jne     .Lear_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], edi
+    jne     .Lear_miss
+    cmp     [r15 + rax + SUBST_CACHE + 8], ecx
+    jne     .Lear_miss
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    ret
+.Lear_miss:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi                                    # e
+    mov     r12d, esi                                   # fvar_base
+    mov     r13d, edx                                   # n
+    mov     r14d, ecx                                   # depth
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA]
+    cmp     eax, EXPR_APP
+    je      .Lear_app
+    cmp     eax, EXPR_FVAR
+    je      .Lear_fvar
+    cmp     eax, EXPR_BVAR
+    je      .Lear_bvar
+    cmp     eax, EXPR_LAM
+    je      .Lear_binder
+    cmp     eax, EXPR_FORALL
+    je      .Lear_binder
+    cmp     eax, EXPR_LET
+    je      .Lear_let
+    cmp     eax, EXPR_PROJ
+    je      .Lear_proj
+    cmp     eax, EXPR_MDATA
+    je      .Lear_mdata
+    jmp     .Lear_ret_self
+.Lear_bvar:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    cmp     eax, r14d
+    jb      .Lear_ret_self
+    lea     edi, [eax + r13d]
+    call    expr_mk_bvar
+    jmp     .Lear_done
+.Lear_fvar:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fid
+    sub     eax, r12d                                   # j = fid - fvar_base
+    cmp     eax, r13d
+    jae     .Lear_ret_self
+    mov     edi, r13d
+    dec     edi
+    sub     edi, eax                                    # n - 1 - j
+    add     edi, r14d                                   # depth + n - 1 - j
+    call    expr_mk_bvar
+    jmp     .Lear_done
+.Lear_app:
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 8]       # arg
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]            # fn
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    pop     rdi                                         # arg
+    push    rax                                         # new_fn
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    pop     rdi                                         # new_fn
+    mov     esi, eax                                    # new_arg
+    mov     r8, rbx
+    shl     r8, 4
+    cmp     edi, [r15 + r8 + EXPR_ARENA + 4]
+    jne     .Lear_app_mk
+    cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
+    je      .Lear_ret_self
+.Lear_app_mk:
+    call    expr_mk_app
+    jmp     .Lear_done
+.Lear_binder:
+    push    rax                                         # tag
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 4]       # name
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 12]      # body
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     eax, 2
+    push    rax                                         # binfo
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    push    rax                                         # new_dom
+    mov     edi, [rsp + 16]                             # body
+    mov     esi, r12d
+    mov     edx, r13d
+    lea     ecx, [r14d + 1]
+    call    expr_abs_range_rec
+    pop     rsi                                         # new_dom
+    pop     rcx                                         # binfo
+    add     rsp, 8                                      # pop body
+    pop     rdi                                         # name
+    pop     r10                                         # tag
+    mov     edx, eax                                    # new_body
+    mov     r8, rbx
+    shl     r8, 4
+    cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
+    jne     .Lear_bind_mk
+    cmp     edx, [r15 + r8 + EXPR_ARENA + 12]
+    je      .Lear_ret_self
+.Lear_bind_mk:
+    call    expr_mk_binder
+    jmp     .Lear_done
+.Lear_let:
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 4]       # name
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 12]      # val
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8]
+    push    rax                                         # body
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # ty
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    push    rax                                         # new_ty
+    mov     edi, [rsp + 16]                             # val
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    push    rax                                         # new_val
+    mov     edi, [rsp + 16]                             # body
+    mov     esi, r12d
+    mov     edx, r13d
+    lea     ecx, [r14d + 1]
+    call    expr_abs_range_rec
+    pop     rdx                                         # new_val
+    pop     rsi                                         # new_ty
+    add     rsp, 16                                     # pop body, val
+    pop     rdi                                         # name
+    mov     ecx, eax                                    # new_body
+    call    expr_mk_let
+    jmp     .Lear_done
+.Lear_proj:
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 4]
+    push    qword ptr [r15 + r8 + EXPR_ARENA + 8]
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    pop     rsi
+    pop     rdi
+    mov     edx, eax
+    call    expr_mk_proj
+    jmp     .Lear_done
+.Lear_mdata:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, r14d
+    call    expr_abs_range_rec
+    mov     edi, eax
+    call    expr_mk_mdata
+    jmp     .Lear_done
+.Lear_ret_self:
+    mov     eax, ebx
+.Lear_done:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    ecx, ebx, 0x85EBCA6B
+    imul    edx, r14d, 0xC2B2AE35
+    xor     ecx, edx
+    xor     ecx, r9d
+    and     ecx, SUBST_CACHE_MASK
+    shl     ecx, 4
+    mov     [r15 + rcx + SUBST_CACHE],      r9d
+    mov     [r15 + rcx + SUBST_CACHE + 4],  ebx
+    mov     [r15 + rcx + SUBST_CACHE + 8],  r14d
+    mov     [r15 + rcx + SUBST_CACHE + 12], eax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 # expr_abstract1(edi=e, esi=fvar_id) -> eax
 .globl expr_abstract1
 expr_abstract1:
     mov     r8d, edi
-    shl     r8, 5
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 1
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 1
     jz      .Leab_top_no_fvar
     mov     eax, [rip + g_sl_epoch]
     inc     eax
@@ -3294,7 +3705,7 @@ expr_abstract1:
     xor     edx, edx
     jmp     expr_abs1_rec
 .Leab_top_no_fvar:
-    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 24], 0
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA + 2], 0
     je      .Leab_no_fvar_self
     xor     esi, esi
     mov     edx, 1
@@ -3311,8 +3722,8 @@ expr_subst_levels:
     test    ecx, ecx
     jz      .Lesl_self
     mov     r8d, edi
-    shl     r8, 5
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 2   # has_level_param?
     jz      .Lesl_self
     # Identity-substitution fast exit: if every args[i] == LVL_PARAM(params[i]), return e!
     xor     r9d, r9d
@@ -3521,8 +3932,8 @@ expr_subst_levels:
 
 expr_subst_levels_rec:
     mov     r8d, edi
-    shl     r8, 5
-    test    dword ptr [r15 + r8 + EXPR_ARENA + 28], 2   # has_level_param?
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 2   # has_level_param?
     jz      .Lesl_self
 
     # Lookup SUBST_CACHE keyed by (g_sl_epoch, e) in L1/L2-hot 4096-entry slice
@@ -3548,7 +3959,7 @@ expr_subst_levels_rec:
     mov     r12d, esi                   # params_off
     mov     r13d, edx                   # args_off
     mov     r14d, ecx                   # len
-    mov     eax, [r15 + r8 + EXPR_ARENA]
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
 
     cmp     eax, EXPR_APP
     je      .Lesl_app
@@ -3649,7 +4060,7 @@ expr_subst_levels_rec:
     test    eax, eax
     jz      .Lesl_done
     mov     r8d, eax
-    shl     r8, 5
+    shl     r8, 4
     cmp     [r15 + r8 + EXPR_ARENA + 8], ecx
     je      .Lesl_done
     lea     edx, [ecx + edx * 4]
@@ -3680,7 +4091,7 @@ expr_subst_levels_rec:
     pop     rdi
     mov     esi, eax
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     cmp     edi, [r15 + r8 + EXPR_ARENA + 4]
     jne     .Lesl_app_mk
     cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
@@ -3693,7 +4104,9 @@ expr_subst_levels_rec:
     push    rax
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
+    shr     eax, 2
+    push    rax
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     mov     esi, r12d
     mov     edx, r13d
@@ -3712,7 +4125,7 @@ expr_subst_levels_rec:
     pop     r10
     mov     edx, eax
     mov     r8, rbx
-    shl     r8, 5
+    shl     r8, 4
     cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
     jne     .Lesl_bind_mk
     cmp     edx, [r15 + r8 + EXPR_ARENA + 12]
@@ -3724,7 +4137,9 @@ expr_subst_levels_rec:
 .Lesl_let:
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 16]
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8]
+    push    rax
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     mov     esi, r12d
     mov     edx, r13d
@@ -3806,7 +4221,7 @@ expr_subst_levels_rec:
 # Helper: lit_nat_u128(edi=e) -> rax=lo64, rdx=hi64, ecx=1 if <=128b else 0
 lit_nat_u128:
     mov     r8d, edi
-    shl     r8, 5
+    shl     r8, 4
     mov     ecx, [r15 + r8 + EXPR_ARENA + 12]   # num_limbs (0 for <=64b)
     test    ecx, ecx
     jz      .Lln128_64
@@ -3862,7 +4277,7 @@ u128_to_lit_nat:
 # Helper: lit_nat_u64(edi=e) -> rax=val, edx=1 if <=64b else edx=0
 lit_nat_u64:
     mov     r8d, edi
-    shl     r8, 5
+    shl     r8, 4
     cmp     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0
     jne     .Llnu_big
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]    # lo
@@ -3886,7 +4301,7 @@ u64_to_lit_nat:
 .globl nat_is_zero
 nat_is_zero:
     mov     r8d, edi
-    shl     r8, 5
+    shl     r8, 4
     cmp     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0
     jne     .Lniz_no
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]
@@ -4157,9 +4572,9 @@ nat_beq:
     cmp     edi, esi
     je      .Lnb_yes
     mov     r8d, edi
-    shl     r8, 5
+    shl     r8, 4
     mov     r9d, esi
-    shl     r9, 5
+    shl     r9, 4
     mov     edx, [r15 + r8 + EXPR_ARENA + 12]   # c1 (0 for <=64b, else num_limbs)
     cmp     edx, [r15 + r9 + EXPR_ARENA + 12]   # c2
     jne     .Lnb_no
