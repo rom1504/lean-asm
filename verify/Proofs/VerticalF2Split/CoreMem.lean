@@ -38,6 +38,20 @@ mutual
       .proofIrrel (hasType_weaken_env hfresh hp) (hasType_weaken_env hfresh h1) (hasType_weaken_env hfresh h2)
     | _, _, _, .eta hf =>
       .eta (hasType_weaken_env hfresh hf)
+    | _, _, _, .proj hind hctor hidx hlen hget =>
+      .proj (venv_find_cons_of_fresh hfresh hind) (venv_find_cons_of_fresh hfresh hctor) hidx hlen hget
+    | _, _, _, .quot hq hm hl =>
+      .quot (venv_find_cons_of_fresh hfresh hq) (venv_find_cons_of_fresh hfresh hm)
+        (venv_find_cons_of_fresh hfresh hl)
+    | _, _, _, .iota hrec hctor hls hps hms hmin hidx hcp hfs hget hev =>
+      .iota (venv_find_cons_of_fresh hfresh hrec) (venv_find_cons_of_fresh hfresh hctor)
+        hls hps hms hmin hidx hcp hfs hget hev
+    | _, _, _, .natLitZero hf hlp =>
+      .natLitZero (venv_find_cons_of_fresh hfresh hf) hlp
+    | _, _, _, .natLitSucc hf hlp hlt =>
+      .natLitSucc (venv_find_cons_of_fresh hfresh hf) hlp hlt
+    | _, _, _, .strLit hf hlp =>
+      .strLit (venv_find_cons_of_fresh hfresh hf) hlp
 
   theorem hasType_weaken_env {env : VEnv} {d : VDecl} (hfresh : VEnv.find? env d.name = none) :
       ∀ {lctx e ty}, Spec.HasType env lctx e ty → Spec.HasType (d :: env) lctx e ty

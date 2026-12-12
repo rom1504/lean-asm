@@ -427,4 +427,87 @@ theorem test_proj_typing_pair :
       (numParams := 2) (numFields := 2) (ls := []) (params := [.const 302 [], .const 303 []])
       rfl rfl rfl rfl (by decide) hp rfl
 
+-- =============================================================================
+-- 6. Wave 23 S0 Full Parity Tests: `proj`, `quot`, `iota`, `natLit`, `StrictlyPositive`
+-- =============================================================================
+
+/-- Concrete `IsDefEq.proj` reduction: `.proj Pair 0 (Pair.mk A B a b) ≡ a` and `.1 ≡ b`. -/
+theorem test_proj_reduce_pair (A B a b : VExpr) :
+    let pairTy := VExpr.forallE 1 (.sort .zero) (.forallE 2 (.sort .zero) (.sort .zero) 0) 0
+    let ctorTy := VExpr.sort .zero
+    let env : VEnv := [.ctor 301 [] ctorTy 300 0 2 2, .induct 300 [] pairTy 2 0]
+    let mk := VExpr.mkAppList (.const 301 []) [A, B, a, b]
+    IsDefEq env [] (.proj 300 0 mk) a ∧ IsDefEq env [] (.proj 300 1 mk) b := by
+  intro pairTy ctorTy env mk
+  exact ⟨IsDefEq.proj (ctorName := 301) (indLparams := []) (indTy := pairTy) (ctorTy := ctorTy)
+           (numParams := 2) (numFields := 2) (ctorLs := []) (args := [A, B, a, b])
+           rfl rfl (by decide) rfl rfl,
+         IsDefEq.proj (ctorName := 301) (indLparams := []) (indTy := pairTy) (ctorTy := ctorTy)
+           (numParams := 2) (numFields := 2) (ctorLs := []) (args := [A, B, a, b])
+           rfl rfl (by decide) rfl rfl⟩
+
+/-- Concrete `IsDefEq.quot` reduction: `Quot.lift.{u, v} α r β f h (Quot.mk.{u} α r a) ≡ f a`. -/
+theorem test_quot_reduce (u v : VLevel) (α r β f h a : VExpr) :
+    let env : VEnv := [
+      .quot 402 [10, 11] (quotLiftType 400 403 10 11),
+      .quot 401 [10] (quotMkType 400 10),
+      .quot 400 [10] (quotType 10)
+    ]
+    IsDefEq env []
+      (VExpr.mkAppList (.const 402 [u, v])
+        [α, r, β, f, h, VExpr.mkAppList (.const 401 [u]) [α, r, a]])
+      (.app f a) :=
+  IsDefEq.quot (nQuot := 400) (nMk := 401) (nLift := 402) rfl rfl rfl
+
+/-- Concrete `IsDefEq.iota` reduction for `Nat.rec` on `Nat.zero` and `Nat.succ n`. -/
+theorem test_iota_reduce_nat (m hz hs n : VExpr) :
+    let env : VEnv := [
+      .recursor 503 [10] (.sort .zero) 0 0 1 2,
+      .ctor 502 [] (.forallE 0 (.const 500 []) (.const 500 []) 0) 500 1 0 1,
+      .ctor 501 [] (.const 500 []) 500 0 0 0,
+      .induct 500 [] (.sort (.succ .zero)) 0 0
+    ]
+    IsDefEq env []
+      (VExpr.mkAppList (.const 503 [.zero]) [m, hz, hs, .const 501 []]) hz ∧
+    IsDefEq env []
+      (VExpr.mkAppList (.const 503 [.zero]) [m, hz, hs, .app (.const 502 []) n])
+      (.app (.app hs n) (VExpr.mkAppList (.const 503 [.zero]) [m, hz, hs, n])) := by
+  intro env
+  constructor
+  · exact IsDefEq.iota (recName := 503) (ctorName := 501) (indName := 500)
+      (params := []) (motives := [m]) (minors := [hz, hs]) (indices := [])
+      (ctorParams := []) (fields := []) (minor := hz) (argSpecs := []) (minorArgs := [])
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  · exact IsDefEq.iota (recName := 503) (ctorName := 502) (indName := 500)
+      (params := []) (motives := [m]) (minors := [hz, hs]) (indices := [])
+      (ctorParams := []) (fields := [n]) (minor := hs)
+      (argSpecs := [.field 0, .ih 0 []])
+      (minorArgs := [n, VExpr.mkAppList (.const 503 [.zero]) [m, hz, hs, n]])
+      rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+
+/-- Concrete `IsDefEq.natLitZero` and `IsDefEq.natLitSucc` reduction: `1 ≡ Nat.succ Nat.zero`. -/
+theorem test_natLit_reduce :
+    let env : VEnv := [
+      .ctor 502 [] (.forallE 0 (.const 500 []) (.const 500 []) 0) 500 1 0 1,
+      .ctor 501 [] (.const 500 []) 500 0 0 0,
+      .induct 500 [] (.sort (.succ .zero)) 0 0
+    ]
+    IsDefEq env [] (.litNat 0 0 0) (.const 501 []) ∧
+    IsDefEq env [] (.litNat 1 0 0) (.app (.const 502 []) (.const 501 [])) := by
+  intro env
+  have h0 : IsDefEq env [] (.litNat 0 0 0) (.const 501 []) :=
+    IsDefEq.natLitZero (natZeroName := 501) (d := .ctor 501 [] (.const 500 []) 500 0 0 0) rfl rfl
+  have h1 : IsDefEq env [] (.litNat 1 0 0) (.app (.const 502 []) (.litNat 0 0 0)) :=
+    IsDefEq.natLitSucc (a := 0) (natSuccName := 502)
+      (d := .ctor 502 [] (.forallE 0 (.const 500 []) (.const 500 []) 0) 500 1 0 1)
+      rfl rfl (by decide)
+  exact ⟨h0, IsDefEq.trans h1 (IsDefEq.app (IsDefEq.refl _) h0)⟩
+
+/-- Strict positivity sanity test: `Nat` is strictly positive in `[Nat]`, and `Prop → Nat` is too. -/
+theorem test_strictly_positive_nat :
+    StrictlyPositive [500] (.const 500 []) ∧
+    StrictlyPositive [500] (.forallE 0 (.sort .zero) (.const 500 []) 0) :=
+  ⟨StrictlyPositive.recApp (args := []) (by simp) (by simp),
+   StrictlyPositive.arrow rfl (StrictlyPositive.recApp (args := []) (by simp) (by simp))⟩
+
 end Spec.SpecTests

@@ -675,6 +675,63 @@ def VExpr.projFieldType (sname : VName) (inner ctorTy : VExpr) (params : List VE
   | .forallE _ fieldTy _ _ => some fieldTy
   | _ => none
 
+/-- Boolean predicate: does constant `c` occur syntactically anywhere in `e`? -/
+def VExpr.occursConst (c : VName) : VExpr → Bool
+  | .bvar _          => false
+  | .fvar _          => false
+  | .sort _          => false
+  | .const n _       => n == c
+  | .app fn arg      => fn.occursConst c || arg.occursConst c
+  | .lam _ d b _     => d.occursConst c || b.occursConst c
+  | .forallE _ d b _ => d.occursConst c || b.occursConst c
+  | .letE _ ty v b   => ty.occursConst c || v.occursConst c || b.occursConst c
+  | .litNat _ _ _    => false
+  | .litStr _        => false
+  | .proj _ _ inner  => inner.occursConst c
+  | .mdata inner     => inner.occursConst c
+
+/-- Whether any constant in `names` occurs syntactically in `e`. -/
+def VExpr.occursAnyConst (names : List VName) (e : VExpr) : Bool :=
+  names.any (fun c => e.occursConst c)
+
+/-- Lean4Lean-style strict positivity predicate for inductive constructor argument types:
+    a type `e` is strictly positive in `indNames` if either no `c ∈ indNames` occurs in `e`,
+    or `e` is a function type whose domain has no `indNames` occurrences and whose codomain is
+    strictly positive, or `e` is an application `c args` (`c ∈ indNames`) with no `indNames`
+    occurrences inside `args`. -/
+inductive StrictlyPositive (indNames : List VName) : VExpr → Prop where
+  | nonRec {e : VExpr} :
+      e.occursAnyConst indNames = false →
+      StrictlyPositive indNames e
+  | arrow {n : VName} {dom body : VExpr} {bi : UInt32} :
+      dom.occursAnyConst indNames = false →
+      StrictlyPositive indNames body →
+      StrictlyPositive indNames (.forallE n dom body bi)
+  | recApp {c : VName} {ls : List VLevel} {args : List VExpr} :
+      c ∈ indNames →
+      (∀ a ∈ args, a.occursAnyConst indNames = false) →
+      StrictlyPositive indNames (VExpr.mkAppList (.const c ls) args)
+
+/-- Specification of a single minor-premise argument during iota (recursor) reduction:
+    either a direct constructor field `fields[idx]` or a recursive inductive-hypothesis call
+    `rec params motives minors idxArgs (fields[idx])`. -/
+inductive RecArgSpec where
+  | field (idx : Nat)
+  | ih    (idx : Nat) (idxArgs : List VExpr)
+  deriving Repr, DecidableEq
+
+/-- Evaluate a `RecArgSpec` list to concrete minor-premise arguments for iota reduction. -/
+def evalRecArgSpecs (recApp : VExpr) (fields : List VExpr) : List RecArgSpec → Option (List VExpr)
+  | [] => some []
+  | .field idx :: rest => do
+      let f ← fields[idx]?
+      let rs ← evalRecArgSpecs recApp fields rest
+      some (f :: rs)
+  | .ih idx idxArgs :: rest => do
+      let f ← fields[idx]?
+      let rs ← evalRecArgSpecs recApp fields rest
+      some (VExpr.mkAppList recApp (idxArgs ++ [f]) :: rs)
+
 mutual
   /-- Independent mathematical definitional equality judgment `env ; lctx ⊢ e1 ≡ e2`. -/
   inductive IsDefEq (env : VEnv) : VLctx → VExpr → VExpr → Prop where
@@ -731,6 +788,64 @@ mutual
     | eta {lctx : VLctx} {n : VName} {dom bodyTy f : VExpr} {bi : UInt32} :
         HasType env lctx f (.forallE n dom bodyTy bi) →
         IsDefEq env lctx f (.lam n dom (.app (f.liftBVars 0 1) (.bvar 0)) bi)
+    | proj {lctx : VLctx} {sname ctorName : VName} {idx : UInt32}
+        {indLparams : List VName} {indTy ctorTy : VExpr}
+        {numParams numFields : Nat} {ctorLs : List VLevel}
+        {args : List VExpr} {val : VExpr} :
+        VEnv.find? env sname = some (.induct sname indLparams indTy numParams 0) →
+        VEnv.find? env ctorName = some (.ctor ctorName indLparams ctorTy sname 0 numParams numFields) →
+        idx.toNat < numFields →
+        args.length = numParams + numFields →
+        args[numParams + idx.toNat]? = some val →
+        IsDefEq env lctx (.proj sname idx (VExpr.mkAppList (.const ctorName ctorLs) args)) val
+    | quot {lctx : VLctx} {nQuot nMk nLift : VName} {u v : VLevel}
+        {α r β f h a : VExpr} {lpQ lpM lpL : List VName} {tQ tM tL : VExpr} :
+        VEnv.find? env nQuot = some (.quot nQuot lpQ tQ) →
+        VEnv.find? env nMk = some (.quot nMk lpM tM) →
+        VEnv.find? env nLift = some (.quot nLift lpL tL) →
+        IsDefEq env lctx
+          (VExpr.mkAppList (.const nLift [u, v])
+            [α, r, β, f, h, VExpr.mkAppList (.const nMk [u]) [α, r, a]])
+          (.app f a)
+    | iota {lctx : VLctx} {recName ctorName indName : VName}
+        {recLp ctorLp : List VName} {recTy ctorTy : VExpr}
+        {numParams numIndices numMotives numMinors cidx numFields : Nat}
+        {recLs ctorLs : List VLevel}
+        {params motives minors indices ctorParams fields : List VExpr}
+        {minor : VExpr} {argSpecs : List RecArgSpec} {minorArgs : List VExpr} :
+        VEnv.find? env recName =
+          some (.recursor recName recLp recTy numParams numIndices numMotives numMinors) →
+        VEnv.find? env ctorName =
+          some (.ctor ctorName ctorLp ctorTy indName cidx numParams numFields) →
+        recLs.length = recLp.length →
+        params.length = numParams →
+        motives.length = numMotives →
+        minors.length = numMinors →
+        indices.length = numIndices →
+        ctorParams.length = numParams →
+        fields.length = numFields →
+        minors[cidx]? = some minor →
+        evalRecArgSpecs
+          (VExpr.mkAppList (.const recName recLs) (params ++ motives ++ minors))
+          fields argSpecs = some minorArgs →
+        IsDefEq env lctx
+          (VExpr.mkAppList (.const recName recLs)
+            (params ++ motives ++ minors ++ indices ++
+              [VExpr.mkAppList (.const ctorName ctorLs) (ctorParams ++ fields)]))
+          (VExpr.mkAppList minor minorArgs)
+    | natLitZero {lctx : VLctx} {natZeroName : VName} {d : VDecl} :
+        VEnv.find? env natZeroName = some d →
+        d.lparams = [] →
+        IsDefEq env lctx (.litNat 0 0 0) (.const natZeroName [])
+    | natLitSucc {lctx : VLctx} {a : UInt32} {natSuccName : VName} {d : VDecl} :
+        VEnv.find? env natSuccName = some d →
+        d.lparams = [] →
+        a.toNat + 1 < 2 ^ 32 →
+        IsDefEq env lctx (.litNat (a + 1) 0 0) (.app (.const natSuccName []) (.litNat a 0 0))
+    | strLit {lctx : VLctx} {strOff : UInt32} {strMkName : VName} {charList : VExpr} {d : VDecl} :
+        VEnv.find? env strMkName = some d →
+        d.lparams = [] →
+        IsDefEq env lctx (.litStr strOff) (.app (.const strMkName []) charList)
 
   /-- Independent mathematical typing judgment `env ; lctx ⊢ e : ty`. -/
   inductive HasType (env : VEnv) : VLctx → VExpr → VExpr → Prop where
@@ -868,5 +983,101 @@ inductive ValidEnv : VEnv → Prop where
   | nil : ValidEnv []
   | cons {env : VEnv} {d : VDecl} :
       ValidEnv env → ValidDecl env d → ValidEnv (d :: env)
+
+-- =============================================================================
+-- 6. Strengthened Lean4Lean Parity Predicates (`Quot`, `Proj`, `Induct`/`Ctor`/`Rec`)
+-- =============================================================================
+
+/-- Canonical binary relation type `α → α → Prop` under binder `α` (`bvar 0`). -/
+def quotRelTy : VExpr :=
+  .forallE 0 (.bvar 0) (.forallE 0 (.bvar 1) (.sort .zero) 0) 0
+
+/-- Canonical type of `Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u`. -/
+def quotType (nU : VName) : VExpr :=
+  .forallE 0 (.sort (.param nU)) (.forallE 0 quotRelTy (.sort (.param nU)) 0) 1
+
+/-- Canonical type of `Quot.mk.{u} : {α : Sort u} → (r : α → α → Prop) → α → Quot.{u} α r`. -/
+def quotMkType (nQuot nU : VName) : VExpr :=
+  let q := VExpr.app (.app (.const nQuot [.param nU]) (.bvar 2)) (.bvar 1)
+  .forallE 0 (.sort (.param nU))
+    (.forallE 0 quotRelTy (.forallE 0 (.bvar 1) q 0) 0) 1
+
+/-- Canonical type of `Quot.lift.{u, v}` matching Lean 4's quotient axioms. -/
+def quotLiftType (nQuot nEq nU nV : VName) : VExpr :=
+  let cQuot := VExpr.const nQuot [.param nU]
+  let cEq   := VExpr.const nEq [.param nV]
+  let eqApp := VExpr.app (.app (.app cEq (.bvar 4)) (.app (.bvar 3) (.bvar 2)))
+                         (.app (.bvar 3) (.bvar 1))
+  let hTy   := VExpr.forallE 0 (.bvar 3)
+                 (.forallE 0 (.bvar 4)
+                   (.forallE 0 (.app (.app (.bvar 4) (.bvar 1)) (.bvar 0)) eqApp 0) 0) 0
+  let retTy := VExpr.forallE 0 (.app (.app cQuot (.bvar 4)) (.bvar 3)) (.bvar 3) 0
+  .forallE 0 (.sort (.param nU))
+    (.forallE 0 quotRelTy
+      (.forallE 0 (.sort (.param nV))
+        (.forallE 0 (.forallE 0 (.bvar 2) (.bvar 1) 0)
+          (.forallE 0 hTy retTy 0) 0) 1) 1) 1
+
+/-- Canonical type of `Quot.ind.{u}` matching Lean 4's quotient induction principle. -/
+def quotIndType (nQuot nMk nU : VName) : VExpr :=
+  let cQuot := VExpr.const nQuot [.param nU]
+  let cMk   := VExpr.const nMk [.param nU]
+  let hTy   := VExpr.forallE 0 (.bvar 2)
+                 (.app (.bvar 1) (.app (.app (.app cMk (.bvar 3)) (.bvar 2)) (.bvar 0))) 0
+  let retTy := VExpr.forallE 0 (.app (.app cQuot (.bvar 3)) (.bvar 2))
+                 (.app (.bvar 2) (.bvar 0)) 0
+  let motTy := VExpr.forallE 0 (.app (.app cQuot (.bvar 1)) (.bvar 0)) (.sort .zero) 0
+  .forallE 0 (.sort (.param nU))
+    (.forallE 0 quotRelTy
+      (.forallE 0 motTy (.forallE 0 hTy retTy 0) 1) 1) 1
+
+/-- Strengthened Lean4Lean validity for the 4 quotient declarations (`Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind`). -/
+def ValidQuotBlock (env : VEnv) (nQuot nMk nLift nInd nEq nU nV : VName) : Prop :=
+  nU ≠ nV ∧
+  (env.find? nEq).isSome ∧
+  let dQuot := VDecl.quot nQuot [nU] (quotType nU)
+  let dMk   := VDecl.quot nMk [nU] (quotMkType nQuot nU)
+  let dLift := VDecl.quot nLift [nU, nV] (quotLiftType nQuot nEq nU nV)
+  let dInd  := VDecl.quot nInd [nU] (quotIndType nQuot nMk nU)
+  ValidDecl env dQuot ∧
+  ValidDecl (dQuot :: env) dMk ∧
+  ValidDecl (dMk :: dQuot :: env) dLift ∧
+  ValidDecl (dLift :: dMk :: dQuot :: env) dInd
+
+/-- Lean 4 Prop-elimination soundness condition for structure projections:
+    if the structure type lives in `Prop` (`Sort 0`), the projected field must also live in `Prop`. -/
+def ValidProjPropElim (env : VEnv) (lctx : VLctx) (sTy fieldTy : VExpr) : Prop :=
+  HasType env lctx sTy (.sort .zero) → HasType env lctx fieldTy (.sort .zero)
+
+/-- Strengthened constructor field validity: every field domain is strictly positive in `indNames`
+    and its universe `u` is bounded by `indLvl` whenever `indLvl` is not `Prop` (`Sort 0`). -/
+inductive ValidCtorFields (env : VEnv) (indNames : List VName) (indName : VName) (indLvl : VLevel) :
+    VLctx → VExpr → Prop where
+  | result {lctx : VLctx} {ls : List VLevel} {args : List VExpr} :
+      (∀ a ∈ args, a.occursAnyConst indNames = false) →
+      ValidCtorFields env indNames indName indLvl lctx (VExpr.mkAppList (.const indName ls) args)
+  | field {lctx : VLctx} {n fid : VName} {dom body : VExpr} {bi : UInt32} {u : VLevel} :
+      HasType env lctx dom (.sort u) →
+      StrictlyPositive indNames dom →
+      (¬ indLvl.isEquiv .zero → indLvl.isGeq u) →
+      VLctx.find? lctx fid = none →
+      dom.occursFVar fid = false →
+      body.occursFVar fid = false →
+      ValidCtorFields env indNames indName indLvl
+        ({ fvarId := fid, type := dom, val? := none } :: lctx)
+        (body.instantiate1 (.fvar fid)) →
+      ValidCtorFields env indNames indName indLvl lctx (.forallE n dom body bi)
+
+/-- Strengthened Lean4Lean validity for an inductive type declaration and its constructors:
+    combines `ValidDecl`, strict positivity, and universe-level bounding (`u ≤ indLvl`). -/
+def ValidInductStrict (env : VEnv) (indName : VName) (lparams : List VName)
+    (indTy : VExpr) (indLvl : VLevel) (numParams numIndices : Nat)
+    (ctors : List (VName × VExpr × Nat)) : Prop :=
+  let dInd := VDecl.induct indName lparams indTy numParams numIndices
+  ValidDecl env dInd ∧
+  ∀ c ∈ ctors,
+    let (cName, cTy, nFields) := c
+    ValidDecl (dInd :: env) (.ctor cName lparams cTy indName 0 numParams nFields) ∧
+    ValidCtorFields (dInd :: env) [indName] indName indLvl [] cTy
 
 end Spec
