@@ -14,6 +14,9 @@ lean_lib Wasm where
 lean_lib Generated where
   globs := #[.submodules `Generated]
 
+lean_lib GeneratedVerify where
+  globs := #[.submodules `GeneratedVerify]
+
 lean_lib Kernel where
   roots := #[`Kernel]
 
