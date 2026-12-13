@@ -95,6 +95,14 @@ def whnfProjContInstrs : List Instr := [
   .br 0
 ]
 
+/-- Operational return-value predicate: calling `fidx` on `args` in `(m, g)` returns `ret`
+    without mutating `m` or `g`. -/
+def CallReturns1 (envM : ModuleEnv) (fidx : Nat) (m : ByteMem) (g : Nat → UInt32)
+    (args : List UInt32) (ret : UInt32) : Prop :=
+  ∀ (f : Nat) (locs : Nat → UInt32) (rest : List UInt32) (c : Control) (st' : ByteState),
+    byteEvalInstr envM f (.call fidx) ⟨locs, g, m, args ++ rest⟩ = .ok c st' →
+    c = .normal ∧ st' = ⟨locs, g, m, ret :: rest⟩
+
 /-- Environment bundle for `$whnf_eval` Continuation 1 (`PROJ`). -/
 structure WhnfProjEnv (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop where
   h5   : envM FuncId.stat_inc = some { numParams := 1, numResults := 0, rawBytes := rawBody_stat_inc }
@@ -104,9 +112,10 @@ structure WhnfProjEnv (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop wher
   h140 : envM FuncId.r2_decl_value = some spec_140
   h142 : envM FuncId.r2_decl_extra1 = some spec_142
   hEnvFind : ∀ {m : ByteMem} {g : Nat → UInt32} (_A : ArenaValid m g env lctx)
-    {nm did : UInt32} {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
-    (∀ (st1 : ByteState), st1 = ⟨locs, g, m, did :: rest⟩ → Wasm.Hoare.PWP envM is st1 Q) →
-    Wasm.Hoare.PWP envM (.call FuncId.env_find :: is) ⟨locs, g, m, nm :: rest⟩ Q
+    {nm did : UInt32}, CallReturns1 envM FuncId.env_find m g [nm] did →
+    ∀ {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
+      (∀ (st1 : ByteState), st1 = ⟨locs, g, m, did :: rest⟩ → Wasm.Hoare.PWP envM is st1 Q) →
+      Wasm.Hoare.PWP envM (.call FuncId.env_find :: is) ⟨locs, g, m, nm :: rest⟩ Q
 
 /--
   **Flagship Theorem (`whnf_proj_cont_pwp`)**:
@@ -128,6 +137,7 @@ theorem whnf_proj_cont_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     (hmCur : loc 36 = mCur) (hspRec : loc 34 = spRec)
     (hsname : loc 57 = sname) (hfidx : loc 58 = fieldIdx)
     (hmCurV : A.exprValid mCur) (hmCurD : A.denoteExpr mCur = .const ctorName ctorLs)
+    (hFind : CallReturns1 envM FuncId.env_find m g [m.read32 (exprAddr mCur + 4)] ctorDid)
     (hDidNe : ctorDid ≠ 0)
     (hCtor : DeclCtorLayout A ctorDid sname ctorName indLparams indTy ctorTy numParams numFields)
     (hSpa : SpaArgsLayout A spRec (g 9) args)
@@ -187,7 +197,7 @@ theorem whnf_proj_cont_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     · rintro st2 ⟨hstk2, hg2, hm2⟩ ret2 hret2
       rw [hstk2] at hret2; rw [hg2, hm2]
       dsimp only [takeResults] at hret2; cases hret2
-      refine P.hEnvFind A (did := ctorDid) ?_
+      refine P.hEnvFind A hFind ?_
       rintro _ rfl
       pwp_vcg
       · -- `ctorDid ≠ 0`
@@ -282,6 +292,7 @@ structure WhnfQuotEnv (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop wher
   hIsQuotMk : ∀ {m : ByteMem} {g : Nat → UInt32} (_A : ArenaValid m g env lctx)
     {nm : UInt32} {lpM : List VName} {tM : VExpr},
     VEnv.find? env nm = some (.quot nm lpM tM) →
+    CallReturns1 envM FuncId.r2_name_is_quot_mk m g [nm] 1 →
     ∀ {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
       Wasm.Hoare.PWP envM is ⟨locs, g, m, 1 :: rest⟩ Q →
       Wasm.Hoare.PWP envM (.call FuncId.r2_name_is_quot_mk :: is) ⟨locs, g, m, nm :: rest⟩ Q
@@ -315,6 +326,7 @@ theorem whnf_quot_cont_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     (hmCurV : A.exprValid mCur) (hmCurD : A.denoteExpr mCur = .const nMk [u])
     (hQuot : VEnv.find? env nQuot = some (.quot nQuot lpQ tQ))
     (hMk   : VEnv.find? env nMk   = some (.quot nMk   lpM tM))
+    (hIsMk : CallReturns1 envM FuncId.r2_name_is_quot_mk m g [nMk] 1)
     (hLift : VEnv.find? env nLift = some (.quot nLift lpL tL))
     (hfV : A.exprValid (m.read32 (spRec - 16))) (hfD : A.denoteExpr (m.read32 (spRec - 16)) = f)
     (haV : A.exprValid (m.read32 (spMajorEnd - 12))) (haD : A.denoteExpr (m.read32 (spMajorEnd - 12)) = a) :
@@ -348,7 +360,7 @@ theorem whnf_quot_cont_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     · rintro st2 ⟨hstk2, hg2, hm2⟩ ret2 hret2
       rw [hstk2, hnmEq] at hret2; rw [hg2, hm2]
       dsimp only [takeResults] at hret2; cases hret2
-      refine Qenv.hIsQuotMk A hMk ?_
+      refine Qenv.hIsQuotMk A hMk hIsMk ?_
       pwp_vcg
       rw [hspRec, hspEnd]
       refine Qenv.hMkApp A hfV haV ?_
@@ -404,45 +416,34 @@ structure WhnfIotaEnv (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop wher
   h123 : envM FuncId.r2_expr_tag = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag }
   h124 : envM FuncId.r2_expr_a = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_a }
   hFindRule : ∀ {m : ByteMem} {g : Nat → UInt32} (_A : ArenaValid m g env lctx)
-    {rulesOff numRules ctorName rAddr : UInt32}
-    {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
-    Wasm.Hoare.PWP envM is ⟨locs, g, m, rAddr :: rest⟩ Q →
-    Wasm.Hoare.PWP envM (.call FuncId.r2_rec_find_rule :: is)
-      ⟨locs, g, m, ctorName :: 0 :: numRules :: rulesOff :: rest⟩ Q
+    {rulesOff numRules ctorName rAddr : UInt32},
+    CallReturns1 envM FuncId.r2_rec_find_rule m g [ctorName, 0, numRules, rulesOff] rAddr →
+    ∀ {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
+      Wasm.Hoare.PWP envM is ⟨locs, g, m, rAddr :: rest⟩ Q →
+      Wasm.Hoare.PWP envM (.call FuncId.r2_rec_find_rule :: is)
+        ⟨locs, g, m, ctorName :: 0 :: numRules :: rulesOff :: rest⟩ Q
 
 /-- Iota reduction lifted across any trailing arguments `extraArgs` beyond the major premise. -/
 theorem isDefEq_iota_app_spine {env : VEnv} {lctx : VLctx}
-    {recName ctorName indName : VName}
-    {recLp ctorLp : List VName} {recTy ctorTy : VExpr}
-    {numParams numIndices numMotives numMinors cidx numFields : Nat}
-    {recLs ctorLs : List VLevel}
+    {recName ctorName indName : VName} {recLp ctorLp : List VName} {recTy ctorTy : VExpr}
+    {numParams numIndices numMotives numMinors cidx numFields : Nat} {recLs ctorLs : List VLevel}
     {params motives minors indices ctorParams fields extraArgs : List VExpr}
     {minor : VExpr} {argSpecs : List RecArgSpec} {minorArgs : List VExpr}
-    (hrec : VEnv.find? env recName =
-      some (.recursor recName recLp recTy numParams numIndices numMotives numMinors))
-    (hctor : VEnv.find? env ctorName =
-      some (.ctor ctorName ctorLp ctorTy indName cidx numParams numFields))
-    (hrecLs : recLs.length = recLp.length)
-    (hparams : params.length = numParams)
-    (hmotives : motives.length = numMotives)
-    (hminors : minors.length = numMinors)
-    (hindices : indices.length = numIndices)
-    (hctorParams : ctorParams.length = numParams)
-    (hfields : fields.length = numFields)
-    (hminor : minors[cidx]? = some minor)
-    (heval : evalRecArgSpecs
-      (VExpr.mkAppList (.const recName recLs) (params ++ motives ++ minors))
+    (hrec : VEnv.find? env recName = some (.recursor recName recLp recTy numParams numIndices numMotives numMinors))
+    (hctor : VEnv.find? env ctorName = some (.ctor ctorName ctorLp ctorTy indName cidx numParams numFields))
+    (hrecLs : recLs.length = recLp.length) (hparams : params.length = numParams)
+    (hmotives : motives.length = numMotives) (hminors : minors.length = numMinors)
+    (hindices : indices.length = numIndices) (hctorParams : ctorParams.length = numParams)
+    (hfields : fields.length = numFields) (hminor : minors[cidx]? = some minor)
+    (heval : evalRecArgSpecs (VExpr.mkAppList (.const recName recLs) (params ++ motives ++ minors))
       fields argSpecs = some minorArgs) :
     Spec.IsDefEq env lctx
-      (VExpr.mkAppList
-        (VExpr.mkAppList (.const recName recLs)
-          (params ++ motives ++ minors ++ indices ++
-            [VExpr.mkAppList (.const ctorName ctorLs) (ctorParams ++ fields)]))
+      (VExpr.mkAppList (VExpr.mkAppList (.const recName recLs)
+        (params ++ motives ++ minors ++ indices ++ [VExpr.mkAppList (.const ctorName ctorLs) (ctorParams ++ fields)]))
         extraArgs)
       (VExpr.mkAppList (VExpr.mkAppList minor minorArgs) extraArgs) :=
   isDefEq_mkAppList_head
-    (Spec.IsDefEq.iota hrec hctor hrecLs hparams hmotives hminors hindices
-      hctorParams hfields hminor heval)
+    (Spec.IsDefEq.iota hrec hctor hrecLs hparams hmotives hminors hindices hctorParams hfields hminor heval)
     extraArgs
 
 /--
@@ -465,6 +466,7 @@ theorem whnf_iota_match_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     {minor : VExpr} {argSpecs : List RecArgSpec} {minorArgs : List VExpr}
     (hmCur : loc 36 = mCur) (hmCurV : A.exprValid mCur)
     (hmCurD : A.denoteExpr mCur = .const ctorName ctorLs)
+    (hRule : CallReturns1 envM FuncId.r2_rec_find_rule m g [m.read32 (exprAddr mCur + 4), 0, loc 39, loc 38] rAddr)
     (hrAddrNe : rAddr ≠ 0)
     (hnfieldsEq : m.read32 (rAddr + 4) = UInt32.ofNat numFields)
     (hmnargsGe : (loc 37).toNat ≥ numFields) (hnfieldsBd : numFields < 2 ^ 32)
@@ -516,7 +518,7 @@ theorem whnf_iota_match_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     · rintro st2 ⟨hstk2, hg2, hm2⟩ ret2 hret2
       rw [hstk2] at hret2; rw [hg2, hm2]
       dsimp only [takeResults] at hret2; cases hret2
-      refine I.hFindRule A (rAddr := rAddr) ?_
+      refine I.hFindRule A hRule ?_
       pwp_vcg
       · -- `rAddr ≠ 0` and `m_nargs ≥ r_nfields` -> `matched := 1`
         exact ⟨hnfieldsEq, Spec.IsDefEq.iota hrec hctor hrecLs hparams hmotives hminors hindices

@@ -13,6 +13,7 @@
 .equ INFER_CACHE,       0x36000000
 .equ INFER_SET_MASK,    0x1FFF      # 8,192 sets * 2 ways * 16B = 256 KiB (L2/L3-resident!)
 .equ SUBST_CACHE,       0x38000000
+.equ LCTX_GEN_TABLE,    0x39C00000
 .equ LCTX_ARENA,        0x39000000
 
 .equ EXPR_BVAR,         0
@@ -277,24 +278,23 @@ infer_type_core:
     mov     eax, [r15 + rax + LCTX_ARENA]               # lctx[fvar_id].type
     ret
 .Lit_slow_entry:
-    push    rbp
-    mov     rbp, rsp
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 48
-    mov     r12d, edi                                   # e
-    mov     [rbp - 52], esi                             # infer_only (0=check, 1=infer_only)
-
-    # InferType cache lookup:
-    # Hash by (gen, e) ONLY (not infer_only), store (gen << 1) | infer_only at +0.
-    # An infer_only=0 (checked) entry satisfies BOTH infer_only=0 and infer_only=1!
-    mov     edi, r12d
-    call    ctx_for
-    mov     ecx, eax
-.Lit_gen_ok:
-    imul    eax, r12d, 0x9E3779B9
+    # Frameless INFER_CACHE lookup BEFORE pushing any callee-saved regs!
+    # Invariant: edi = e, esi = infer_only (0 or 1), r8 = e << 4. Preserves edi, esi, r8.
+    xor     ecx, ecx
+    mov     r9d, [rip + g_lctx_sp]
+    test    r9d, r9d
+    jz      .Lit_fr_cg_ok
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]   # small_max_fvar
+    test    eax, eax
+    jz      .Lit_fr_cg_ok
+    cmp     eax, 255
+    je      .Lit_fr_cg_cold
+.Lit_fr_cg_have:
+    cmp     eax, r9d
+    ja      .Lit_fr_cg_cur
+    mov     ecx, [r15 + rax * 4 + LCTX_GEN_TABLE]
+.Lit_fr_cg_ok:
+    imul    eax, edi, 0x9E3779B9
     imul    edx, ecx, 0x85EBCA6B
     xor     eax, edx
     mov     edx, eax
@@ -306,63 +306,60 @@ infer_type_core:
     shl     r10d, 1
     mov     r11d, [rip + g_trans_epoch]
     lea     r11d, [r11d * 2 + 1]
-    # Branchless cmov 2-way INFER_CACHE lookup (Lab 4 Exp C)
-    xor     ebx, ebx                    # res = 0
+    lea     r9d, [rcx + rcx]                            # (gen << 1) | 0
     # Way 0
-    xor     edi, edi
-    xor     r8d, r8d
+    cmp     [r15 + rax + INFER_CACHE + 4], edi
+    jne     .Lit_fr_w1
+    mov     edx, [r15 + rax + INFER_CACHE]
+    xor     edx, r9d
+    cmp     edx, esi                                    # stored_gen == ecx && stored_infer_only <= esi
+    ja      .Lit_fr_w1
     mov     edx, [r15 + rax + INFER_CACHE + 12]
     cmp     edx, r10d
-    sete    dil
+    je      .Lit_fr_hit0
     cmp     edx, r11d
-    sete    r8b
-    or      edi, r8d
-    cmp     [r15 + rax + INFER_CACHE + 4], r12d
-    sete    r8b
-    and     edi, r8d
-    mov     edx, [r15 + rax + INFER_CACHE]
-    mov     r9d, edx
-    shr     r9d, 1
-    cmp     r9d, ecx
-    sete    r8b
-    and     edi, r8d
-    and     edx, 1
+    je      .Lit_fr_hit0
+.Lit_fr_w1:
+    cmp     [r15 + rax + INFER_CACHE + 20], edi
+    jne     .Lit_fr_miss
+    mov     edx, [r15 + rax + INFER_CACHE + 16]
+    xor     edx, r9d
     cmp     edx, esi
-    setbe   r8b
-    and     edi, r8d
-    cmovnz  ebx, [r15 + rax + INFER_CACHE + 8]
-    # Way 1
-    xor     edi, edi
-    xor     r8d, r8d
+    ja      .Lit_fr_miss
     mov     edx, [r15 + rax + INFER_CACHE + 28]
     cmp     edx, r10d
-    sete    dil
+    je      .Lit_fr_hit1
     cmp     edx, r11d
-    sete    r8b
-    or      edi, r8d
-    cmp     [r15 + rax + INFER_CACHE + 20], r12d
-    sete    r8b
-    and     edi, r8d
-    mov     edx, [r15 + rax + INFER_CACHE + 16]
-    mov     r9d, edx
-    shr     r9d, 1
-    cmp     r9d, ecx
-    sete    r8b
-    and     edi, r8d
-    and     edx, 1
-    cmp     edx, esi
-    setbe   r8b
-    and     edi, r8d
-    cmovnz  ebx, [r15 + rax + INFER_CACHE + 24]
-    test    ebx, ebx
-    jz      .Lit_miss
-    mov     eax, ebx
-    jmp     .Lit_ret_nocache
+    je      .Lit_fr_hit1
+    jmp     .Lit_fr_miss
+.Lit_fr_hit0:
+    mov     eax, [r15 + rax + INFER_CACHE + 8]
+    ret
+.Lit_fr_hit1:
+    mov     eax, [r15 + rax + INFER_CACHE + 24]
+    ret
+.Lit_fr_cg_cold:
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 8]
+    shr     eax, 2
+    jmp     .Lit_fr_cg_have
+.Lit_fr_cg_cur:
+    mov     ecx, [rip + g_lctx_gen]
+    jmp     .Lit_fr_cg_ok
+
+.Lit_fr_miss:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    mov     r12d, edi                                   # e
+    mov     [rbp - 52], esi                             # infer_only (0=check, 1=infer_only)
 
 .Lit_miss:
-    mov     r8, r12
-    shl     r8, 4
-    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
+    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]     # r8 is already e << 4!
 
     # Hot-tag peeled dispatch (Lab 4 Exp E: APP/CONST = ~80% of Mathlib nodes!)
     cmp     eax, EXPR_APP
@@ -501,56 +498,38 @@ infer_type_core:
     xor     eax, esi
     and     eax, INFER_SET_MASK
     shl     eax, 5
-    # Branchless cmov 2-way INFER_CACHE probe for intermediate App prefix
-    xor     r14d, r14d
-    # Way 0
-    xor     edi, edi
-    xor     r9d, r9d
+    # Fast 2-way INFER_CACHE probe for intermediate App prefix (4-insn miss!)
+    lea     edi, [rcx + rcx]
+    cmp     [r15 + rax + INFER_CACHE + 4], ebx
+    jne     .Lit_app_sp_w1
+    mov     esi, [r15 + rax + INFER_CACHE]
+    xor     esi, edi
+    cmp     esi, r13d
+    ja      .Lit_app_sp_w1
     mov     esi, [r15 + rax + INFER_CACHE + 12]
     cmp     esi, r10d
-    sete    dil
+    je      .Lit_app_sp_h0
     cmp     esi, r11d
-    sete    r9b
-    or      edi, r9d
-    cmp     [r15 + rax + INFER_CACHE + 4], ebx
-    sete    r9b
-    and     edi, r9d
-    mov     esi, [r15 + rax + INFER_CACHE]
-    mov     r9d, esi
-    and     r9d, 1
-    cmp     r9d, r13d
-    setbe   r9b
-    and     edi, r9d
-    shr     esi, 1
-    cmp     esi, ecx
-    sete    r9b
-    and     edi, r9d
-    cmovnz  r14d, [r15 + rax + INFER_CACHE + 8]
-    # Way 1
-    xor     edi, edi
-    xor     r9d, r9d
+    je      .Lit_app_sp_h0
+.Lit_app_sp_w1:
+    cmp     [r15 + rax + INFER_CACHE + 20], ebx
+    jne     .Lit_app_sp_push
+    mov     esi, [r15 + rax + INFER_CACHE + 16]
+    xor     esi, edi
+    cmp     esi, r13d
+    ja      .Lit_app_sp_push
     mov     esi, [r15 + rax + INFER_CACHE + 28]
     cmp     esi, r10d
-    sete    dil
+    je      .Lit_app_sp_h1
     cmp     esi, r11d
-    sete    r9b
-    or      edi, r9d
-    cmp     [r15 + rax + INFER_CACHE + 20], ebx
-    sete    r9b
-    and     edi, r9d
-    mov     esi, [r15 + rax + INFER_CACHE + 16]
-    mov     r9d, esi
-    and     r9d, 1
-    cmp     r9d, r13d
-    setbe   r9b
-    and     edi, r9d
-    shr     esi, 1
-    cmp     esi, ecx
-    sete    r9b
-    and     edi, r9d
-    cmovnz  r14d, [r15 + rax + INFER_CACHE + 24]
-    test    r14d, r14d
-    jnz     .Lit_app_sp_done
+    je      .Lit_app_sp_h1
+    jmp     .Lit_app_sp_push
+.Lit_app_sp_h0:
+    mov     r14d, [r15 + rax + INFER_CACHE + 8]
+    jmp     .Lit_app_sp_done
+.Lit_app_sp_h1:
+    mov     r14d, [r15 + rax + INFER_CACHE + 24]
+    jmp     .Lit_app_sp_done
 .Lit_app_sp_push:
     mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # arg
     mov     [rsp + rdx * 4], eax
@@ -3394,6 +3373,7 @@ par_verify_decl:
 
 .Lpvd_chk_pair:
     # Bidirectional fused (Lam, ForallE) declaration verification
+    mov     ebx, [rip + g_expr_cnt]                     # expr_cnt before this decl
     mov     edi, r13d                                   # val
     mov     esi, r12d                                   # type
     xor     edx, edx
@@ -3414,6 +3394,22 @@ par_verify_decl:
     lea     edx, [ecx + 8192]
     cmp     dword ptr [rip + g_trans_app_mask], 0xFFFF
     jbe     .Lpvd_chk_thresh
+    # Heavy mode active: keep WHNF_CONST_CACHE + L2 warm ONLY during streaks of heavy decls!
+    # A heavy decl (delta >= 8192) refreshes grace = 4; after 4 small decls, reclaim immediately
+    # so isolated heavy Mathlib decls never poison subsequent normal decls!
+    mov     esi, eax
+    sub     esi, ebx
+    cmp     esi, 2048
+    jb      .Lpvd_dec_grace
+    mov     dword ptr [rip + pvd_heavy_grace], 6
+    jmp     .Lpvd_use_heavy
+.Lpvd_dec_grace:
+    mov     esi, [rip + pvd_heavy_grace]
+    test    esi, esi
+    jz      .Lpvd_chk_thresh
+    dec     esi
+    mov     [rip + pvd_heavy_grace], esi
+.Lpvd_use_heavy:
     lea     edx, [ecx + 2097152]                        # heavy rfl decls (>32K Apps): keep WHNF_CONST_CACHE + L2 warm!
 .Lpvd_chk_thresh:
     cmp     eax, edx
@@ -3426,6 +3422,7 @@ par_verify_decl:
     cmp     eax, edx
     jbe     .Lpvd_ok
 .Lpvd_reclaim:
+    mov     dword ptr [rip + pvd_heavy_grace], 0
     mov     edi, ecx
     call    expr_reclaim_fast
     mov     eax, [rip + g_par_base_aux_ptr]
@@ -3630,3 +3627,7 @@ inst_eq_closed_rec:
     mov     edi, [r15 + r9 + EXPR_ARENA + 4]
     mov     r8d, [r15 + r10 + EXPR_ARENA + 4]
     jmp     inst_eq_closed_rec
+
+.section .bss
+.align 4
+pvd_heavy_grace:    .long 0

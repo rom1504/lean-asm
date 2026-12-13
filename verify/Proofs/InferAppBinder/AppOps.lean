@@ -73,11 +73,18 @@ structure AppOps (env : ModuleEnv) (envV : VEnv) (lctx : VLctx) where
       spec.numParams = 3 ∧ spec.numResults = 0 ∧
       PWP env body.instrs ⟨initLocals [a, b, c], g, m, []⟩
         (fun cc st1 => (cc = .normal ∨ cc = .ret) → st1.stack = [])
-  statInc_pwp : ∀ (m : ByteMem) (g : Nat → UInt32) (idx : UInt32),
+  statInc_pwp : ∀ {m g} (A : ArenaValid m g envV lctx), inv A → ∀ (idx : UInt32),
+    0x18 ≤ idx.toNat ∧ idx.toNat + 4 ≤ 0x2C →
     ∃ spec body, env FuncId.stat_inc = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
       spec.numParams = 1 ∧ spec.numResults = 0 ∧
       PWP env body.instrs ⟨initLocals [idx], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → st1.stack = [] ∧ st1.mem = m ∧ st1.globals = g)
+        (fun cc st1 => (cc = .normal ∨ cc = .ret) →
+          st1.stack = [] ∧ st1.globals = g ∧
+          st1.mem.sizeBytes = m.sizeBytes ∧
+          (∀ a : UInt32, (a.toNat < idx.toNat ∨ idx.toNat + 4 ≤ a.toNat) →
+            st1.mem.read8 a = m.read8 a) ∧
+          ∃ A1 : ArenaValid st1.mem st1.globals envV lctx,
+            ArenaMono A A1 ∧ inv A1)
   r2CtxGet_pwp : ∀ (m : ByteMem) (g : Nat → UInt32),
     ∃ spec body, env FuncId.r2_ctx_get = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
       spec.numParams = 0 ∧ spec.numResults = 1 ∧
@@ -307,6 +314,31 @@ theorem FramesValid.of_mono_slice {m m' : ByteMem} {g g' : Nat → UInt32} {envV
       ((hR 4 (by decide)).trans hr4) ((hR 8 (by decide)).trans hr8)
       ((hR 12 (by decide)).trans hr12) ((hR 16 (by decide)).trans hr16)
       ((hR 20 (by decide)).trans hr20) ((hR 24 (by decide)).trans hr24)
+
+/-- `FramesValid` is preserved by `ArenaMono` + Work Stack B agreement `[0x3B000000, 0x3C000000)`. -/
+theorem FramesValid.of_mono_wsB {m m' : ByteMem} {g g' : Nat → UInt32} {envV : VEnv} {lctx : VLctx}
+    {A : ArenaValid m g envV lctx} {A' : ArenaValid m' g' envV lctx}
+    (hMono : ArenaMono A A')
+    {origRoot spBase spTop curRoot : UInt32} {frames : List AppFrame}
+    (hWsB : memSliceAgree m m' 0x3B000000 0x3C000000)
+    (hF : FramesValid A origRoot spBase frames spTop curRoot) :
+    FramesValid A' origRoot spBase frames spTop curRoot := by
+  have hBaseGe : frames ≠ [] → 0x3B000000 ≤ spBase.toNat ∧ spTop.toNat ≤ 0x3C000000 := by
+    induction hF with
+    | nil => intro h; exact absurd rfl h
+    | @cons fr rest _ hRest hLo hHi _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ih =>
+      intro _
+      have hfr := fr.frPtr_toNat (by omega)
+      have hTop : (fr.frPtr + 28).toNat = fr.spArgs.toNat + fr.argc.toNat * 4 + 28 := by
+        rw [UInt32.toNat_add, hfr]; have h28 : (28 : UInt32).toNat = 28 := rfl; rw [h28]; omega
+      cases rest with
+      | nil => cases hRest; exact ⟨hLo, by omega⟩
+      | cons _ _ => exact ⟨(ih (List.cons_ne_nil _ _)).1, by omega⟩
+  cases frames with
+  | nil => cases hF; exact .nil
+  | cons fr rest =>
+    obtain ⟨h1, h2⟩ := hBaseGe (List.cons_ne_nil _ _)
+    exact hF.of_mono_slice hMono (fun x hx1 hx2 => hWsB x (by omega) (by omega))
 
 /-- Outer `$enter_root` loop invariant for `$chk_infer_app` (func 234). -/
 def AppOuterInv {env : ModuleEnv} {envV : VEnv} {lctx : VLctx}

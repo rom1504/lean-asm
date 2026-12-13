@@ -569,7 +569,12 @@
     (local.set $base_aux (global.get $g_par_base_aux_ptr))
     (if (i32.ne (local.get $base) (i32.const 0))
       (then
-        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 12288)))
+        (local.set $reclaim_lim
+          (i32.add (local.get $base)
+            (select (i32.const 1048576) (i32.const 12288)
+              (i32.and
+                (i32.lt_u (local.get $base) (i32.const 0x02E00000))
+                (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF))))))
         (if (i32.lt_u (local.get $base) (i32.const 0x015FFFF0))
           (then
             (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x015F0000))
@@ -591,7 +596,10 @@
             )
           )
         )
-        (local.set $aux_lim (i32.add (local.get $base_aux) (i32.const 0x00200000)))
+        (local.set $aux_lim
+          (i32.add (local.get $base_aux)
+            (select (i32.const 0x01000000) (i32.const 0x00200000)
+              (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF)))))
         (if (i32.gt_u (local.get $aux_lim) (i32.const 0x61E00000))
           (then (local.set $aux_lim (i32.const 0x61E00000)))
         )

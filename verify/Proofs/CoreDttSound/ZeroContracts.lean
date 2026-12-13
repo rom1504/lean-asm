@@ -1,5 +1,6 @@
 import Proofs.CoreDttSound.TypedExec
 import Proofs.CoreDttSound.InferLet
+import Proofs.CoreDttSound.RecursionKnot
 import Proofs.InferAppBinder
 import Proofs.WhnfDefEqSound
 import VerticalSoundnessF3
@@ -360,7 +361,7 @@ theorem chk_add_decl_allKernelEnv_mono_sound
       A.exprValid valE ∧ IsMonoF3Expr (A.denoteExpr valE) ∧
       InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
       ((A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6))
-    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x3C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
     (hAuxDisjExpr : AuxDisjExpr A)
     (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
       let did' := m.read32 (envHtAddr slot)
@@ -384,7 +385,40 @@ theorem chk_add_decl_allKernelEnv_mono_sound
       (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) :=
   chk_add_decl_f3_mono_sound subEnv_verticalEnvCore_allKernelEnv
     (allKernelEnv_f3MonoContractsFor ops) A hkind hnameLt hgInit hclean60
-    htV htF3 htReady htNoLp hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
-    hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
+    htV htF3 htReady htNoLp hvInfo (hlpBuf.imp id (fun ⟨h1, h2⟩ => ⟨by omega, h2⟩))
+    hAuxDisjExpr hAuxDisjDecl hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
+
+-- =============================================================================
+-- 4. Wave 26 Core DTT Mutual-Recursion Knot Wiring on `allKernelEnv`
+-- =============================================================================
+
+/-- **Wave 26 Flagship (`allKernelEnv_core_dtt_knot_unbounded`)**:
+    Given only the 7 non-wrapper single-step body transformers `CoreDttKnotStepContracts env Inv`,
+    simultaneously closes the 16-function Core DTT mutual-recursion knot on real
+    `Generated.All.allKernelEnv` for ALL fuels `n : Nat` and extracts arbitrary-fuel
+    `byteExecRaw` soundness for `$infer_type` (244), `$is_def_eq_types` (204), and `$whnf` (187)
+    under monotone `KnotFrame A A'` (allowing `[0, 0x2C)` stat & `[56, 60)` budget writes). -/
+theorem allKernelEnv_core_dtt_knot_unbounded {env : VEnv} {Inv : KnotInv env}
+    (S : CoreDttKnotStepContracts env Inv) :
+    (∀ n : Nat, CoreDttKnotState env Inv n) ∧
+    (∀ {f m m' g g' lctx} (A : ArenaValid m g env lctx), Inv A → ∀ {e ty},
+      A.exprValid e → InferReady g (A.denoteExpr e) → ty ≠ 0 →
+      byteExecRaw allKernelEnv f spec_244.rawBytes [e] g m = some ([ty], g', m') →
+      ∃ A' : ArenaValid m' g' env lctx,
+        KnotFrame A A' ∧ Inv A' ∧ A'.exprValid ty ∧ Spec.HasType env lctx (A.denoteExpr e) (A'.denoteExpr ty)) ∧
+    (∀ {f m m' g g' lctx} (A : ArenaValid m g env lctx), Inv A → ∀ {e1 e2 r},
+      A.exprValid e1 → A.exprValid e2 → r ≠ 0 →
+      byteExecRaw allKernelEnv f spec_204.rawBytes [e1, e2] g m = some ([r], g', m') →
+      ∃ A' : ArenaValid m' g' env lctx,
+        KnotFrame A A' ∧ Inv A' ∧ Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)) ∧
+    (∀ {f m m' g g' lctx} (A : ArenaValid m g env lctx), Inv A → ∀ {e w},
+      A.exprValid e → w ≠ 0 →
+      byteExecRaw allKernelEnv f spec_187.rawBytes [e] g m = some ([w], g', m') →
+      ∃ A' : ArenaValid m' g' env lctx,
+        KnotFrame A A' ∧ Inv A' ∧ A'.exprValid w ∧ Spec.IsDefEq env lctx (A.denoteExpr e) (A'.denoteExpr w)) :=
+  ⟨core_dtt_mutual_recursion_knot S,
+   allKernelEnv_infer_type_knot_sound S,
+   allKernelEnv_is_def_eq_types_knot_sound S,
+   allKernelEnv_whnf_knot_sound S⟩
 
 end Proofs.CoreDttSound

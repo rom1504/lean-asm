@@ -27,17 +27,10 @@ theorem pwp_call_of_decode_elim {envM : ModuleEnv} {fidx : Nat} {spec : FuncSpec
   cases hdec : Decode.decodeBody spec.rawBytes with
   | none => cases fuel with | zero => cases hev | succ f => cases f with | zero => cases hev | succ _ => simp only [byteEvalInstrs, byteEvalInstr, henv, hdec] at hev; cases hev
   | some body => have hEq := hdecElim body hdec; subst hEq; exact pwp_call henv hdec hpop hcallee hcont fuel c st' hev
-
-theorem pwp_callIndirect_none {envM : ModuleEnv} {typeIdx tableIdx : Nat} {slot : UInt32} {is : List Instr}
-    {locals globals : Nat → UInt32} {mem : ByteMem} {rest : List UInt32} {Q : CtrlPred} (hnone : envM (tableSlotKey tableIdx slot.toNat) = none) :
-    PWP envM (.callIndirect typeIdx tableIdx :: is) ⟨locals, globals, mem, slot :: rest⟩ Q := by
-  intro fuel c st' hev; cases fuel with | zero => cases hev | succ f => cases f with | zero => cases hev | succ _ => simp only [byteEvalInstrs, byteEvalInstr, hnone] at hev; cases hev
-
 theorem decodeInstrs_end_0b {f : Nat} {r : List Instr} (h : Decode.decodeInstrs [0x0b] f = some (r, 0x0b, [])) : r = [] := by
   cases f with | zero => simp [Decode.decodeInstrs] at h | succ _ =>
     simp only [Decode.decodeInstrs] at h; have h0b : ((0x0b : UInt8) == 0x0b || (0x0b : UInt8) == 0x05) = true := by decide
     rw [h0b] at h; simp only [↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h; exact h.1.symm
-
 set_option maxRecDepth 16384 in
 /-- Exact kernel-verified decode theorem for `$r2_is_def_eq_core` (`spec_202`, 1,098 bytes). -/
 theorem decode_r2_is_def_eq_core {body : FuncBody} (hdec : Decode.decodeBody spec_202.rawBytes = some body) :
@@ -58,7 +51,6 @@ theorem decode_r2_is_def_eq_core {body : FuncBody} (hdec : Decode.decodeBody spe
       (body_r2_is_def_eq_core.instrs.extract 105 109 ++ [])))) = body_r2_is_def_eq_core.instrs := rfl
   have hin : body.instrs = body_r2_is_def_eq_core.instrs := by rw [h1, h2, h3, h4, h5, hr5, hall]
   cases body; change FuncBody.mk _ _ = FuncBody.mk 14 body_r2_is_def_eq_core.instrs; simp only [FuncBody.mk.injEq]; exact ⟨hnl, hin⟩
-
 -- 2. Real Bytecode Environment & Candid Callee Contracts for `spec_202`
 /-- Purely syntactic Wasm32 bytecode environment for `$r2_is_def_eq_core` (`spec_202`). -/
 structure RealDefEqCoreBytecodeEnv (envM : ModuleEnv) : Prop where
@@ -71,7 +63,7 @@ structure RealDefEqCoreBytecodeEnv (envM : ModuleEnv) : Prop where
   h202 : envM FuncId.r2_is_def_eq_core = some spec_202
   h203 : envM FuncId.is_def_eq = some spec_203
   h204 : envM FuncId.is_def_eq_types = some spec_204
-  hTab0 : envM (tableSlotKey 0 0) = none
+  hTab0 : envM (tableSlotKey 0 0) = some spec_nbe_try_def_eq
 set_option maxRecDepth 8192 in
 /-- **Zero-Axiom Mechanical Satisfiability**: `allKernelEnv` satisfies `RealDefEqCoreBytecodeEnv` by `rfl`. -/
 theorem allKernelEnv_satisfies_realDefEqCoreBytecodeEnv : RealDefEqCoreBytecodeEnv allKernelEnv where
@@ -89,22 +81,18 @@ theorem defEqStateExt_refl {env lctx} {Inv : ∀ {m g}, ArenaValid m g env lctx 
 theorem defEqStateExt_trans {env lctx} {Inv : ∀ {m g}, ArenaValid m g env lctx → Prop} {m1 m2 m3 g1 g2 g3} {A1 : ArenaValid m1 g1 env lctx} {A2 : ArenaValid m2 g2 env lctx} {A3 : ArenaValid m3 g3 env lctx}
     (h12 : DefEqStateExt Inv A1 A2) (h23 : DefEqStateExt Inv A2 A3) : DefEqStateExt Inv A1 A3 :=
   ⟨h23.1, h23.2.1.trans h12.2.1, fun x hx => let ⟨h2, hd2⟩ := h12.2.2 x hx; let ⟨h3, hd3⟩ := h23.2.2 x h2; ⟨h3, hd3.trans hd2⟩⟩
-
 abbrev DefEqBinSpec (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) (Inv : ∀ {m g}, ArenaValid m g env lctx → Prop) (fid : Nat) : Prop :=
   ∀ {m g} (A : ArenaValid m g env lctx), Inv A → ∀ {e1 e2} (_ : A.exprValid e1) (_ : A.exprValid e2) {locs rest is Q},
     (∀ m' g' (A' : ArenaValid m' g' env lctx) r, DefEqStateExt Inv A A' → (r ≠ 0 → Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)) →
       PWP envM is ⟨locs, g', m', r :: rest⟩ Q) → PWP envM (.call fid :: is) ⟨locs, g, m, e2 :: e1 :: rest⟩ Q
-
 abbrev DefEqBin3Spec (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) (Inv : ∀ {m g}, ArenaValid m g env lctx → Prop) (fid : Nat) : Prop :=
   ∀ {m g} (A : ArenaValid m g env lctx), Inv A → ∀ {e1 e2 a3} (_ : A.exprValid e1) (_ : A.exprValid e2) {locs rest is Q},
     (∀ m' g' (A' : ArenaValid m' g' env lctx) r, DefEqStateExt Inv A A' → (r ≠ 0 → Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)) →
       PWP envM is ⟨locs, g', m', r :: rest⟩ Q) → PWP envM (.call fid :: is) ⟨locs, g, m, a3 :: e2 :: e1 :: rest⟩ Q
-
 abbrev DefEqPure1Spec (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) (Inv : ∀ {m g}, ArenaValid m g env lctx → Prop) (fid : Nat) : Prop :=
   ∀ {m g} (A : ArenaValid m g env lctx), Inv A → ∀ {a0} {locs rest is Q},
     (∀ m' g' (A' : ArenaValid m' g' env lctx) r, DefEqStateExt Inv A A' → PWP envM is ⟨locs, g', m', r :: rest⟩ Q) →
     PWP envM (.call fid :: is) ⟨locs, g, m, a0 :: rest⟩ Q
-
 /-- Candid, explicitly itemized callee `PWP` contracts for `$r2_is_def_eq_core` (`spec_202`). -/
 structure RealDefEqCoreCallees (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) (Inv : ∀ {m g}, ArenaValid m g env lctx → Prop) : Prop where
   hBudget56 : ∀ {m m' g} (A : ArenaValid m g env lctx), Inv A → m'.sizeBytes = m.sizeBytes →
@@ -146,15 +134,16 @@ structure RealDefEqCoreCallees (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) (I
   hLitStr    : DefEqBinSpec envM env lctx Inv FuncId.r2_def_eq_lit_str
   hStructEta : DefEqBinSpec envM env lctx Inv FuncId.r2_try_struct_eta
   hUnit      : DefEqBinSpec envM env lctx Inv FuncId.r2_try_def_eq_unit
+  hNbeTryDefEq : ∀ {m g} (A : ArenaValid m g env lctx), Inv A → ∀ {e1 e2} (_ : A.exprValid e1) (_ : A.exprValid e2) {locs rest is Q},
+    (∀ m' g' (A' : ArenaValid m' g' env lctx) r, DefEqStateExt Inv A A' → (toInt32 r ≥ 0 → r ≠ 0 → Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)) → PWP envM is ⟨locs, g', m', r :: rest⟩ Q) →
+    PWP envM (.callIndirect 0 0 :: is) ⟨locs, g, m, 0 :: e2 :: e1 :: rest⟩ Q
   hProjCong  : ∀ {s idx : UInt32} {i1 i2 : VExpr}, Spec.IsDefEq env lctx i1 i2 → Spec.IsDefEq env lctx (.proj s idx i1) (.proj s idx i2)
-
 -- 3. Semantic & Real-Bytecode Accessor Helpers
 /-- Postcondition for `$r2_is_def_eq_core` (`spec_202`). -/
 def DefEqCorePost {env : VEnv} {lctx : VLctx} (Inv : ∀ {m g}, ArenaValid m g env lctx → Prop)
     {m : ByteMem} {g : Nat → UInt32} (A : ArenaValid m g env lctx) (e1 e2 : UInt32) : CtrlPred :=
   FuncPost (fun st' => ∃ (A' : ArenaValid st'.mem st'.globals env lctx) (res : UInt32),
     DefEqStateExt Inv A A' ∧ st'.stack = [res] ∧ (res ≠ 0 → Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)))
-
 private theorem denote_tag1 {m g env lctx} (A : ArenaValid m g env lctx) {e} (hV : A.exprValid e) (ht : (A.denoteExpr e).tag = 1) : A.denoteExpr e = .fvar (m.read32 (exprAddr e + 4)) := by
   have hns := A.expr_node_spec e hV; cases hd : A.denoteExpr e <;> simp only [hd, VExpr.tag] at ht hns; all_goals first | (exfalso; revert ht; decide) | (rw [hns.2])
 private theorem denote_tag3 {m g env lctx} (A : ArenaValid m g env lctx) {e} (hV : A.exprValid e) (ht : (A.denoteExpr e).tag = 3) : ∃ ls, A.denoteExpr e = .const (m.read32 (exprAddr e + 4)) ls := by
@@ -164,7 +153,6 @@ private theorem denote_tag5_body {m g env lctx} (A : ArenaValid m g env lctx) {e
 private theorem denote_tag10 {m g env lctx} (A : ArenaValid m g env lctx) {e} (hV : A.exprValid e) (ht : (A.denoteExpr e).tag = 10) :
     A.exprValid (m.read32 (exprAddr e + 12)) ∧ A.denoteExpr e = .proj (m.read32 (exprAddr e + 4)) (m.read32 (exprAddr e + 8)) (A.denoteExpr (m.read32 (exprAddr e + 12))) := by
   have hns := A.expr_node_spec e hV; cases hd : A.denoteExpr e <;> simp only [hd, VExpr.tag] at ht hns; all_goals first | (exfalso; revert ht; decide) | exact ⟨hns.2.2.2.1, by rw [hns.2.1, hns.2.2.1, hns.2.2.2.2]⟩
-
 private theorem call_expr_tag {envM} (B : RealDefEqCoreBytecodeEnv envM) {m g env lctx} (A : ArenaValid m g env lctx) {e} (heV : A.exprValid e) {locs rest is Q}
     (hk : PWP envM is ⟨locs, g, m, (A.denoteExpr e).tag :: rest⟩ Q) : PWP envM (.call FuncId.r2_expr_tag :: is) ⟨locs, g, m, e :: rest⟩ Q := by
   have h : envM FuncId.r2_expr_tag = some { numParams := 1, numResults := 1, rawBytes := rawBody_r2_expr_tag } := by rw [B.h123, spec123_raw]
@@ -193,6 +181,8 @@ private theorem ne0_of_bne_true {x : UInt32} (h : (x != 0) = true) : x ≠ 0 := 
 private theorem eq_and_ne0_of_and {a b r : UInt32} (h : ((boolToU32 (a == b) &&& r) != 0) = true) : a = b ∧ r ≠ 0 :=
   ⟨eq_of_bool_true (by cases hb : (a == b) <;> simp [hb, boolToU32] at h ⊢), fun h0 => by rw [h0] at h; simp [boolToU32] at h⟩
 
+private theorem toInt32_ge0_of_geS {r : UInt32} (h : (boolToU32 (decide (toInt32 0 ≤ toInt32 r)) != 0) = true) : toInt32 r ≥ 0 := by
+  have h0 : toInt32 0 = 0 := rfl; rw [← h0]; exact of_decide_eq_true (by cases hb : decide (toInt32 0 ≤ toInt32 r) <;> simp [hb, boolToU32] at h ⊢)
 -- 4. Full Real-Bytecode `PWP` Soundness of `body_r2_is_def_eq_core` (`spec_202`)
 
 private abbrev suInstrs : List Instr :=
@@ -416,7 +406,15 @@ private theorem r2_def_eq_core_delta_loop_pwp {envM : ModuleEnv} {env : VEnv} {l
     · intro _; apply pwp_i32Const; apply pwp_localSet; apply pwp_localGet
       refine C.hExprFlags A4 hE4.1 fun m5 g5 A5 _ hE5 => ?_; apply pwp_localGet; refine C.hExprFlags A5 hE5.1 fun m6 g6 A6 _ hE6 => ?_
       apply pwp_i32Or; apply pwp_i32Const; apply pwp_i32And; apply pwp_i32Eqz; apply pwp_ifElse
-      · intro _; apply pwp_localGet; apply pwp_localGet; apply pwp_i32Const; exact pwp_callIndirect_none B.hTab0
+      · intro _; apply pwp_localGet; apply pwp_localGet; apply pwp_i32Const
+        have hE36 := defEqStateExt_trans hE3 (defEqStateExt_trans hE4 (defEqStateExt_trans hE5 hE6))
+        have ⟨h1V6, h1D6⟩ := hE36.2.2 (lL 3) (by rw [← hl3]; exact h1VH); have ⟨h2V6, h2D6⟩ := hE36.2.2 (lL 4) (by rw [← hl4]; exact h2VH)
+        simp only [setAt, show (3 == 16) = false from rfl, show (4 == 16) = false from rfl, hl3, hl4]
+        refine C.hNbeTryDefEq A6 hE6.1 h1V6 h2V6 fun m7 g7 A7 r7 hE7 hr7 => ?_
+        apply pwp_localSet; apply pwp_localGet; apply pwp_i32Const; apply pwp_i32GeS; apply pwp_ifElse
+        · intro hge; apply pwp_localGet; apply pwp_ret; simp only [setAt, beq_self_eq_true, ↓reduceIte] at hge ⊢
+          exact ⟨Or.inr rfl, A7, r7, defEqStateExt_trans hEL2 (defEqStateExt_trans hEH (defEqStateExt_trans hE36 hE7)), rfl, fun hnz => hclL (by rw [← h1D2, ← h2D2, ← (hEH.2.2 (lL 3) h1V2).2, ← (hEH.2.2 (lL 4) h2V2).2, ← h1D6, ← h2D6]; exact hr7 (toInt32_ge0_of_geS hge) hnz)⟩
+        · intro _; exact pwp_nil (pwp_nil (pwp_nil (hUnfold A7 (defEqStateExt_trans hEH (defEqStateExt_trans hE36 hE7)) _ (by simp [setAt, hl3]) (by simp [setAt, hl4]) (by simp [setAt, hl11]) (by simp [setAt, hl12]))))
       · intro _; exact pwp_nil (pwp_nil (hUnfold A6 (defEqStateExt_trans hEH (defEqStateExt_trans hE3 (defEqStateExt_trans hE4 (defEqStateExt_trans hE5 hE6)))) _ (by simp [setAt, hl3]) (by simp [setAt, hl4]) (by simp [setAt, hl11]) (by simp [setAt, hl12])))
     · intro _; apply pwp_localGet; apply pwp_i32Const; apply pwp_i32Add; apply pwp_localSet
       exact pwp_nil (hUnfold A4 (defEqStateExt_trans hEH (defEqStateExt_trans hE3 hE4)) _ (by simp [setAt, hl3]) (by simp [setAt, hl4]) (by simp [setAt, hl11]) (by simp [setAt, hl12]))

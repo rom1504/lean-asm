@@ -410,7 +410,7 @@ theorem eval_chk_add_decl_insert_finish_mono
     (hnameLt : name.toNat < 2097151)
     (hclean60 : m.read32 60 = 0)
     (htV : A.exprValid typeE)
-    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x3C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
     (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
       let did' := m.read32 (envHtAddr slot)
       did' ≠ 0 →
@@ -448,7 +448,7 @@ theorem eval_chk_add_decl_insert_finish_mono
       (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) := by
   intro lps d
   unfold chkAddDeclInsertTailInstrs at hev
-  obtain ⟨hg6_5, hg6_40, hmagLo, hmagDeclEnv, hAuxE6⟩ := hInv6
+  obtain ⟨hg6_5, hg6_40, _, hmagMid, hmagDeclEnv, hAuxE6⟩ := hInv6
   have henv224 : envM 224 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := hsub 224 _ rfl
   have hda := declAddr_toNat did hdidLt
   have h8n : (8 : UInt32).toNat = 8 := rfl
@@ -507,9 +507,9 @@ theorem eval_chk_add_decl_insert_finish_mono
       rw [hdLpOff, hdLpsEq, readU32ListFrom_length m lpsOff 0 lpsLen.toNat]
       rcases hlpBuf with h0 | ⟨hlo, hhi⟩
       · exact Or.inl h0
-      · refine Or.inr ⟨hlo, by omega, ?_⟩
-        have hagBuf : memAgreeOn mS6 m 0x2C 0x05000000 := fun a ha1 ha2 =>
-          (hm1Agree a (Or.inl (by omega))).trans (hmagLo a ha1 ha2).symm
+      · refine Or.inr ⟨by omega, by omega, ?_⟩
+        have hagBuf : memAgreeOn mS6 m 0x3C 0x05000000 := fun a ha1 ha2 =>
+          (hm1Agree a (Or.inl (by omega))).trans (hmagMid a ha1 ha2).symm
         exact readU32ListFrom_eq_of_memAgreeOn hagBuf 0 lpsLen.toNat hlo hhi (by decide)
     obtain ⟨htV6, htD6⟩ := hMono6.1 typeE htV
     obtain ⟨hgIns, hmagIns, A2, hA2lV, hA2lD, hA2eV, hA2eD⟩ :=
@@ -531,7 +531,7 @@ theorem eval_chk_add_decl_insert_finish_mono
     rw [hea60Eq] at hev
     have h60_0 : resIns.mem.read32 60 = 0 := by
       have h60_6 : m6.read32 60 = m.read32 60 :=
-        (read32_eq_of_memAgreeOn hmagLo (c := 60) (by decide) (by decide) (by decide)).symm
+        (read32_eq_of_memAgreeOn hmagMid (c := 60) (by decide) (by decide) (by decide)).symm
       have h60_ins : resIns.mem.read32 60 = m6.read32 60 :=
         (read32_eq_of_memAgreeOn hmagIns (c := 60) (by decide) (by decide) (by decide)).symm
       rw [h60_ins, h60_6, hclean60]

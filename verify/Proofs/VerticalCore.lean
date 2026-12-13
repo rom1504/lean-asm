@@ -161,13 +161,13 @@ def verticalEnv : ModuleEnv := fun fidx =>
   else if fidx == FuncId.r2_subst_bvar_leaf then
     some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_subst_bvar_leaf }
   else if fidx == FuncId.r2_inst_rev_closed_rec then
-    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_inst_rev_closed_rec }
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_inst_rev_closed_rec }
   else if fidx == FuncId.r2_inst_rev_closed then
     some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_inst_rev_closed }
   else if fidx == FuncId.r2_inst_eq_closed then
     some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_inst_eq_closed }
   else if fidx == FuncId.r2_abstract_range_rec then
-    some { numParams := 4, numResults := 1, rawBytes := rawBody_r2_abstract_range_rec }
+    some { numParams := 5, numResults := 1, rawBytes := rawBody_r2_abstract_range_rec }
   else if fidx == FuncId.r2_abstract_range then
     some { numParams := 3, numResults := 1, rawBytes := rawBody_r2_abstract_range }
   else if fidx == FuncId.whnf_eval then

@@ -59,8 +59,10 @@
     (local.set $next (i32.add (local.get $ptr) (local.get $bytes)))
     (if (global.get $g_nbe_budgeted)
       (then
-        ;; 1 MiB arena budget for budgeted fast-path (no $set_error)
-        (if (i32.gt_u (local.get $next) (i32.const 0x3A900000))
+        ;; 1 MiB arena budget normally, 4 MiB on heavy decls (no $set_error)
+        (if (i32.gt_u (local.get $next)
+              (select (i32.const 0x3AC00000) (i32.const 0x3A900000)
+                (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF))))
           (then
             (global.set $g_nbe_abort (i32.const 1))
             (return (i32.const 0))
@@ -1355,10 +1357,12 @@
       (then (return (i32.const -1)))
     )
 
-    ;; Budgeted NbE session: 1,024 steps, 1 MiB arena, max recursion depth 160
+    ;; Budgeted NbE session: 1,024 steps normally, 32,768 steps on heavy decls
     (global.set $g_nbe_ptr (i32.const 0x3A800000))
     (global.set $g_nbe_budgeted (i32.const 1))
-    (global.set $g_nbe_steps (i32.const 1024))
+    (global.set $g_nbe_steps
+      (select (i32.const 32768) (i32.const 1024)
+        (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF))))
     (global.set $g_nbe_depth (i32.const 0))
     (global.set $g_nbe_abort (i32.const 0))
 

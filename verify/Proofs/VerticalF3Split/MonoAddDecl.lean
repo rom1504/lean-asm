@@ -264,7 +264,7 @@ theorem chk_add_decl_f3_mono_sound
       A.exprValid valE ∧ IsMonoF3Expr (A.denoteExpr valE) ∧
       InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
       ((A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6))
-    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x3C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
     (hAuxDisjExpr : AuxDisjExpr A)
     (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
       let did' := m.read32 (envHtAddr slot)
@@ -318,7 +318,7 @@ theorem chk_add_decl_f3_mono_sound_universal
       A.exprValid valE ∧ IsMonoF3Expr (A.denoteExpr valE) ∧
       InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
       ((A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6))
-    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x3C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
     (hAuxDisjExpr : AuxDisjExpr A)
     (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
       let did' := m.read32 (envHtAddr slot)

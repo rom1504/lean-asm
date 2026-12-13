@@ -32,20 +32,24 @@ open Proofs.VerticalF3 VerticalSoundnessF3 Proofs.DeclAlloc Proofs.ArenaAlloc
 def SubEnv (env1 env2 : ModuleEnv) : Prop :=
   ∀ f s, env1 f = some s → env2 f = some s
 
-/-- Exact 30-function completeness call-graph subset of `verticalEnv ∩ allKernelEnv`
+/-- Exact 46-function completeness call-graph subset of `verticalEnv ∩ allKernelEnv`
     (all non-183/216 functions used across `$chk_add_decl`, `DeclHelpers`, and
-    the Core DTT typing sub-checkers). -/
+    the Core DTT typing sub-checkers including cache-miss `$infer_type`). -/
 def completenessFuncIds : List Nat :=
-  [ FuncId.set_error, FuncId.stat_inc, FuncId.cache_epoch_valid, FuncId.level_is_zero,
-    FuncId.expr_get_has_lp, FuncId.r2_ctx_for, FuncId.whnf, FuncId.is_def_eq_types,
-    FuncId.chk_expr_tag, FuncId.chk_expr_a, FuncId.chk_expr_b, FuncId.chk_expr_c,
-    FuncId.chk_expr_d, FuncId.chk_expr_loose_bvar, FuncId.chk_expr_flags,
-    FuncId.chk_decl_addr, FuncId.chk_name_hash, FuncId.chk_is_closed,
-    FuncId.chk_lparams_unique, FuncId.chk_expr_lparams_ok, FuncId.env_find,
-    FuncId.env_insert, FuncId.chk_infer_cache_get, FuncId.bump_cache_epoch,
-    FuncId.ensure_sort, FuncId.chk_infer_sort, FuncId.chk_require_def_eq_types,
-    FuncId.chk_count_lam_forall, FuncId.infer_type, FuncId.chk_check_type,
-    FuncId.chk_verify_decl_pair ]
+  [ FuncId.set_error, FuncId.stat_inc, FuncId.cache_epoch_for, FuncId.cache_epoch_valid,
+    FuncId.lctx_get_type, FuncId.hash_mix, FuncId.level_intern, FuncId.level_mk_succ,
+    FuncId.level_is_zero, FuncId.expr_get_has_lp, FuncId.expr_mk_unary_cached,
+    FuncId.expr_mk_sort, FuncId.expr_subst_levels, FuncId.r2_ctx_get, FuncId.r2_ctx_for,
+    FuncId.r2_subst_levels, FuncId.whnf, FuncId.is_def_eq_types, FuncId.chk_expr_tag,
+    FuncId.chk_expr_a, FuncId.chk_expr_b, FuncId.chk_expr_c, FuncId.chk_expr_d,
+    FuncId.chk_expr_loose_bvar, FuncId.chk_expr_flags, FuncId.chk_decl_addr,
+    FuncId.chk_name_hash, FuncId.chk_is_closed, FuncId.chk_lparams_unique,
+    FuncId.chk_expr_lparams_ok, FuncId.env_find, FuncId.env_insert,
+    FuncId.chk_infer_cache_get, FuncId.chk_infer_cache_put, FuncId.bump_cache_epoch,
+    FuncId.ensure_sort, FuncId.chk_infer_app, FuncId.chk_infer_sort,
+    FuncId.chk_require_def_eq_types, FuncId.chk_count_lam_forall, FuncId.chk_infer_binder,
+    FuncId.chk_infer_lam, FuncId.chk_infer_forall, FuncId.infer_type,
+    FuncId.chk_check_type, FuncId.chk_verify_decl_pair ]
 
 /-- `envM` agrees with `verticalEnv` on every function in `completenessFuncIds`. -/
 def SubVerticalNonTyping (envM : ModuleEnv) : Prop :=
@@ -199,26 +203,28 @@ theorem ArenaMono.trans {m1 m2 m3 g1 g2 g3 envV lctx1 lctx2 lctx3}
 
 set_option maxRecDepth 8192 in
 /-- Mechanical zero-axiom satisfiability: every function in `completenessFuncIds`
-    (all 30 non-183/216 functions used across `$chk_add_decl`, `DeclHelpers`, and
-    the Core DTT typing sub-checkers) matches `Generated.All.allKernelEnv` bit-for-bit! -/
+    (all 46 functions used across `$chk_add_decl`, `DeclHelpers`, and Core DTT typing
+    including cache-miss `$infer_type`) matches `Generated.All.allKernelEnv` bit-for-bit! -/
 theorem subVertical_allKernelEnv : SubVerticalNonTyping allKernelEnv := by
   intro f hmem s hv
   simp only [completenessFuncIds, List.mem_cons, List.not_mem_nil, or_false] at hmem
   rcases hmem with
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl <;>
     (cases hv; rfl)
 
 -- =============================================================================
 -- 2. Leaf Helpers & General `ensureSortComplete` over `ArenaMono` + `ArenaBudget`
 -- =============================================================================
 
-/-- Real-bytecode triple for `$chk_expr_tag` / `$chk_expr_a` (`exprFieldInstrs`). -/
+/-- Real-bytecode triple for `$chk_expr_{tag,a,b,c,d}` (`exprFieldInstrs`). -/
 theorem chk_expr_field_triple' {envM : ModuleEnv} {m : ByteMem} {g : Nat → UInt32}
     {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx) {e : UInt32}
-    (heV : A.exprValid e) {base off : UInt32}
-    (hbase : (base = 0x06800000 ∧ off = 0) ∨ (base = 0x06800004 ∧ off = 4)) :
+    (heV : A.exprValid e) {base : UInt32} (off : UInt32)
+    (hbase : base = (0x06800000 : UInt32) + off ∧ off.toNat ≤ 16) :
     WasmTriple envM
       (fun st => st = ⟨initLocals [e], g, m, []⟩)
       (exprFieldInstrs base)
@@ -226,12 +232,10 @@ theorem chk_expr_field_triple' {envM : ModuleEnv} {m : ByteMem} {g : Nat → UIn
   rintro _ rfl
   have hlt := A.expr_valid_lt e heV; have hea := exprAddr_toNat e hlt
   have haddrEq : base + (e <<< ((5 : UInt32) &&& 31)) = exprAddr e + off := by
-    rcases hbase with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-    · simp [exprAddr]
-    · unfold exprAddr
-      change (0x06800000 + 4 : UInt32) + (e <<< 5) = (0x06800000 : UInt32) + (e <<< 5) + 4
-      rw [UInt32.add_assoc, UInt32.add_comm (4 : UInt32), ← UInt32.add_assoc]
-  have hoffN : off.toNat ≤ 4 := by rcases hbase with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> decide
+    rw [hbase.1]; unfold exprAddr
+    change ((0x06800000 : UInt32) + off) + (e <<< 5) = (0x06800000 : UInt32) + (e <<< 5) + off
+    rw [UInt32.add_assoc, UInt32.add_comm off, ← UInt32.add_assoc]
+  have hoffN : off.toNat ≤ 16 := hbase.2
   have haddN : (exprAddr e + off).toNat = (exprAddr e).toNat + off.toNat := by
     rw [UInt32.toNat_add, Nat.mod_eq_of_lt (by unfold exprMaxEntries at hlt; omega)]
   have hsum : (exprAddr e + off).toNat + 4 ≤ m.sizeBytes := by
@@ -298,14 +302,14 @@ theorem ensureSortComplete_of_whnf_sort
       apply wp_ifElse
       · intro h; simp [boolToU32, hwBeqF] at h
       · intro _; apply wp_nil; dsimp only; apply wp_localGet; wasm_norm
-        wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' S1.f3.arena hwV (Or.inl ⟨rfl, rfl⟩))
+        wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' S1.f3.arena hwV 0 ⟨rfl, by decide⟩)
         · rfl
         · rintro st2 ⟨hstk2, hg2, hm2⟩
           rw [hstk2, hg2, hm2, htag0]; refine ⟨[2], rfl, ?_⟩
           apply wp_i32Const; apply wp_i32Eq; wasm_norm
           apply wp_ifElse
           · intro _; apply wp_localGet; wasm_norm
-            wasm_call h207 decode_chk_expr_a (chk_expr_field_triple' S1.f3.arena hwV (Or.inr ⟨rfl, rfl⟩))
+            wasm_call h207 decode_chk_expr_a (chk_expr_field_triple' S1.f3.arena hwV 4 ⟨rfl, by decide⟩)
             · rfl
             · rintro st3 ⟨hstk3, hg3, hm3⟩
               rw [hstk3, hg3, hm3]; refine ⟨[st1.mem.read32 (exprAddr w + 4)], rfl, ?_⟩
@@ -334,12 +338,12 @@ theorem chk_count_lam_forall_zero_triple
   apply wp_block
   refine wp_loop (fun s => s = ⟨initLocals [valE, typeE], g, m, []⟩) (fun _ => 0) rfl ?_
   intro k; rintro _ ⟨rfl, _⟩; apply wp_localGet; wasm_norm
-  wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' A hvV (Or.inl ⟨rfl, rfl⟩))
+  wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' A hvV 0 ⟨rfl, by decide⟩)
   · rfl
   · rintro st1 ⟨hstk1, hg1, hm1⟩
     rw [hstk1, hg1, hm1]; refine ⟨[m.read32 (exprAddr valE + 0)], rfl, ?_⟩
     apply wp_i32Const; apply wp_i32Ne; apply wp_localGet; wasm_norm
-    wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' A htV (Or.inl ⟨rfl, rfl⟩))
+    wasm_call h206 decode_chk_expr_tag (chk_expr_field_triple' A htV 0 ⟨rfl, by decide⟩)
     · rfl
     · rintro st2 ⟨hstk2, hg2, hm2⟩
       rw [hstk2, hg2, hm2]; refine ⟨[m.read32 (exprAddr typeE + 0)], rfl, ?_⟩

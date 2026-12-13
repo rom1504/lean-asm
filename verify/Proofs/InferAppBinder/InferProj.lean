@@ -33,38 +33,42 @@ open Proofs.VerticalCore Proofs.E4InductQuot
 -- 1. Exact Real-Bytecode ASTs (`$chk_infer_proj` `$f_lp` & `$infer_type` tag-10)
 -- =============================================================================
 
-/-- Exact `$f_lp` field-walk loop body of `$chk_infer_proj` (`spec_229`, lines 692–725
-    of `wat/03_checker.wat`), embedding `Proofs.E4InductQuot.projPropElimGuardInstrs` verbatim. -/
-def chkInferProjFieldLoopBody : List Instr :=
-  [ .localGet 19, .call FuncId.whnf, .localSet 19,
-    .localGet 19, .call FuncId.chk_expr_tag, .i32Const 6, .i32Ne,
+/-- Exact `$f_lp` field-walk loop body of `$chk_infer_proj` (`spec_229`, bytes `480..644`). -/
+def chkInferProjFieldLoopBody : List Instr := [
+  .localGet 20, .call FuncId.whnf, .localSet 20,
+  .localGet 20, .call FuncId.chk_expr_tag, .i32Const 6, .i32Ne,
+  .ifElse .empty [
+    .i32Const 10, .localGet 0, .localGet 20, .call FuncId.set_error, .i32Const 0, .ret
+  ] [],
+  .localGet 20, .call FuncId.chk_expr_b, .localSet 23,
+  .localGet 20, .call FuncId.chk_expr_c, .localSet 24,
+  .localGet 22, .localGet 21, .localGet 2, .i32Eq,
+  .localGet 24, .call FuncId.chk_expr_loose_bvar, .i32Const 0, .i32Ne, .i32Or, .i32And,
+  .ifElse .empty [
+    .localGet 23, .call FuncId.chk_is_prop_type, .i32Eqz,
+    .ifElse .empty [.i32Const 10, .localGet 0, .localGet 23, .call FuncId.set_error, .i32Const 0, .ret] []
+  ] [],
+  .localGet 21, .localGet 2, .i32Eq, .ifElse .empty [.localGet 23, .ret] [],
+  .localGet 24, .call FuncId.chk_expr_loose_bvar,
+  .ifElse .empty [
+    .localGet 1, .localGet 21, .localGet 3, .call FuncId.expr_mk_proj, .localSet 25,
+    .localGet 25, .call FuncId.chk_expr_loose_bvar, .i32Eqz,
     .ifElse .empty [
-      .i32Const 10, .localGet 0, .localGet 19, .call FuncId.set_error,
-      .i32Const 0, .ret
-    ] [],
-    .localGet 19, .call FuncId.chk_expr_b, .localSet 22,
-    .localGet 19, .call FuncId.chk_expr_c, .localSet 23 ] ++
-  Proofs.E4InductQuot.projPropElimGuardInstrs ++
-  [ .localGet 20, .localGet 2, .i32Eq,
-    .ifElse .empty [.localGet 22, .ret] [],
-    .localGet 23, .call FuncId.chk_expr_loose_bvar,
-    .ifElse .empty [
-      .localGet 1, .localGet 20, .localGet 3, .call FuncId.expr_mk_proj, .localSet 24,
-      .localGet 24, .call FuncId.chk_expr_loose_bvar, .i32Eqz,
-      .ifElse .empty [
-        .globalGet 10, .localGet 24, .i32Store 2 0,
-        .localGet 23, .globalGet 10, .i32Const 1, .i32Const 0,
-        .call FuncId.r2_inst_rev_closed, .localSet 19
-      ] [
-        .localGet 23, .localGet 24, .call FuncId.expr_instantiate1, .localSet 19
-      ]
-    ] [
-      .localGet 23, .localSet 19
-    ],
-    .localGet 20, .i32Const 1, .i32Add, .localSet 20,
-    .br 0 ]
+      .globalGet 10, .localGet 25, .i32Store 2 0,
+      .localGet 24, .globalGet 10, .i32Const 1, .i32Const 0, .call FuncId.r2_inst_rev_closed, .localSet 20
+    ] [.localGet 24, .localGet 25, .call FuncId.expr_instantiate1, .localSet 20]
+  ] [.localGet 24, .localSet 20],
+  .localGet 21, .i32Const 1, .i32Add, .localSet 21, .br 0
+]
 
-/-- Exact tag-10 (`Proj`) dispatch inside `$infer_type` (`wat/03_checker.wat`, lines 1533–1539). -/
+set_option maxRecDepth 8192 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `chkInferProjFieldLoopBody` is verbatim
+    bytes `480..644` of `spec_229` (`$chk_infer_proj`). -/
+theorem decode_chk_infer_proj_field_loop_slice :
+    Decode.decodePrefix (spec_229.rawBytes.drop 480) 37 50 =
+      some (chkInferProjFieldLoopBody, spec_229.rawBytes.drop 644) := rfl
+
+/-- Exact tag-10 (`Proj`) dispatch inside `$infer_type` (`spec_244`, bytes `464..490`). -/
 def inferTypeProjDispatchInstrs : List Instr := [
   .localGet 2, .i32Const 10, .i32Eq,
   .ifElse .empty [
@@ -73,6 +77,13 @@ def inferTypeProjDispatchInstrs : List Instr := [
     .br 1
   ] []
 ]
+
+set_option maxRecDepth 8192 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `inferTypeProjDispatchInstrs` is verbatim
+    bytes `464..490` of `spec_244` (`$infer_type`). -/
+theorem decode_infer_type_proj_dispatch_slice :
+    Decode.decodePrefix (spec_244.rawBytes.drop 464) 4 20 =
+      some (inferTypeProjDispatchInstrs, spec_244.rawBytes.drop 490) := rfl
 
 -- =============================================================================
 -- 2. Callee Specification Bundle (`ProjOps`)
@@ -167,16 +178,16 @@ def ProjFieldLoopInv {envV : VEnv} {lctx : VLctx}
   s.locals 1 = sname ∧
   s.locals 2 = fieldIdx ∧
   s.locals 3 = innerPtr ∧
-  (s.locals 20).toNat ≤ fieldIdx.toNat ∧
-  (HasType envV lctx structTy (.sort .zero) → s.locals 21 = 1) ∧
+  (s.locals 21).toNat ≤ fieldIdx.toNat ∧
+  (HasType envV lctx structTy (.sort .zero) → s.locals 22 = 1) ∧
   ∃ (A : ArenaValid s.mem s.globals envV lctx),
     ArenaMono A0 A ∧
     A.exprValid innerPtr ∧
     A.denoteExpr innerPtr = innerV ∧
-    A.exprValid (s.locals 19) ∧
+    A.exprValid (s.locals 20) ∧
     (∃ fn b bi, fieldForall = .forallE fn fieldTy b bi) ∧
-    VExpr.instProjFields sname innerV (A.denoteExpr (s.locals 19))
-      (s.locals 20).toNat (fieldIdx.toNat - (s.locals 20).toNat) = some fieldForall
+    VExpr.instProjFields sname innerV (A.denoteExpr (s.locals 20))
+      (s.locals 21).toNat (fieldIdx.toNat - (s.locals 21).toNat) = some fieldForall
 
 /--
   **Field-Walk Loop `PWP` Soundness (`chk_infer_proj_field_loop_pwp`)**:
@@ -221,15 +232,14 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
     rcases hI with ⟨hstk, hL1, hL2, hL3, hiLe, hPropFlag, A, hMono, hInV, hInD, hrV, hFF, hInst⟩
     subst hstk
     dsimp only at hL1 hL2 hL3 hiLe hPropFlag hrV hInst
-    unfold chkInferProjFieldLoopBody Proofs.E4InductQuot.projPropElimGuardInstrs
-    simp only [List.cons_append, List.nil_append]
+    unfold chkInferProjFieldLoopBody
     pwp_vcg
     refine O.hWhnf A hrV ?_
     intro m1 g1 A1 rW hMono1 hrWV hWhnfInst
     have hMono01 : ArenaMono A0 A1 := ArenaMono.trans hMono hMono1
     have hInV1 : A1.exprValid innerPtr := (hMono1.1 innerPtr hInV).1
     have hInD1 : A1.denoteExpr innerPtr = innerV := (hMono1.1 innerPtr hInV).2.trans hInD
-    have hInst1 := hWhnfInst sname innerV (locs 20).toNat (fieldIdx.toNat - (locs 20).toNat) fieldForall hInst
+    have hInst1 := hWhnfInst sname innerV (locs 21).toNat (fieldIdx.toNat - (locs 21).toNat) fieldForall hInst
     pwp_vcg
     refine O.hExprTag A1 hrWV ?_
     pwp_vcg
@@ -261,22 +271,22 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
           (hMono0B : ArenaMono A0 AB) (hInVB : AB.exprValid innerPtr) (hInDB : AB.denoteExpr innerPtr = innerV)
           (hbodyVB : AB.exprValid (m1.read32 (exprAddr rW + 12)))
           (hbodyDB : AB.denoteExpr (m1.read32 (exprAddr rW + 12)) = bodyV)
-          (hiNe : (locs 20 == locs 2) = false),
+          (hiNe : (locs 21 == locs 2) = false),
           Wasm.Hoare.PWP envM
             [ .call FuncId.chk_expr_loose_bvar,
               .ifElse .empty [
-                .localGet 1, .localGet 20, .localGet 3, .call FuncId.expr_mk_proj, .localSet 24,
-                .localGet 24, .call FuncId.chk_expr_loose_bvar, .i32Eqz,
+                .localGet 1, .localGet 21, .localGet 3, .call FuncId.expr_mk_proj, .localSet 25,
+                .localGet 25, .call FuncId.chk_expr_loose_bvar, .i32Eqz,
                 .ifElse .empty [
-                  .globalGet 10, .localGet 24, .i32Store 2 0,
-                  .localGet 23, .globalGet 10, .i32Const 1, .i32Const 0,
-                  .call FuncId.r2_inst_rev_closed, .localSet 19
+                  .globalGet 10, .localGet 25, .i32Store 2 0,
+                  .localGet 24, .globalGet 10, .i32Const 1, .i32Const 0,
+                  .call FuncId.r2_inst_rev_closed, .localSet 20
                 ] [
-                  .localGet 23, .localGet 24, .call FuncId.expr_instantiate1, .localSet 19
+                  .localGet 24, .localGet 25, .call FuncId.expr_instantiate1, .localSet 20
                 ]
-              ] [.localGet 23, .localSet 19],
-              .localGet 20, .i32Const 1, .i32Add, .localSet 20, .br 0 ]
-            ⟨setAt (setAt (setAt locs 19 rW) 22 (m1.read32 (exprAddr rW + 8))) 23 (m1.read32 (exprAddr rW + 12)),
+              ] [.localGet 24, .localSet 20],
+              .localGet 21, .i32Const 1, .i32Add, .localSet 21, .br 0 ]
+            ⟨setAt (setAt (setAt locs 20 rW) 23 (m1.read32 (exprAddr rW + 8))) 24 (m1.read32 (exprAddr rW + 12)),
               gB, mB, [m1.read32 (exprAddr rW + 12)]⟩
             (fun c st1 => match c with
               | .normal => False
@@ -284,17 +294,17 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
               | .br (.succ _) => False
               | .ret => False) := by
         intro mB gB AB hMono0B hInVB hInDB hbodyVB hbodyDB hiNe
-        have hiLt : (locs 20).toNat < fieldIdx.toNat := by
+        have hiLt : (locs 21).toNat < fieldIdx.toNat := by
           rw [hL2] at hiNe
-          have hne : locs 20 ≠ fieldIdx := fun h => by rw [h] at hiNe; simp at hiNe
-          have : (locs 20).toNat ≠ fieldIdx.toNat := fun h => hne (UInt32.toNat_inj.mp h)
+          have hne : locs 21 ≠ fieldIdx := fun h => by rw [h] at hiNe; simp at hiNe
+          have : (locs 21).toNat ≠ fieldIdx.toNat := fun h => hne (UInt32.toNat_inj.mp h)
           omega
-        have hStepEq : fieldIdx.toNat - (locs 20).toNat = (fieldIdx.toNat - ((locs 20).toNat + 1)) + 1 := by omega
+        have hStepEq : fieldIdx.toNat - (locs 21).toNat = (fieldIdx.toNat - ((locs 21).toNat + 1)) + 1 := by omega
         have hInstS := hInst1
         rw [hStepEq, hrWD] at hInstS; simp only [VExpr.instProjFields] at hInstS
-        have hiOfNat : UInt32.ofNat (locs 20).toNat = locs 20 := UInt32.ofNat_toNat
+        have hiOfNat : UInt32.ofNat (locs 21).toNat = locs 21 := UInt32.ofNat_toNat
         rw [hiOfNat] at hInstS
-        have hiPlus1 : (locs 20 + 1).toNat = (locs 20).toNat + 1 := by
+        have hiPlus1 : (locs 21 + 1).toNat = (locs 21).toNat + 1 := by
           rw [UInt32.toNat_add]; have h1 : (1 : UInt32).toNat = 1 := rfl; rw [h1]
           have hbd : fieldIdx.toNat < 2 ^ 32 := fieldIdx.toNat_lt; omega
         refine O.hExprLbr AB hbodyVB ?_
@@ -327,7 +337,7 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
               (hMono5.1 innerPtr hInV3).1, (hMono5.1 innerPtr hInV3).2.trans hInD3,
               by simp [setAt]; exact hnextV, hFF, ?_⟩
             simp only [setAt, beq_self_eq_true, ↓reduceIte,
-              show (19 == 20) = false by decide, Bool.false_eq_true]
+              show (20 == 21) = false by decide, Bool.false_eq_true]
             rw [hnextD, hbodyD3, hprojD, hInDB, hiPlus1]
             exact hInstS
           · -- `lbr(proj_i) ≠ 0`: call `$expr_instantiate1`
@@ -342,7 +352,7 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
               (hMono4.1 innerPtr hInV3).1, (hMono4.1 innerPtr hInV3).2.trans hInD3,
               by simp [setAt]; exact hnextV, hFF, ?_⟩
             simp only [setAt, beq_self_eq_true, ↓reduceIte,
-              show (19 == 20) = false by decide, Bool.false_eq_true]
+              show (20 == 21) = false by decide, Bool.false_eq_true]
             rw [hnextD, hbodyD3, hprojD, hInDB, hiPlus1]
             exact hInstS
         · -- `loose_bvar(body) == 0`
@@ -353,7 +363,7 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
               · exact h
               · have hne := bne_iff_ne.mpr h; rw [hne] at hlbr0; cases hlbr0
             rw [h0, hbodyDB] at hlbrB2; exact hlbrB2.symm
-          have hInstId : bodyV.instantiate1 (.proj sname (locs 20) innerV) = bodyV := by
+          have hInstId : bodyV.instantiate1 (.proj sname (locs 21) innerV) = bodyV := by
             unfold VExpr.instantiate1
             exact VExpr.instantiate1At_of_lbr_le _ bodyV 0 (by omega)
           rw [hInstId] at hInstS
@@ -363,7 +373,7 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
             by simp [setAt]; exact hPropFlag, AB, hMono0B,
             hInVB, hInDB, by simp [setAt]; exact hbodyVB, hFF, ?_⟩
           simp only [setAt, beq_self_eq_true, ↓reduceIte,
-            show (19 == 20) = false by decide, Bool.false_eq_true]
+            show (20 == 21) = false by decide, Bool.false_eq_true]
           rw [hbodyDB, hiPlus1]; exact hInstS
       pwp_vcg
       -- Now dispatch the 2 branches of the Prop-elimination guard!
@@ -387,9 +397,9 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
           have hisPNe : isP ≠ 0 := by intro h0; rw [h0] at hisPNe0; cases hisPNe0
           have hDomProp : HasType envV lctx domV (.sort .zero) := by
             have h := hIsPropOk hisPNe; rw [hdomD] at h; exact h
-          have hiEqNat : (locs 20).toNat = fieldIdx.toNat := by
+          have hiEqNat : (locs 21).toNat = fieldIdx.toNat := by
             rw [hL2] at hiEq; exact congrArg UInt32.toNat (beq_iff_eq.mp hiEq)
-          have hSub0 : fieldIdx.toNat - (locs 20).toNat = 0 := by omega
+          have hSub0 : fieldIdx.toNat - (locs 21).toNat = 0 := by omega
           rw [hSub0, hrWD] at hInst1
           simp only [VExpr.instProjFields, Option.some.injEq] at hInst1
           obtain ⟨_, _, _, hFFEq⟩ := hFF
@@ -407,9 +417,9 @@ theorem chk_infer_proj_field_loop_pwp {envM : ModuleEnv} {envV : VEnv} {lctx : V
             | ret => exact False.elim h)
       · -- Guard skipped and `i == field_idx`: `s_is_prop` must be 0, so `¬ HasType structTy (.sort .zero)`!
         rename_i hGuardOff hiEq
-        have hiEqNat : (locs 20).toNat = fieldIdx.toNat := by
+        have hiEqNat : (locs 21).toNat = fieldIdx.toNat := by
           rw [hL2] at hiEq; exact congrArg UInt32.toNat (beq_iff_eq.mp hiEq)
-        have hSub0 : fieldIdx.toNat - (locs 20).toNat = 0 := by omega
+        have hSub0 : fieldIdx.toNat - (locs 21).toNat = 0 := by omega
         rw [hSub0, hrWD] at hInst1
         simp only [VExpr.instProjFields, Option.some.injEq] at hInst1
         obtain ⟨_, _, _, hFFEq⟩ := hFF

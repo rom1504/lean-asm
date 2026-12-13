@@ -502,6 +502,36 @@ def parse_wasm(wasm_path: str) -> dict:
                         global_names[nm] = idx
                 p = sub_end
 
+    # Section 9: Element section (active indirect-call table initialization)
+    table_entries = {}
+    if 9 in sections:
+        s, _ = sections[9][0]
+        ecnt, p = read_uleb(data, s)
+        for _ in range(ecnt):
+            flags, p = read_uleb(data, p)
+            if flags == 0:
+                tidx = 0
+            elif flags == 2:
+                tidx, p = read_uleb(data, p)
+            else:
+                raise ValueError(f"Unsupported element segment flags: {flags}")
+            if data[p] != 0x41:
+                raise ValueError(f"Expected i32.const (0x41) in element offset expr, got 0x{data[p]:02x}")
+            p += 1
+            off, p = read_uleb(data, p)
+            if data[p] != 0x0B:
+                raise ValueError(f"Expected end (0x0b) in element offset expr, got 0x{data[p]:02x}")
+            p += 1
+            if flags == 2:
+                elemkind = data[p]
+                p += 1
+                if elemkind != 0x00:
+                    raise ValueError(f"Unsupported elemkind: 0x{elemkind:02x}")
+            nfuncs, p = read_uleb(data, p)
+            for slot_off in range(nfuncs):
+                fi, p = read_uleb(data, p)
+                table_entries[(tidx, off + slot_off)] = fi
+
     # Section 10: Code section
     s, e = sections[10][0]
     code_sec_len = e - s
@@ -536,6 +566,7 @@ def parse_wasm(wasm_path: str) -> dict:
         "func_names": func_names,
         "idx_to_name": idx_to_name,
         "global_names": global_names,
+        "table_entries": table_entries,
         "bodies": bodies,
         "funcs": funcs,
     }
@@ -705,8 +736,31 @@ def generate_all_kernel_bytes_split(info: dict, wasm_path: str, target_lines: in
     out.append("]")
     out.append("")
 
-    out.append(f"/-- Complete `Wasm.ModuleEnv` containing all decodable functions of `{wasm_path}`. -/")
-    out.append("def allKernelEnv : Wasm.ModuleEnv := fun fidx => allKernelTable.getD fidx none")
+    table_entries = info.get("table_entries", {})
+    idx_to_name = info.get("idx_to_name", {})
+    for (tidx, slot), fidx in sorted(table_entries.items()):
+        if fidx in dec_by_idx:
+            nm = idx_to_name.get(fidx, f"func_{fidx}")
+            out.append(f"/-- Named alias for indirect-call table entry (table {tidx}, slot {slot}): `${nm}` (`spec_{fidx}`). -/")
+            out.append(f"abbrev spec_{nm} : Wasm.FuncSpec := spec_{fidx}")
+    if table_entries:
+        out.append("")
+
+    out.append("/-- Indirect-call table entries from the Wasm binary's element section (`Wasm.tableSlotKey tableIdx slot`). -/")
+    out.append("def allKernelIndirectTable (key : Nat) : Option Wasm.FuncSpec :=")
+    out.append("  match key with")
+    for (tidx, slot), fidx in sorted(table_entries.items()):
+        if fidx in dec_by_idx:
+            key = 0x1000000 + tidx * 0x10000 + slot
+            nm = idx_to_name.get(fidx, f"func_{fidx}")
+            out.append(f"  | 0x{key:x} => some spec_{fidx} -- table {tidx}, slot {slot}: `${nm}`")
+    out.append("  | _ => none")
+    out.append("")
+
+    out.append(f"/-- Complete `Wasm.ModuleEnv` containing all decodable functions and indirect-call table slots of `{wasm_path}`. -/")
+    out.append("def allKernelEnv : Wasm.ModuleEnv := fun fidx =>")
+    out.append("  if fidx < 0x1000000 then allKernelTable.getD fidx none")
+    out.append("  else allKernelIndirectTable fidx")
     out.append("")
 
     out.append(f"/-- List of all decodable function indices in `{wasm_path}`. -/")

@@ -15,23 +15,40 @@ open VerticalSoundness Proofs.VerticalF2 VerticalSoundnessF2
 open Proofs.VerticalF3 VerticalSoundnessF3 Proofs.DeclAlloc Proofs.ArenaAlloc
 
 -- =============================================================================
--- 1. Monotone `ArenaMono` + `ArenaBudget` Typing Completeness Contracts
+-- 1. Size-Indexed Monotone `ArenaMono` + `ArenaBudget` Typing Contracts
 -- =============================================================================
 
-/--
-  Relaxed, allocating-compatible typing sub-checker completeness interface for
-  Step 6 of `$chk_add_decl` over monotone `ArenaMono A A'` + `ArenaBudget`:
-  each typing call may allocate up to `lStep` levels and `eStep` expressions
-  (updating globals `g 2`, `g 3`, caches, etc. freely) while preserving
-  `CompleteState`, `ArenaMono`, and the remaining `ArenaBudget`.
--/
-structure TypingCompletenessContractsMono (envM : ModuleEnv) (lStep eStep : Nat) : Prop where
+/-- Per-declaration typing level budget from expression-indexed `lStep : VExpr → Nat`. -/
+def declTypingLvlNeed (lStep : VExpr → Nat) (d : VDecl) : Nat :=
+  match d.val? with | none => 2 * lStep d.type | some v => lStep d.type + lStep v
+
+/-- Per-declaration typing expr budget from expression-indexed `eStep : VExpr → Nat`. -/
+def declTypingExprNeed (eStep : VExpr → Nat) (d : VDecl) : Nat :=
+  match d.val? with | none => 2 * eStep d.type | some v => eStep d.type + eStep v
+
+/-- Total typing level budget across a declaration list. -/
+def declsTypingLvlNeed (lStep : VExpr → Nat) : List VDecl → Nat
+  | [] => 0 | d :: ds => declTypingLvlNeed lStep d + declsTypingLvlNeed lStep ds
+
+/-- Total typing expr budget across a declaration list. -/
+def declsTypingExprNeed (eStep : VExpr → Nat) : List VDecl → Nat
+  | [] => 0 | d :: ds => declTypingExprNeed eStep d + declsTypingExprNeed eStep ds
+
+@[simp] theorem declTypingLvlNeed_zero (d : VDecl) : declTypingLvlNeed (fun _ => 0) d = 0 := by unfold declTypingLvlNeed; cases d.val? <;> simp
+@[simp] theorem declTypingExprNeed_zero (d : VDecl) : declTypingExprNeed (fun _ => 0) d = 0 := by unfold declTypingExprNeed; cases d.val? <;> simp
+@[simp] theorem declsTypingLvlNeed_zero : ∀ ds : List VDecl, declsTypingLvlNeed (fun _ => 0) ds = 0 | [] => rfl | d :: ds => by simp [declsTypingLvlNeed, declsTypingLvlNeed_zero ds]
+@[simp] theorem declsTypingExprNeed_zero : ∀ ds : List VDecl, declsTypingExprNeed (fun _ => 0) ds = 0 | [] => rfl | d :: ds => by simp [declsTypingExprNeed, declsTypingExprNeed_zero ds]
+
+/-- Size-indexed monotone typing sub-checker completeness interface for Step 6 of
+    `$chk_add_decl` over `ArenaMono` + `ArenaBudget`: each typing call may allocate up to
+    `lStep e` levels and `eStep e` expressions (for the expression `e` being checked). -/
+structure TypingCompletenessContractsMono (envM : ModuleEnv) (lStep eStep : VExpr → Nat) : Prop where
   declAllocSpec :
     envM FuncId.chk_decl_alloc = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc }
   inferTypeComplete :
-    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env),
-      ArenaBudget m g (lStep + lRem) (eStep + eRem) dRem → ∀ {typeE : UInt32} {u : VLevel},
+    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env) {typeE : UInt32} {u : VLevel},
       S.f3.arena.exprValid typeE → Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u) →
+      ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + lRem) (eStep (S.f3.arena.denoteExpr typeE) + eRem) dRem →
       ∃ ty : UInt32, ty ≠ 0 ∧ ∃ body : FuncBody, Decode.decodeBody rawBody_infer_type = some body ∧
         WasmTriple envM (fun st => st = ⟨initLocals [typeE], g, m, []⟩) body.instrs
           (FuncPost (fun st' => st'.stack = [ty] ∧ ArenaBudget st'.mem st'.globals lRem eRem dRem ∧
@@ -39,21 +56,22 @@ structure TypingCompletenessContractsMono (envM : ModuleEnv) (lStep eStep : Nat)
               S1.f3.arena.exprValid ty ∧
               Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (S1.f3.arena.denoteExpr ty)))
   ensureSortComplete :
-    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env),
-      ArenaBudget m g (lStep + lRem) (eStep + eRem) dRem → ∀ {ty : UInt32} {u : VLevel},
+    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env) {ty : UInt32} {e : VExpr} {u : VLevel},
       S.f3.arena.exprValid ty →
-      (∃ e, Spec.HasType env [] e (S.f3.arena.denoteExpr ty) ∧ Spec.HasType env [] e (.sort u)) →
+      Spec.HasType env [] e (S.f3.arena.denoteExpr ty) → Spec.HasType env [] e (.sort u) →
+      ArenaBudget m g (lStep e + lRem) (eStep e + eRem) dRem →
       WasmTriple envM (fun st => st = ⟨initLocals [ty], g, m, []⟩) ensureSortInstrs
         (FuncPost (fun st' => ∃ lvl : UInt32, st'.stack = [lvl] ∧ ¬(toInt32 lvl < 0) ∧
           ArenaBudget st'.mem st'.globals lRem eRem dRem ∧
           ∃ S1 : CompleteState st'.mem st'.globals env, ArenaMono S.f3.arena S1.f3.arena))
   verifyPairComplete :
-    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env),
-      ArenaBudget m g (lStep + lRem) (eStep + eRem) dRem → ∀ {valE typeE reqProp : UInt32} {u : VLevel},
+    ∀ {m g env lRem eRem dRem} (S : CompleteState m g env) {valE typeE reqProp : UInt32} {u : VLevel},
       S.f3.arena.exprValid typeE → S.f3.arena.exprValid valE →
       Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u) →
       (reqProp = 1 → u = .zero) →
       Spec.HasType env [] (S.f3.arena.denoteExpr valE) (S.f3.arena.denoteExpr typeE) →
+      ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + lStep (S.f3.arena.denoteExpr valE) + lRem)
+        (eStep (S.f3.arena.denoteExpr typeE) + eStep (S.f3.arena.denoteExpr valE) + eRem) dRem →
       ∃ body : FuncBody, Decode.decodeBody rawBody_chk_verify_decl_pair = some body ∧
         WasmTriple envM (fun st => st = ⟨initLocals [valE, typeE, reqProp], g, m, []⟩) body.instrs
           (FuncPost (fun st' => st'.stack = [1] ∧ ArenaBudget st'.mem st'.globals lRem eRem dRem ∧
@@ -102,29 +120,20 @@ structure TypingCompletenessContracts (envM : ModuleEnv) : Prop where
 
 private theorem budget_of_same_globals {m m' : ByteMem} {g : Nat → UInt32} {l e d : Nat}
     (B : ArenaBudget m g (0 + l) (0 + e) d) (hsz : m'.sizeBytes = m.sizeBytes) (h60 : m'.read32 60 = 0) :
-    ArenaBudget m' g l e d where
-  memSize := by rw [hsz]; exact B.memSize
-  lvlCap := by simpa using B.lvlCap
-  lvlNoRehash := by simpa using B.lvlNoRehash
-  lvlMaskLe := B.lvlMaskLe
-  exprCap := by simpa using B.exprCap
-  exprNoRehash := by simpa using B.exprNoRehash
-  exprMaskLe := B.exprMaskLe
-  declCap := B.declCap
-  declNoGrow := B.declNoGrow
-  envMaskLe := B.envMaskLe
-  persistent := B.persistent
-  lctxEmpty := B.lctxEmpty
-  clean60 := h60
-  g5Pos := B.g5Pos
-  gInit := B.gInit
+    ArenaBudget m' g l e d :=
+  { memSize := by rw [hsz]; exact B.memSize, lvlCap := by simpa using B.lvlCap,
+    lvlNoRehash := by simpa using B.lvlNoRehash, lvlMaskLe := B.lvlMaskLe,
+    exprCap := by simpa using B.exprCap, exprNoRehash := by simpa using B.exprNoRehash,
+    exprMaskLe := B.exprMaskLe, declCap := B.declCap, declNoGrow := B.declNoGrow,
+    envMaskLe := B.envMaskLe, persistent := B.persistent, lctxEmpty := B.lctxEmpty,
+    clean60 := h60, g5Pos := B.g5Pos, gInit := B.gInit }
 
-/-- Legacy no-allocation contracts embed into `TypingCompletenessContractsMono envM 0 0`. -/
+/-- Legacy no-allocation contracts embed into `TypingCompletenessContractsMono envM (fun _ => 0) (fun _ => 0)`. -/
 theorem TypingCompletenessContracts.toMono {envM : ModuleEnv}
-    (htc : TypingCompletenessContracts envM) : TypingCompletenessContractsMono envM 0 0 where
+    (htc : TypingCompletenessContracts envM) : TypingCompletenessContractsMono envM (fun _ => 0) (fun _ => 0) where
   declAllocSpec := htc.declAllocSpec
   inferTypeComplete := by
-    intro _ _ _ _ _ _ S B _ _ htV hSort
+    intro _ _ _ _ _ _ S _ _ htV hSort B
     obtain ⟨ty, hty0, body, hdec, htr⟩ := htc.inferTypeComplete S htV hSort
     refine ⟨ty, hty0, body, hdec, fun st hst => wp_conseq (htr st hst) ?_⟩
     rintro c st' ⟨hc, hstk, hg, _, hsz, S1, heV, heD, hlV, hlD, htyV, hTyp⟩
@@ -132,18 +141,18 @@ theorem TypingCompletenessContracts.toMono {envM : ModuleEnv}
       rw [hg]; exact ⟨S1, ⟨fun e he => ⟨by rw [heV]; exact he, by rw [heD]⟩,
        fun l hl => ⟨by rw [hlV]; exact hl, by rw [hlD]⟩⟩, htyV, hTyp⟩⟩
   ensureSortComplete := by
-    intro _ _ _ _ _ _ S B _ _ htyV hEx st hst
-    refine wp_conseq (htc.ensureSortComplete S htyV hEx st hst) ?_
+    intro _ _ _ _ _ _ S _ e _ htyV hT1 hT2 B st hst
+    refine wp_conseq (htc.ensureSortComplete S htyV ⟨e, hT1, hT2⟩ st hst) ?_
     rintro c st' ⟨hc, lvl, hstk, hnn, hg, _, hsz, S1, heV, heD, hlV, hlD⟩
     refine ⟨hc, lvl, hstk, hnn, by rw [hg]; exact budget_of_same_globals B hsz S1.f3.hclean60, by
       rw [hg]; exact ⟨S1, ⟨fun e he => ⟨by rw [heV]; exact he, by rw [heD]⟩,
        fun l hl => ⟨by rw [hlV]; exact hl, by rw [hlD]⟩⟩⟩⟩
   verifyPairComplete := by
-    intro _ _ _ _ _ _ S B _ _ _ _ htV hvV hTyS hReq hValT
+    intro _ _ _ _ _ _ S _ _ _ _ htV hvV hTyS hReq hValT B
     obtain ⟨body, hdec, htr⟩ := htc.verifyPairComplete S htV hvV hTyS hReq hValT
     refine ⟨body, hdec, fun st hst => wp_conseq (htr st hst) ?_⟩
     rintro c st' ⟨hc, hstk, hg, _, hsz, S1, heV, heD, hlV, hlD⟩
-    refine ⟨hc, hstk, by rw [hg]; exact budget_of_same_globals B hsz S1.f3.hclean60, by
+    refine ⟨hc, hstk, by rw [hg]; exact budget_of_same_globals (by simpa using B) hsz S1.f3.hclean60, by
       rw [hg]; exact ⟨S1, ⟨fun e he => ⟨by rw [heV]; exact he, by rw [heD]⟩,
        fun l hl => ⟨by rw [hlV]; exact hl, by rw [hlD]⟩⟩⟩⟩
 
@@ -268,15 +277,14 @@ def AddDeclPost {m g env} (S : CompleteState m g env)
         ⟨setAt (setAt loc6 9 (g6 5)) 10 (declAddr (g6 5)), setAt g6 5 (g6 5 + 1), mS6, []⟩ = .ok c8 st'
 
 /-- Total-correctness `WasmTriple` for `$chk_add_decl` (func 257) returning `[1]`
-    over monotone `ArenaMono` + `ArenaBudget` and ANY `envM` satisfying
-    `SubVerticalNonTyping envM` (including real `Generated.All.allKernelEnv`!). -/
+    over size-indexed `ArenaMono` + `ArenaBudget` and `SubVerticalNonTyping envM`. -/
 theorem chk_add_decl_complete_triple
-    {envM : ModuleEnv} {lStep eStep : Nat}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
     (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
-    (S : CompleteState m g env)
-    (B : ArenaBudget m g (2 * lStep + lRem) (2 * eStep + eRem) (dRem + 1))
-    {d : VDecl} (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d)
+    (S : CompleteState m g env) {d : VDecl}
+    (B : ArenaBudget m g (declTypingLvlNeed lStep d + lRem) (declTypingExprNeed eStep d + eRem) (dRem + 1))
+    (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d)
     {typeE valE : UInt32}
     (htV : S.f3.arena.exprValid typeE) (htD : S.f3.arena.denoteExpr typeE = d.type)
     (hvInfo : declKind d ≠ 1 → S.f3.arena.exprValid valE ∧
@@ -482,9 +490,11 @@ theorem chk_add_decl_complete_triple
       rintro stLpV ⟨hstkLpV, hgLpV, hmLpV⟩; refine ⟨[1], by simp [hstkLpV, takeResults], ?_⟩; rw [hgLpV, hmLpV]
       apply wp_i32Eqz; apply wp_ifElse_false (by decide); apply wp_nil
       apply wp_localGet; apply wp_localGet; apply wp_localGet; wasm_norm
-      have Bp : ArenaBudget m g (lStep + lRem) (eStep + eRem) (dRem + 1) := B.mono (by omega) (by omega) (Nat.le_refl _)
+      have Bp : ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + lStep (S.f3.arena.denoteExpr valE) + lRem)
+          (eStep (S.f3.arena.denoteExpr typeE) + eStep (S.f3.arena.denoteExpr valE) + eRem) (dRem + 1) :=
+        B.mono (by simp [declTypingLvlNeed, hvSome, htD, hvD]) (by simp [declTypingExprNeed, hvSome, htD, hvD]) (Nat.le_refl _)
       obtain ⟨bodyP, hdecP, htrP⟩ :=
-        htc.verifyPairComplete S Bp htV hvV (by rw [htD]; exact hTySort) hReqP (by rw [hvD, htD]; exact hValTyp)
+        htc.verifyPairComplete S htV hvV (by rw [htD]; exact hTySort) hReqP (by rw [hvD, htD]; exact hValTyp) Bp
       refine wp_call henvPair hdecP (by rfl) (htrP _ rfl) ?_
       rintro stP ⟨hstkP, BP, SP, hMonoP⟩; refine ⟨[1], by simp [hstkP, takeResults], ?_⟩
       apply wp_i32Eqz; apply wp_ifElse_false (by decide); apply wp_nil; apply wp_nil
@@ -493,15 +503,18 @@ theorem chk_add_decl_complete_triple
     | «axiom» n lps ty =>
       simp [CoreDttDecl] at hCore; simp [Spec.ValidDecl] at hValid; obtain ⟨_, _, _, _, u, hTySort⟩ := hValid
       apply wp_ifElse_true (by simp [declKind, boolToU32]); apply wp_localGet; wasm_norm
-      have Bi : ArenaBudget m g (lStep + (lStep + lRem)) (eStep + (eStep + eRem)) (dRem + 1) := B.mono (by omega) (by omega) (Nat.le_refl _)
-      obtain ⟨tyId, htyNe0, bodyInf, hdecInf, htrInf⟩ := htc.inferTypeComplete S Bi htV (by rw [htD]; exact hTySort)
+      have Bi : ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + (lStep ty + lRem))
+          (eStep (S.f3.arena.denoteExpr typeE) + (eStep ty + eRem)) (dRem + 1) :=
+        B.mono (by simp [declTypingLvlNeed, VDecl.val?, VDecl.type, htD]; omega)
+               (by simp [declTypingExprNeed, VDecl.val?, VDecl.type, htD]; omega) (Nat.le_refl _)
+      obtain ⟨tyId, htyNe0, bodyInf, hdecInf, htrInf⟩ := htc.inferTypeComplete S htV (by rw [htD]; exact hTySort) Bi
       refine wp_call henvInf hdecInf (by rfl) (htrInf _ rfl) ?_
       rintro stI ⟨hstkI, BI, SI, hMonoI, htyIdV, hTypI⟩; refine ⟨[tyId], by simp [hstkI, takeResults], ?_⟩
       apply wp_localSet; apply wp_localGet; apply wp_i32Eqz; wasm_norm
       apply wp_ifElse_false (by rw [beq_false_of_ne htyNe0]; rfl); apply wp_nil
       apply wp_localGet; wasm_norm
       have hTypI' : Spec.HasType env [] ty (SI.f3.arena.denoteExpr tyId) := by rw [htD] at hTypI; exact hTypI
-      refine wp_call henvSort decode_ensure_sort (by rfl) (htc.ensureSortComplete SI BI htyIdV ⟨ty, hTypI', hTySort⟩ _ rfl) ?_
+      refine wp_call henvSort decode_ensure_sort (by rfl) (htc.ensureSortComplete SI htyIdV hTypI' hTySort BI _ rfl) ?_
       rintro stS ⟨lvl, hstkS, hnonneg, BS, SS, hMonoS⟩; refine ⟨[lvl], by simp [hstkS, takeResults], ?_⟩
       apply wp_i32Const; apply wp_i32LtS
       have hltF : (boolToU32 (decide (toInt32 lvl < toInt32 0)) != 0) = false := by

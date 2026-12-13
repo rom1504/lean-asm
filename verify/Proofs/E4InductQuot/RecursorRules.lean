@@ -23,15 +23,11 @@ import Proofs.VerticalCore
     exact agreement with `Spec.VDecl.recursor` and `Spec.RecArgSpec` / `evalRecArgSpecs`
   - Concrete recursor rule soundness for `Nat.rec`, `Bool.rec`, `List.rec`, and `Eq.rec`.
 -/
-
 namespace Proofs.E4InductQuot
-
 open Wasm Wasm.Hoare Wasm.VCG Kernel Spec Generated.All Generated.Vertical Proofs.VerticalCore
-
 -- =============================================================================
 -- 1. Exact Real-Bytecode Decodes (`rfl`)
 -- =============================================================================
-
 /-- Exact decoded AST of `$chk_lctx_push_binder` (`spec_273`, 21 bytes). -/
 def chkLctxPushBinderInstrs : List Instr := [
   .localGet 0, .call FuncId.chk_expr_a,
@@ -40,11 +36,9 @@ def chkLctxPushBinderInstrs : List Instr := [
   .localGet 0, .call FuncId.chk_expr_d,
   .call FuncId.lctx_push
 ]
-
 /-- **100% Exact 21-byte decode of `$chk_lctx_push_binder` (`spec_273`) by `rfl`!** -/
 theorem decode_chk_lctx_push_binder :
     Decode.decodeBody spec_273.rawBytes = some ⟨0, chkLctxPushBinderInstrs⟩ := by rfl
-
 /-- Exact decoded AST of `$chk_build_rec_prefix` (`spec_270`, 45 bytes). -/
 def chkBuildRecPrefixInstrs : List Instr := [
   .localGet 0, .localGet 1, .localGet 2, .call FuncId.expr_mk_const, .localSet 9,
@@ -52,7 +46,6 @@ def chkBuildRecPrefixInstrs : List Instr := [
   .localGet 9, .localGet 5, .localGet 6, .call FuncId.chk_app_fvars, .localSet 9,
   .localGet 9, .localGet 7, .localGet 8, .call FuncId.chk_app_fvars
 ]
-
 /-- **100% Exact 45-byte decode of `$chk_build_rec_prefix` (`spec_270`) by `rfl`!** -/
 theorem decode_chk_build_rec_prefix :
     Decode.decodeBody spec_270.rawBytes = some ⟨1, chkBuildRecPrefixInstrs⟩ := by rfl
@@ -392,24 +385,32 @@ structure RecRule where
   deriving Repr, DecidableEq
 
 /-- Exact Wasm32 instruction sequence storing a 12-byte `RecRule` `[ctor_name, n_fields, rhs]`
-    at `rule_addr` (`wat/03_checker.wat` L3225–3227).
-    Locals: `0 = rule_addr`, `1 = ctor_name`, `2 = n_fields`, `3 = rhs`. -/
+    at `rule_addr` (`spec_280` `$chk_build_mutual_recursor`, bytes `1558..1579`).
+    Locals: `71 = rule_addr`, `52 = ctor_name`, `55 = n_fields`, `60 = rhs`. -/
 def recRuleStoreInstrs : List Instr := [
-  .localGet 0, .localGet 1, .i32Store 2 0,
-  .localGet 0, .localGet 2, .i32Store 2 4,
-  .localGet 0, .localGet 3, .i32Store 2 8
+  .localGet 71, .localGet 52, .i32Store 2 0,
+  .localGet 71, .localGet 55, .i32Store 2 4,
+  .localGet 71, .localGet 60, .i32Store 2 8
 ]
+
+set_option maxRecDepth 16384 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `recRuleStoreInstrs` is verbatim
+    bytes `1558..1579` of `spec_280` (`$chk_build_mutual_recursor`). -/
+theorem decode_rec_rule_store_slice :
+    Decode.decodePrefix (spec_280.rawBytes.drop 1558) 9 20 =
+      some (recRuleStoreInstrs, spec_280.rawBytes.drop 1579) := rfl
 
 /-- **Real-Bytecode `PartialTriple` for `RecRule` Registration via `pwp_vcg_raw` + `ArenaValid`**:
     Writing `[ctorName, numFields, rhs]` to `ruleAddr` inside the Aux arena `[0x5C000000, 0x61FFFFF0)`
     preserves `ArenaValid` and stores the exact 3 words at `ruleAddr + {0, 4, 8}`! -/
 theorem rec_rule_store_pwp (env : ModuleEnv) {envV : VEnv} {lctx : VLctx}
-    (ruleAddr ctorName nFields rhs : UInt32) (g : Nat → UInt32) (m : ByteMem)
-    (A : ArenaValid m g envV lctx)
+    (loc : Nat → UInt32) (ruleAddr ctorName nFields rhs : UInt32)
+    (hL71 : loc 71 = ruleAddr) (hL52 : loc 52 = ctorName) (hL55 : loc 55 = nFields) (hL60 : loc 60 = rhs)
+    (g : Nat → UInt32) (m : ByteMem) (A : ArenaValid m g envV lctx)
     (hlo : Kernel.auxArenaStart ≤ ruleAddr.toNat)
     (hhi : ruleAddr.toNat + 12 ≤ Kernel.auxArenaLimit) :
     PartialTriple env
-      (fun st => st = ⟨initLocals [ruleAddr, ctorName, nFields, rhs], g, m, []⟩)
+      (fun st => st = ⟨loc, g, m, []⟩)
       recRuleStoreInstrs
       (NormalPost (fun st' =>
         st'.globals = g ∧
@@ -418,8 +419,10 @@ theorem rec_rule_store_pwp (env : ModuleEnv) {envV : VEnv} {lctx : VLctx}
                     (ruleAddr + 4) nFields) (ruleAddr + 8) rhs ∧
         Nonempty (ArenaValid st'.mem g envV lctx))) := by
   rintro _ rfl; unfold recRuleStoreInstrs NormalPost
-  pwp_vcg_raw
-  refine ⟨rfl, ⟨?_⟩⟩
+  apply pwp_localGet; rw [hL71]; apply pwp_localGet; rw [hL52]; apply pwp_i32Store0_raw; intro _
+  apply pwp_localGet; rw [hL71]; apply pwp_localGet; rw [hL55]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [hL71]; apply pwp_localGet; rw [hL60]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_nil; refine ⟨rfl, rfl, rfl, rfl, ⟨?_⟩⟩
   have h4 : (ruleAddr + 4).toNat = ruleAddr.toNat + 4 := by
     rw [UInt32.toNat_add]; have : Kernel.auxArenaLimit < 2 ^ 32 := by unfold Kernel.auxArenaLimit; omega
     exact Nat.mod_eq_of_lt (by omega)
@@ -453,43 +456,45 @@ def RecDeclMeta.toVDecl (rm : RecDeclMeta) : VDecl :=
     rm.numParams rm.numIndices rm.numMotives rm.numMinors
 
 /-- Exact Wasm32 instruction sequence writing the 13 metadata words of a `kind = 8` (`Rec`)
-    declaration at `rec_addr` (`wat/03_checker.wat` L3283–3295).
-    Locals: `0 = rec_addr`, `1 = rec_name`, `2 = rec_lp_off`, `3 = rec_lp_len`, `4 = rec_ty`,
-            `5 = ind_name`, `6 = num_params`, `7 = num_indices`, `8 = num_motives`,
-            `9 = num_minors`, `10 = rules_off`, `11 = num_rules`, `12 = k_rule`. -/
+    declaration at `rec_addr` (`spec_280` `$chk_build_mutual_recursor`, bytes `1864..1955`).
+    Locals: `65 = rec_addr`, `14 = rec_name`, `18 = rec_lp_off`, `17 = rec_lp_len`, `58 = rec_ty`,
+            `10 = ind_name`, `3 = num_params`, `11 = num_indices`, `5 = num_motives`,
+            `7 = num_minors`, `23 = rules_off`, `16 = num_rules`, `12 = k_rule`. -/
 def recDeclStoreInstrs : List Instr := [
-  .localGet 0, .i32Const 8,  .i32Store 2 0,
-  .localGet 0, .localGet 1,  .i32Store 2 4,
-  .localGet 0, .localGet 2,  .i32Store 2 8,
-  .localGet 0, .localGet 3,  .i32Store 2 12,
-  .localGet 0, .localGet 4,  .i32Store 2 16,
-  .localGet 0, .localGet 5,  .i32Store 2 20,
-  .localGet 0, .localGet 6,  .i32Store 2 24,
-  .localGet 0, .localGet 7,  .i32Store 2 28,
-  .localGet 0, .localGet 8,  .i32Store 2 32,
-  .localGet 0, .localGet 9,  .i32Store 2 36,
-  .localGet 0, .localGet 10, .i32Store 2 40,
-  .localGet 0, .localGet 11, .i32Store 2 44,
-  .localGet 0, .localGet 12, .i32Store 2 48
+  .localGet 65, .i32Const 8,  .i32Store 2 0,
+  .localGet 65, .localGet 14, .i32Store 2 4,
+  .localGet 65, .localGet 18, .i32Store 2 8,
+  .localGet 65, .localGet 17, .i32Store 2 12,
+  .localGet 65, .localGet 58, .i32Store 2 16,
+  .localGet 65, .localGet 10, .i32Store 2 20,
+  .localGet 65, .localGet 3,  .i32Store 2 24,
+  .localGet 65, .localGet 11, .i32Store 2 28,
+  .localGet 65, .localGet 5,  .i32Store 2 32,
+  .localGet 65, .localGet 7,  .i32Store 2 36,
+  .localGet 65, .localGet 23, .i32Store 2 40,
+  .localGet 65, .localGet 16, .i32Store 2 44,
+  .localGet 65, .localGet 12, .i32Store 2 48
 ]
 
-/-- **Real-Bytecode `PartialTriple` for `kind = 8` Recursor Declaration Registration via `pwp_vcg_raw`**:
+set_option maxRecDepth 16384 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `recDeclStoreInstrs` is verbatim
+    bytes `1864..1955` of `spec_280` (`$chk_build_mutual_recursor`). -/
+theorem decode_rec_decl_store_slice :
+    Decode.decodePrefix (spec_280.rawBytes.drop 1864) 39 50 =
+      some (recDeclStoreInstrs, spec_280.rawBytes.drop 1955) := rfl
+
+/-- **Real-Bytecode `PartialTriple` for `kind = 8` Recursor Declaration Registration**:
     Proves that `recDeclStoreInstrs` writes all 13 `Rec` declaration fields matching
-    `Spec.VDecl.recursor` (`kind = 8`, `name`, `lparams`, `type`, `numParams`, `numIndices`,
-    `numMotives`, `numMinors`, `rules_off`, `numRules`, `kRule`) cleanly into `ByteMem`! -/
-theorem rec_decl_register_pwp (env : ModuleEnv)
+    `Spec.VDecl.recursor` cleanly into `ByteMem`! -/
+theorem rec_decl_register_pwp (env : ModuleEnv) (loc : Nat → UInt32)
     (recAddr recName recLpOff recLpLen recTy indName numParams numIndices
      numMotives numMinors rulesOff numRules kRule : UInt32)
+    (h65 : loc 65 = recAddr) (h14 : loc 14 = recName) (h18 : loc 18 = recLpOff) (h17 : loc 17 = recLpLen)
+    (h58 : loc 58 = recTy) (h10 : loc 10 = indName) (h3 : loc 3 = numParams) (h11 : loc 11 = numIndices)
+    (h5 : loc 5 = numMotives) (h7 : loc 7 = numMinors) (h23 : loc 23 = rulesOff) (h16 : loc 16 = numRules) (h12 : loc 12 = kRule)
     (g : Nat → UInt32) (m : ByteMem) :
-    PartialTriple env
-      (fun st => st = ⟨initLocals [recAddr, recName, recLpOff, recLpLen, recTy, indName,
-                                   numParams, numIndices, numMotives, numMinors,
-                                   rulesOff, numRules, kRule], g, m, []⟩)
-      recDeclStoreInstrs
-      (NormalPost (fun st' =>
-        st'.globals = g ∧
-        st'.stack = [] ∧
-        st'.mem.sizeBytes = m.sizeBytes ∧
+    PartialTriple env (fun st => st = ⟨loc, g, m, []⟩) recDeclStoreInstrs
+      (NormalPost (fun st' => st'.globals = g ∧ st'.stack = [] ∧ st'.mem.sizeBytes = m.sizeBytes ∧
         st'.mem =
           write32Raw (write32Raw (write32Raw (write32Raw (write32Raw (write32Raw
           (write32Raw (write32Raw (write32Raw (write32Raw (write32Raw (write32Raw
@@ -499,7 +504,14 @@ theorem rec_decl_register_pwp (env : ModuleEnv)
             (recAddr + 28) numIndices) (recAddr + 32) numMotives) (recAddr + 36) numMinors)
             (recAddr + 40) rulesOff) (recAddr + 44) numRules) (recAddr + 48) kRule)) := by
   rintro _ rfl; unfold recDeclStoreInstrs NormalPost
-  pwp_vcg_raw
+  apply pwp_localGet; rw [h65]; apply pwp_i32Const; apply pwp_i32Store0_raw; intro _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h14]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h18]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h17]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h58]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h10]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h3]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h11]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h5]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h7]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h23]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h16]; apply pwp_i32Store_raw_add; intro _ _; apply pwp_localGet; rw [h65]; apply pwp_localGet; rw [h12]; apply pwp_i32Store_raw_add; intro _ _
+  apply pwp_nil; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 -- =============================================================================
 -- 5. Concrete `RecRule` & `evalRecArgSpecs` Correctness (`Nat`, `Bool`, `List`, `Eq`)

@@ -1,39 +1,21 @@
 import Proofs.CoreDttSound.InferLet
 import Proofs.CoreDttSound.TypedExec
 import Proofs.CoreDttSound.ZeroContracts
+import Proofs.CoreDttSound.RecursionKnot
 import Proofs.InferAppBinder
 
 /-!
-  `Proofs.CoreDttSound` — Wave 23 Track 1 Flagship:
-  Complete Zero-Contract Core DTT Soundness over `Wasm.TypedEval`
-  + Real-Bytecode `$chk_infer_let` + Concrete Nonempty `betaId` Witness.
-
-  Composes:
-  - `Proofs.CoreDttSound.InferLet` (`chk_infer_let_pwp` / `chk_infer_let_sound` directly on
-    real 464-byte `rawBody_chk_infer_let` via auto-decoded `Generated.Decoded.decode_chk_infer_let`)
-  - `Proofs.InferAppBinder` (`chk_infer_app_pwp`, `chk_infer_binder_pwp`,
-    `chk_infer_lam_pwp`, `chk_infer_forall_pwp`)
-  - `Proofs.WhnfDefEqSound` (`defEqCachedContract_of_bytecode`, `is_def_eq_sound`,
-    `is_def_eq_types_sound`, `whnf_core_sound`)
-  - `Proofs.CoreDttSound.ZeroContracts` (`f3Contracts_of_bytecode` — eliminates ALL 6 fields
-    of `F3Contracts` from purely syntactic bytecode bindings `CoreDttBytecodeEnv`)
-  - `Proofs.CoreDttSound.TypedExec` (`TypedExecKernel` over `Wasm.TypedEval` + bidirectional
-    `Wasm.TypedBridge` lifting via `byteExecRaw_of_typedExecRaw` / `typedExecRaw_of_byteExecRaw`)
-  - `Proofs.KernelWitness` (`kernel_init_to_valid_env_execKernel`, `witness_betaId_prefix`,
-    `witness_polyIdAx_prefix`, `betaIdDecl`, `polyIdAxDecl`)
+  `Proofs.CoreDttSound` — Core DTT Soundness over `Wasm.TypedEval` & Real `allKernelEnv`
+  + Wave 26 Fuel-Indexed 16-Function Mutual-Recursion Knot (`core_dtt_mutual_recursion_knot`).
 
   Flagship Theorems:
-  1. `core_dtt_sound_typedEval`:
-     **ZERO-CONTRACT** Universal Core DTT Soundness directly over `Wasm.TypedEval`:
-     starting from `postKernelInit`, ANY `TypedExecKernel` sequence of real Wasm32
-     allocator calls + `$chk_add_decl` calls yields `ArenaValid ∧ Spec.ValidEnv env`.
-  2. `witness_betaId_typedEval_zero_contracts`:
-     Direct instantiation of `core_dtt_sound_typedEval` on the concrete nonempty `betaId`
-     witness (`def betaId : ∀ (A : Type 0), A → A := (λ f, f) (λ A x, x)`), proving
-     non-vacuity over `Wasm.TypedEval` with **ZERO** semantic contract hypotheses!
-  3. `witness_polyIdAx_typedEval_zero_contracts`:
-     Direct instantiation on `axiom polyId : ∀ (A : Type 0), A → A` over `Wasm.TypedEval`
-     with **ZERO** semantic contract hypotheses!
+  1. `core_dtt_sound_typedEval`, `witness_betaId_typedEval_zero_contracts`,
+     `witness_polyIdAx_typedEval_zero_contracts`: `Wasm.TypedEval` Core DTT soundness.
+  2. `execKernel_singleDecl_allKernelEnv_mono_sound`, `witness_polyIdAx_allKernelEnv_mono_sound`,
+     `witness_betaId_allKernelEnv_mono_sound`: Universal monotone-arena `allKernelEnv` soundness.
+  3. `core_dtt_mutual_recursion_knot_allKernelEnv` / `allKernelEnv_core_dtt_knot_unbounded`:
+     Closes the 16-function mutual-recursion knot (`$infer_type` ↔ `$chk_infer_{app,binder,lam,forall,let}`
+     ↔ `$is_def_eq_types` ↔ `$whnf`) on real `Generated.All.allKernelEnv` for ALL fuels `n : Nat`.
 -/
 
 namespace Proofs.CoreDttSound
@@ -543,5 +525,14 @@ theorem witness_betaId_allKernelEnv_mono_sound
          fun _ _ h => by simp [betaIdDecl] at h⟩)
       rfl
   exact ⟨g', m', hTrace, hg2, hg3, hg5, hVE, hArena⟩
+
+/-- **Flagship Wave 26 Theorem (`core_dtt_mutual_recursion_knot_allKernelEnv`)**:
+    Closes the 16-function Core DTT mutual-recursion knot on real `Generated.All.allKernelEnv`
+    for ALL fuels `n : Nat` (zero synthetic decode stubs, zero reliance on `AppOps.statInc_pwp`'s
+    old `st1.mem = m`), given only the 7 non-wrapper single-step body transformers. -/
+theorem core_dtt_mutual_recursion_knot_allKernelEnv {env : VEnv} {Inv : KnotInv env}
+    (S : CoreDttKnotStepContracts env Inv) :
+    KnotBytecodeEnv allKernelEnv ∧ ∀ n : Nat, CoreDttKnotState env Inv n :=
+  ⟨allKernelEnv_satisfies_knotBytecodeEnv, core_dtt_mutual_recursion_knot S⟩
 
 end Proofs.CoreDttSound
