@@ -569,7 +569,7 @@
     (local.set $base_aux (global.get $g_par_base_aux_ptr))
     (if (i32.ne (local.get $base) (i32.const 0))
       (then
-        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 12288)))
+        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 131072)))
         (if (i32.lt_u (local.get $base) (i32.const 0x015FFFF0))
           (then
             (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x015F0000))

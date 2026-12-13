@@ -1215,6 +1215,10 @@
     (local $v_htag v128)
     (local $v_zero v128)
     (local $v_fpmask v128)
+    (local $steps i32)
+    (local $orig_slot i32)
+    (local.set $orig_slot (local.get $slot))
+    (local.set $steps (i32.const 0))
     (local.set $limit (i32.sub (local.get $mask) (i32.const 4)))
     (local.set $v_htag (i32x4.splat (local.get $htag)))
     (local.set $v_zero (v128.const i32x4 0 0 0 0))
@@ -1248,6 +1252,20 @@
             (then
               (return (i32.or (i32.const 0x80000000)
                 (i32.add (local.get $ht_off) (i32.shl (i32.ctz (local.get $m_emp)) (i32.const 2)))))
+            )
+          )
+          (local.set $steps (i32.add (local.get $steps) (i32.const 1)))
+          (if (i32.ge_u (local.get $steps) (i32.const 24))
+            (then
+              ;; Transient Expr HT saturated at max 2M slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
+              (if (i32.and
+                    (i32.eq (local.get $ht_base) (i32.const 0x35400000))
+                    (i32.eq (local.get $mask) (i32.const 0x1FFFFF)))
+                (then
+                  (memory.fill (i32.const 0x35400000) (i32.const 0) (i32.const 0x00800000))
+                  (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
+                )
+              )
             )
           )
           (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 4)) (local.get $mask)))
@@ -1291,6 +1309,10 @@
     (local $v_htag v128)
     (local $v_zero v128)
     (local $v_fpmask v128)
+    (local $steps i32)
+    (local $orig_slot i32)
+    (local.set $orig_slot (local.get $slot))
+    (local.set $steps (i32.const 0))
     (local.set $limit (i32.sub (local.get $mask) (i32.const 4)))
     (local.set $v_htag (i32x4.splat (local.get $htag)))
     (local.set $v_zero (v128.const i32x4 0 0 0 0))
@@ -1327,6 +1349,20 @@
             (then
               (return (i32.or (i32.const 0x80000000)
                 (i32.add (local.get $ht_off) (i32.shl (i32.ctz (local.get $m_emp)) (i32.const 2)))))
+            )
+          )
+          (local.set $steps (i32.add (local.get $steps) (i32.const 1)))
+          (if (i32.ge_u (local.get $steps) (i32.const 24))
+            (then
+              ;; Transient Expr HT saturated at max 2M slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
+              (if (i32.and
+                    (i32.eq (local.get $ht_base) (i32.const 0x35400000))
+                    (i32.eq (local.get $mask) (i32.const 0x1FFFFF)))
+                (then
+                  (memory.fill (i32.const 0x35400000) (i32.const 0) (i32.const 0x00800000))
+                  (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
+                )
+              )
             )
           )
           (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 4)) (local.get $mask)))
