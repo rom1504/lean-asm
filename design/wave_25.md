@@ -19,7 +19,19 @@
 
 ---
 
-## Six Conflict-Free Parallel Tracks
+## Seven Conflict-Free Parallel Tracks + Post-Merge Adversarial Audit Gate
+
+### Track 7 — Adversarial Proof Auditor (Option A, Parallel)
+- **Owned files**: NEW `verify/Proofs/Audit/Wave24Audit.lean`, NEW `verify/audit_satisfiability.py` (read-only audit of all existing modules; zero edits to Tracks 1–6's files).
+- **Deliverables**:
+  1. Adversarially audit Wave 24's new modules (`E4InductQuot`, `NdjsonEntry`, `WhnfDefEqSound/{WhnfDelta,WhnfProjIota,DefEqEtaProofIrrel}`, `InferAppBinder/InferProj`) and all 233 theorems in `verify/CheckAxioms.lean` for any hidden vacuous hypotheses, synthetic decode stubs, contradictory `ModuleEnv` assumptions, or un-instantiable no-allocation (`st'.globals = g`) postconditions.
+  2. In `verify/Proofs/Audit/Wave24Audit.lean`, mechanically prove `Generated.All.allKernelEnv` satisfiability (zero axioms) for every audited module's `ModuleEnv`/decode hypotheses, and emit a brutal, concrete list of every remaining open/unsatisfiable hypothesis for `verify/OBLIGATIONS.md`.
+  3. Build `verify/audit_satisfiability.py` as a lightweight automated gate check scanning `verify/Proofs/` for forbidden synthetic stub patterns and verifying `Proofs.Audit.Wave24Audit` builds cleanly.
+
+### Post-Merge Adversarial Audit Gate (Option B, Sequential Before Push)
+- After Tracks 1–7 merge onto `main` and `make gate` passes, run a dedicated post-merge adversarial audit subagent on the **merged Wave 25 diff** (Tracks 1–4's new `VerticalF3`, `RealDefEqCore`, `P0`, `RecursionKnot`, `C1` proofs) to verify zero vacuous hypotheses or synthetic stubs slipped in before final `OBLIGATIONS.md` update, `report/wave_25.md`, and `git push origin main`.
+
+---
 
 ### Track 1 — `VerticalF3` Real-Executable Generalization (`SubEnv` + Monotone `ArenaMono`)
 - **Owned files**: `verify/Proofs/VerticalF3Split/`, `verify/VerticalSoundnessF3.lean`, `verify/Proofs/CoreDttSound/ZeroContracts.lean`, `verify/Proofs/CoreDttSound.lean`.
