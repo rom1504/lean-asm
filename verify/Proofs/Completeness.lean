@@ -21,12 +21,22 @@ import Proofs.Completeness.AuditDischarge
   - `Proofs.Completeness.DeclHelpers`: direct bytecode `WasmTriple`s for all non-typing
     phases of `$chk_add_decl` (`$chk_name_hash`, `$env_find` miss, `$chk_is_closed`,
     `$chk_lparams_unique`, `$chk_expr_lparams_ok`, `$env_insert`).
-  - `Proofs.Completeness.DeclStep`: `CoreDttDecl`, minimal explicit
+  - `Proofs.Completeness.CoreTypingComplete` (Wave 25 `C1`): `SubVerticalNonTyping`,
+    mechanical zero-axiom `subVertical_allKernelEnv`, monotone `ArenaMono`, and
+    real-bytecode completeness for `$ensure_sort` (eliminating `hlvlSigned`),
+    `$chk_count_lam_forall`, `$level_is_zero`, `$chk_infer_sort`,
+    `$chk_require_def_eq_types`, `$chk_check_type`, and `$chk_verify_decl_pair`.
+  - `Proofs.Completeness.DeclStep`: `CoreDttDecl`, relaxed monotone
+    `TypingCompletenessContractsMono` (over `ArenaMono` + `ArenaBudget`) + legacy
     `TypingCompletenessContracts`, and total-correctness `chk_add_decl_complete_triple`.
-  - `Proofs.Completeness.DeclComplete`: **`chk_add_decl_step_complete`**,
-    **`decl_ingest_and_accept_complete`**, **`env_completeness`**, and flagship
-    **`kernel_init_completeness`** (multi-declaration bounded-resource completeness
-    starting directly from `postKernelInit`).
+  - `Proofs.Completeness.DeclComplete`: **`chk_add_decl_step_complete_mono`**,
+    **`decl_ingest_and_accept_complete_mono`**, **`env_completeness_mono`**, flagship
+    **`kernel_init_completeness_mono`**, and backwards-compatible wrappers.
+  - `Proofs.Completeness.AuditDischarge` (Wave 25 `C1`): real-bytecode `allKernelEnv`
+    discharges (`ensureSortComplete_sort_mono_allKernelEnv`,
+    `inferTypeComplete_cache_hit_mono_allKernelEnv`,
+    `verifyPairComplete_nonlam_mono_allKernelEnv`,
+    `kernel_init_completeness_mono_allKernelEnv`) and candid `C1` audit.
   - `Proofs.Completeness.QuotProjInduct` (Wave 24 `C2`): bounded-resource completeness for
     `Proj` expressions, `Quot` declarations (`spec_253` `$chk_insert_quot_decl` &
     `spec_257` `$add_quot`), and basic inductives `Unit`/`Bool`/`Nat` (`spec_279`
