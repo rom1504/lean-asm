@@ -608,6 +608,159 @@ elab "pwp_vcg" : tactic => pwpVcgDriver false
 /-- Exact-write variant of `pwp_vcg` using `let`-bound `write32Raw` / `write8Raw`. -/
 elab "pwp_vcg_raw" : tactic => pwpVcgDriver true
 
+-- =============================================================================
+-- 3c. O(1) Head-Dispatched Fuel-Indexed PWPn VCG Tactics (`pwpn_step`, `pwpn_vcg`)
+-- =============================================================================
+
+/-- O(1) head-dispatched symbolic step on the main `Wasm.Hoare.PWPn` goal.
+    Fails immediately (0 `apply` trials) if the main goal is not a `PWPn` goal
+    or if its head instruction is `.call` / `.loop` / etc. -/
+private def pwpnStepOne (raw : Bool) : TacticM Unit := do
+  let g ← getMainGoal
+  let target ← g.withContext do return (← instantiateMVars (← g.getType)).consumeMData
+  unless target.isAppOfArity ``Wasm.Hoare.PWPn 5 do
+    failure
+  let instrs ← g.withContext do return (← whnfR (target.getArg! 2)).consumeMData
+  if instrs.isAppOfArity ``List.nil 1 then
+    applyRule ``Wasm.Hoare.pwpn_nil
+    evalTactic (← `(tactic| try dsimp only))
+    return
+  unless instrs.isAppOfArity ``List.cons 3 do
+    failure
+  let hd ← g.withContext do return (← whnfR (instrs.getArg! 1)).consumeMData
+  match hd.getAppFn.consumeMData.constName? with
+  | some ``Wasm.Instr.unreachable   => applyRule ``Wasm.Hoare.pwpn_unreachable
+  | some ``Wasm.Instr.ret           => applyRule ``Wasm.Hoare.pwpn_ret; evalTactic (← `(tactic| try dsimp only))
+  | some ``Wasm.Instr.br            => applyRule ``Wasm.Hoare.pwpn_br; evalTactic (← `(tactic| try dsimp only))
+  | some ``Wasm.Instr.nop           => applyRule ``Wasm.Hoare.pwpn_nop
+  | some ``Wasm.Instr.drop          => applyRule ``Wasm.Hoare.pwpn_drop
+  | some ``Wasm.Instr.select        => applyRule ``Wasm.Hoare.pwpn_select
+  | some ``Wasm.Instr.i32Const      => applyRule ``Wasm.Hoare.pwpn_i32Const
+  | some ``Wasm.Instr.i64Const      => applyRule ``Wasm.Hoare.pwpn_i64Const
+  | some ``Wasm.Instr.localGet      => applyRule ``Wasm.Hoare.pwpn_localGet; evalTactic (← `(tactic| pwp_norm))
+  | some ``Wasm.Instr.localSet      => applyRule ``Wasm.Hoare.pwpn_localSet
+  | some ``Wasm.Instr.localTee      => applyRule ``Wasm.Hoare.pwpn_localTee
+  | some ``Wasm.Instr.globalGet     => applyRule ``Wasm.Hoare.pwpn_globalGet; evalTactic (← `(tactic| pwp_norm))
+  | some ``Wasm.Instr.globalSet     => applyRule ``Wasm.Hoare.pwpn_globalSet
+  | some ``Wasm.Instr.i32Eqz        => applyRule ``Wasm.Hoare.pwpn_i32Eqz; evalTactic (← `(tactic| wasm_norm_bool))
+  | some ``Wasm.Instr.i32Eq         => applyRule ``Wasm.Hoare.pwpn_i32Eq
+  | some ``Wasm.Instr.i32Ne         => applyRule ``Wasm.Hoare.pwpn_i32Ne
+  | some ``Wasm.Instr.i32LtS        => applyRule ``Wasm.Hoare.pwpn_i32LtS
+  | some ``Wasm.Instr.i32LtU        => applyRule ``Wasm.Hoare.pwpn_i32LtU
+  | some ``Wasm.Instr.i32GtS        => applyRule ``Wasm.Hoare.pwpn_i32GtS
+  | some ``Wasm.Instr.i32GtU        => applyRule ``Wasm.Hoare.pwpn_i32GtU
+  | some ``Wasm.Instr.i32LeS        => applyRule ``Wasm.Hoare.pwpn_i32LeS
+  | some ``Wasm.Instr.i32LeU        => applyRule ``Wasm.Hoare.pwpn_i32LeU
+  | some ``Wasm.Instr.i32GeS        => applyRule ``Wasm.Hoare.pwpn_i32GeS
+  | some ``Wasm.Instr.i32GeU        => applyRule ``Wasm.Hoare.pwpn_i32GeU
+  | some ``Wasm.Instr.i32Add        => applyRule ``Wasm.Hoare.pwpn_i32Add
+  | some ``Wasm.Instr.i32Sub        => applyRule ``Wasm.Hoare.pwpn_i32Sub
+  | some ``Wasm.Instr.i32Mul        => applyRule ``Wasm.Hoare.pwpn_i32Mul
+  | some ``Wasm.Instr.i32And        => applyRule ``Wasm.Hoare.pwpn_i32And; evalTactic (← `(tactic| wasm_norm_bool))
+  | some ``Wasm.Instr.i32Or         => applyRule ``Wasm.Hoare.pwpn_i32Or; evalTactic (← `(tactic| wasm_norm_bool))
+  | some ``Wasm.Instr.i32Xor        => applyRule ``Wasm.Hoare.pwpn_i32Xor
+  | some ``Wasm.Instr.i32Shl        => applyRule ``Wasm.Hoare.pwpn_i32Shl
+  | some ``Wasm.Instr.i32ShrS       => applyRule ``Wasm.Hoare.pwpn_i32ShrS
+  | some ``Wasm.Instr.i32ShrU       => applyRule ``Wasm.Hoare.pwpn_i32ShrU
+  | some ``Wasm.Instr.i64Eq         => applyRule ``Wasm.Hoare.pwpn_i64Eq
+  | some ``Wasm.Instr.i64Ne         => applyRule ``Wasm.Hoare.pwpn_i64Ne
+  | some ``Wasm.Instr.i64Or         => applyRule ``Wasm.Hoare.pwpn_i64Or
+  | some ``Wasm.Instr.i64Shl        => applyRule ``Wasm.Hoare.pwpn_i64Shl
+  | some ``Wasm.Instr.i64ExtendI32U => applyRule ``Wasm.Hoare.pwpn_i64ExtendI32U
+  | some ``Wasm.Instr.i32Load =>
+    evalTactic (← `(tactic|
+      first
+      | (apply Wasm.Hoare.pwpn_i32Load0; intro _hb)
+      | (apply Wasm.Hoare.pwpn_i32Load_add; intro _hnw _hb)))
+  | some ``Wasm.Instr.i32Load8U =>
+    evalTactic (← `(tactic|
+      first
+      | (apply Wasm.Hoare.pwpn_i32Load8U0; intro _hb)
+      | (apply Wasm.Hoare.pwpn_i32Load8U_add; intro _hnw _hb)))
+  | some ``Wasm.Instr.i32Store =>
+    if raw then
+      evalTactic (← `(tactic|
+        first
+        | (apply Wasm.Hoare.pwpn_i32Store0_raw_let; intro _hb _m _hsz)
+        | (apply Wasm.Hoare.pwpn_i32Store_raw_add_let; intro _hnw _hb _m _hsz)))
+    else
+      evalTactic (← `(tactic|
+        first
+        | (apply Wasm.Hoare.pwpn_i32Store0; intro _hb _m _hm; have _hsz := ByteMem.store32_sizeBytes _hm)
+        | (apply Wasm.Hoare.pwpn_i32Store_add; intro _hnw _hb _m _hm; have _hsz := ByteMem.store32_sizeBytes _hm)))
+  | some ``Wasm.Instr.i32Store8 =>
+    if raw then
+      evalTactic (← `(tactic|
+        first
+        | (apply Wasm.Hoare.pwpn_i32Store8_0_raw_let; intro _hb _m _hsz)
+        | (apply Wasm.Hoare.pwpn_i32Store8_raw_add_let; intro _hnw _hb _m _hsz)))
+    else
+      evalTactic (← `(tactic|
+        first
+        | (apply Wasm.Hoare.pwpn_i32Store8_0; intro _hb _m _hm; have _hsz := ByteMem.store8_sizeBytes _hm)
+        | (apply Wasm.Hoare.pwpn_i32Store8_add; intro _hnw _hb _m _hm; have _hsz := ByteMem.store8_sizeBytes _hm)))
+  | some ``Wasm.Instr.i64Load =>
+    evalTactic (← `(tactic|
+      (apply Wasm.Hoare.pwpn_i64Load; intro _ea _heff _hb)))
+  | some ``Wasm.Instr.i64Store =>
+    evalTactic (← `(tactic|
+      (apply Wasm.Hoare.pwpn_i64Store; intro _ea _heff _hb _m _hm; have _hsz := ByteMem.store64_sizeBytes _hm)))
+  | some ``Wasm.Instr.memoryCopy =>
+    evalTactic (← `(tactic|
+      (apply Wasm.Hoare.pwpn_memoryCopy; intro _hdst _hsrc _m _hm; have _hsz := ByteMem.copyBytes_sizeBytes _hm)))
+  | some ``Wasm.Instr.memoryFill =>
+    evalTactic (← `(tactic|
+      (apply Wasm.Hoare.pwpn_memoryFill; intro _hdst _m _hm; have _hsz := ByteMem.fillBytes_sizeBytes _hm)))
+  | some ``Wasm.Instr.block =>
+    applyRule ``Wasm.Hoare.pwpn_block
+  | some ``Wasm.Instr.ifElse =>
+    evalTactic (← `(tactic|
+      apply Wasm.Hoare.pwpn_ifElse <;> (intro _h; try simp only [boolToU32_ne_zero, boolToU32_eq_zero, boolToU32_or, boolToU32_and] at _h)))
+  | some ``Wasm.Instr.brIf =>
+    evalTactic (← `(tactic|
+      apply Wasm.Hoare.pwpn_brIf <;> (intro _h; try simp only [boolToU32_ne_zero, boolToU32_eq_zero, boolToU32_or, boolToU32_and] at _h)))
+  | _ => failure
+
+/-- Worklist-driven `PWPn` VCG driver: steps each active `PWPn` goal to fixpoint without
+    ever re-visiting finished VC or `.call`/`.loop` goals. -/
+private def pwpnVcgDriver (raw : Bool) : TacticM Unit := do
+  let mut pending ← getGoals
+  let mut done : Array MVarId := #[]
+  while !pending.isEmpty do
+    match pending with
+    | [] => break
+    | g :: rest =>
+      setGoals [g]
+      let stepped ← try
+        pwpnStepOne raw
+        pure true
+      catch _ =>
+        pure false
+      if stepped then
+        let gs ← getGoals
+        pending := gs ++ rest
+      else
+        done := done.push g
+        pending := rest
+  setGoals done.toList
+  evalTactic (← `(tactic| (
+    all_goals try pwp_norm
+    all_goals try simp only [true_and, and_true, and_self, or_true, true_or]
+    all_goals try trivial
+  )))
+
+/-- Execute one symbolic step on a `Wasm.Hoare.PWPn` goal (abstract `store32`/`store8` hypotheses). -/
+elab "pwpn_step" : tactic => pwpnStepOne false
+
+/-- Variant of `pwpn_step` using `let`-bound `write32Raw` / `write8Raw` store chains. -/
+elab "pwpn_step_raw" : tactic => pwpnStepOne true
+
+/-- Full worklist-driven symbolic VCG tactic for `Wasm.Hoare.PWPn` goals. -/
+elab "pwpn_vcg" : tactic => pwpnVcgDriver false
+
+/-- Exact-write variant of `pwpn_vcg` using `let`-bound `write32Raw` / `write8Raw`. -/
+elab "pwpn_vcg_raw" : tactic => pwpnVcgDriver true
+
 end TacticImpl
 
 /--
@@ -666,6 +819,42 @@ macro "pwp_frame" W:term:arg G:term:arg hdep:term:arg : tactic =>
     first
     | refine Wasm.Hoare.pwp_frame (W := $W) (G := $G) ?_ ?_ $hdep ?_
     | refine Wasm.Hoare.PWP.frame (W := $W) (G := $G) ?_ ?_ $hdep ?_ ?_
+  ))
+
+/--
+  Apply a proved callee spec at a `.call funcIdx :: is` site inside a `PWPn` goal.
+  Automatically tries fuel-decrement `pwpn_call` (`n + 1 → n`), same-fuel `pwpn_call_same`,
+  unbounded `pwpn_call_pwp`, and total `pwpn_call_wp`.
+-/
+macro "pwpn_call" henv:term:arg hdec:term:arg hcallee:term:arg : tactic =>
+  `(tactic| (
+    first
+    | refine Wasm.Hoare.pwpn_call $henv $hdec (by rfl) ($hcallee) ?_
+    | refine Wasm.Hoare.pwpn_call $henv $hdec (by rfl) ($hcallee _ ?_) ?_
+    | refine Wasm.Hoare.pwpn_call_same $henv $hdec (by rfl) ($hcallee) ?_
+    | refine Wasm.Hoare.pwpn_call_same $henv $hdec (by rfl) ($hcallee _ ?_) ?_
+    | refine Wasm.Hoare.pwpn_call_pwp $henv $hdec (by rfl) ($hcallee) ?_
+    | refine Wasm.Hoare.pwpn_call_pwp $henv $hdec (by rfl) ($hcallee _ ?_) ?_
+    | refine Wasm.Hoare.pwpn_call_wp $henv $hdec (by rfl) ($hcallee) ?_
+    | refine Wasm.Hoare.pwpn_call_wp $henv $hdec (by rfl) ($hcallee _ ?_) ?_
+  ))
+
+/--
+  Apply the fuel-bounded partial-correctness loop rule (`Wasm.Hoare.pwpn_loop`) with invariant `Inv`.
+-/
+macro "pwpn_loop" Inv:term:arg : tactic =>
+  `(tactic| (
+    refine Wasm.Hoare.pwpn_loop (Inv := $Inv) ?_ ?_
+  ))
+
+/--
+  Apply the Region Frame Rule for `PWPn` / `PartialTripleN` (`pwpn_frame` or `PWPn.frame`).
+-/
+macro "pwpn_frame" W:term:arg G:term:arg hdep:term:arg : tactic =>
+  `(tactic| (
+    first
+    | refine Wasm.Hoare.pwpn_frame (W := $W) (G := $G) ?_ ?_ $hdep ?_
+    | refine Wasm.Hoare.PWPn.frame (W := $W) (G := $G) ?_ ?_ $hdep ?_ ?_
   ))
 
 /--

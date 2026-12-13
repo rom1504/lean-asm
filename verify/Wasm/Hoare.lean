@@ -2854,4 +2854,1182 @@ theorem pwp_frame_readonly
     PartialTriple env (fun st => P st ∧ R st) instrs (fun c st' => Q c st' ∧ R st') :=
   pwp_frame (fun _ _ h => h) (fun _ _ h => h) hdep htriple
 
+-- =============================================================================
+-- 8. Fuel-Bounded Partial Weakest Precondition (`PWPn` / `PartialTripleN`)
+-- =============================================================================
+
+/--
+  Fuel-bounded partial weakest precondition: `Q ctrl st'` holds for every
+  non-trapping execution of `instrs` with fuel `f ≤ n`.
+  Satisfies `PWP env instrs st Q ↔ ∀ n, PWPn env n instrs st Q`, while enabling
+  mutual-recursion induction via strict fuel decrement (`n + 1 → n`) on `.call`.
+-/
+def PWPn (env : ModuleEnv) (n : Nat) (instrs : List Instr) (st : ByteState) (Q : CtrlPred) : Prop :=
+  ∀ f, f ≤ n → ∀ c st', byteEvalInstrs env f instrs st = .ok c st' → Q c st'
+
+/-- Fuel-bounded partial-correctness Hoare triple. -/
+def PartialTripleN (env : ModuleEnv) (n : Nat) (P : StatePred) (instrs : List Instr) (Q : CtrlPred) : Prop :=
+  ∀ st, P st → PWPn env n instrs st Q
+
+theorem pwpn_zero (env : ModuleEnv) (is : List Instr) (st : ByteState) (Q : CtrlPred) :
+    PWPn env 0 is st Q :=
+  fun f hf _ _ hev => by have := Nat.eq_zero_of_le_zero hf; subst this; cases hev
+
+theorem pwpn_mono {env is st Q} {m n : Nat} (hle : m ≤ n) (h : PWPn env n is st Q) :
+    PWPn env m is st Q :=
+  fun f hf => h f (Nat.le_trans hf hle)
+
+theorem pwp_to_pwpn {env is st Q} (h : PWP env is st Q) (n : Nat) :
+    PWPn env n is st Q :=
+  fun f _ => h f
+
+theorem PWP.toPWPn {env is st Q} (h : PWP env is st Q) (n : Nat) :
+    PWPn env n is st Q :=
+  pwp_to_pwpn h n
+
+theorem WasmWP.toPWPn {env is st Q} (h : WasmWP env is st Q) (n : Nat) :
+    PWPn env n is st Q :=
+  pwp_to_pwpn h.toPWP n
+
+theorem pwp_iff_forall_pwpn {env is st Q} :
+    PWP env is st Q ↔ ∀ n : Nat, PWPn env n is st Q :=
+  ⟨fun h n => pwp_to_pwpn h n, fun h f => h f f (Nat.le_refl f)⟩
+
+theorem pwpn_conseq {env n is st} {Q1 Q2 : CtrlPred}
+    (h : PWPn env n is st Q1) (himp : ∀ c st', Q1 c st' → Q2 c st') :
+    PWPn env n is st Q2 :=
+  fun f hf c st' hev => himp c st' (h f hf c st' hev)
+
+theorem PWPn.weaken {env n is st} {Q1 Q2 : CtrlPred}
+    (h : PWPn env n is st Q1) (himp : ∀ c st', Q1 c st' → Q2 c st') :
+    PWPn env n is st Q2 :=
+  pwpn_conseq h himp
+
+theorem partialN_conseq {env n} {P1 P2 : StatePred} {is : List Instr} {Q1 Q2 : CtrlPred}
+    (hpre : ∀ st, P1 st → P2 st)
+    (htriple : PartialTripleN env n P2 is Q1)
+    (hpost : ∀ c st', Q1 c st' → Q2 c st') :
+    PartialTripleN env n P1 is Q2 :=
+  fun st hp => pwpn_conseq (htriple st (hpre st hp)) hpost
+
+theorem partialN_conseq_pre {env n} {P1 P2 : StatePred} {is : List Instr} {Q : CtrlPred}
+    (hpre : ∀ st, P1 st → P2 st) (htriple : PartialTripleN env n P2 is Q) :
+    PartialTripleN env n P1 is Q :=
+  partialN_conseq hpre htriple (fun _ _ h => h)
+
+theorem partialN_conseq_post {env n} {P : StatePred} {is : List Instr} {Q1 Q2 : CtrlPred}
+    (htriple : PartialTripleN env n P is Q1) (hpost : ∀ c st', Q1 c st' → Q2 c st') :
+    PartialTripleN env n P is Q2 :=
+  partialN_conseq (fun _ h => h) htriple hpost
+
+/-- Bridge from `∀ n, PWPn` to arbitrary-fuel `byteExecRaw`. -/
+theorem byteExecRaw_of_forall_pwpn {env : ModuleEnv} {raw : List UInt8} {myBody : FuncBody}
+    {args res : List UInt32} {g g' : Nat → UInt32} {m m' : ByteMem} {f : Nat} {Q : CtrlPred}
+    (hdecElim : ∀ b, Decode.decodeBody raw = some b → b = myBody)
+    (hp : ∀ n : Nat, PWPn env n myBody.instrs ⟨initLocals args, g, m, []⟩ Q)
+    (hexec : byteExecRaw env f raw args g m = some (res, g', m')) :
+    ∃ c st', (c = .normal ∨ c = .ret) ∧ st'.stack = res ∧ st'.globals = g' ∧ st'.mem = m' ∧ Q c st' := by
+  unfold byteExecRaw at hexec
+  cases hdec : Decode.decodeBody raw with
+  | none => rw [hdec] at hexec; cases hexec
+  | some b =>
+    rw [hdec] at hexec; dsimp only at hexec; have hEq := hdecElim b hdec; subst b
+    cases hev : byteEvalInstrs env f myBody.instrs ⟨initLocals args, g, m, []⟩ with
+    | trap _ => rw [hev] at hexec; cases hexec
+    | ok c st' =>
+      rw [hev] at hexec; cases c with
+      | br _ => cases hexec
+      | normal | ret =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at hexec; obtain ⟨rfl, rfl, rfl⟩ := hexec
+        exact ⟨_, st', by simp, rfl, rfl, rfl, hp f f (Nat.le_refl f) _ st' hev⟩
+
+theorem pwpn_nil {env n st Q} (h : Q .normal st) : PWPn env n [] st Q := by
+  intro fuel _ c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ _ =>
+    simp only [byteEvalInstrs, ByteEvalResult.ok.injEq] at hev
+    obtain ⟨rfl, rfl⟩ := hev; exact h
+
+theorem pwpn_seq {env n is1 is2 st} {Q : CtrlPred}
+    (h : PWPn env n is1 st (fun c st1 =>
+      match c with
+      | .normal => PWPn env n is2 st1 Q
+      | .br d => Q (.br d) st1
+      | .ret => Q .ret st1)) :
+    PWPn env n (is1 ++ is2) st Q := by
+  induction is1 generalizing st n with
+  | nil =>
+    intro fuel hle c st' hev
+    cases fuel with
+    | zero => cases hev
+    | succ f =>
+      exact h 1 (by omega) .normal st rfl (f + 1) hle c st' hev
+  | cons i rest ih =>
+    intro fuel hle c st' hev
+    cases fuel with
+    | zero => cases hev
+    | succ f =>
+      simp only [List.cons_append, byteEvalInstrs] at hev
+      cases h1 : byteEvalInstr env f i st with
+      | trap _ => rw [h1] at hev; cases hev
+      | ok c1 st1 =>
+        rw [h1] at hev
+        cases c1 with
+        | normal =>
+          have hRest : PWPn env f rest st1 (fun c st2 =>
+              match c with
+              | .normal => PWPn env f is2 st2 Q
+              | .br d => Q (.br d) st2
+              | .ret => Q .ret st2) := by
+            intro fuel2 hle2 c2 st2 hev2
+            have hMono2 := byteEvalInstrs_mono hev2 hle2
+            have hq := h (f + 1) hle c2 st2 (by simp only [byteEvalInstrs, h1, hMono2])
+            cases c2 with
+            | normal => exact pwpn_mono (by omega) hq
+            | br _ => exact hq
+            | ret => exact hq
+          exact ih hRest f (Nat.le_refl f) c st' hev
+        | br d =>
+          cases hev
+          exact h (f + 1) hle (.br d) st' (by simp only [byteEvalInstrs, h1])
+        | ret =>
+          cases hev
+          exact h (f + 1) hle .ret st' (by simp only [byteEvalInstrs, h1])
+
+/-- Generic 1-step normal `PWPn` helper: preserves the exact fuel bound `n`. -/
+theorem pwpn_step_normal {env n i is st st' Q}
+    (hstep : ∀ f, byteEvalInstr env (f + 1) i st = .ok .normal st')
+    (hcont : PWPn env n is st' Q) :
+    PWPn env n (i :: is) st Q := by
+  intro fuel hle c stFinal hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, hstep f'] at hev
+      exact hcont (f' + 1) (by omega) c stFinal hev
+
+theorem pwpn_unreachable {env n is st Q} : PWPn env n (.unreachable :: is) st Q := by
+  intro fuel _ c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ _ => cases hev
+
+-- Straight-Line `PWPn` Rules
+
+theorem pwpn_nop {env n is st Q} (h : PWPn env n is st Q) :
+    PWPn env n (.nop :: is) st Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_drop {env n is locals globals mem v rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, rest⟩ Q) :
+    PWPn env n (.drop :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_select {env n is locals globals mem c v2 v1 rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (if c != 0 then v1 else v2) :: rest⟩ Q) :
+    PWPn env n (.select :: is) ⟨locals, globals, mem, c :: v2 :: v1 :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Const {env n v is locals globals mem stack Q}
+    (h : PWPn env n is ⟨locals, globals, mem, v :: stack⟩ Q) :
+    PWPn env n (.i32Const v :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_localGet {env n idx is locals globals mem stack Q}
+    (h : PWPn env n is ⟨locals, globals, mem, locals idx :: stack⟩ Q) :
+    PWPn env n (.localGet idx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_localSet {env n idx is locals globals mem v rest Q}
+    (h : PWPn env n is ⟨setAt locals idx v, globals, mem, rest⟩ Q) :
+    PWPn env n (.localSet idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_localTee {env n idx is locals globals mem v rest Q}
+    (h : PWPn env n is ⟨setAt locals idx v, globals, mem, v :: rest⟩ Q) :
+    PWPn env n (.localTee idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_globalGet {env n idx is locals globals mem stack Q}
+    (h : PWPn env n is ⟨locals, globals, mem, globals idx :: stack⟩ Q) :
+    PWPn env n (.globalGet idx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_globalSet {env n idx is locals globals mem v rest Q}
+    (h : PWPn env n is ⟨locals, setAt globals idx v, mem, rest⟩ Q) :
+    PWPn env n (.globalSet idx :: is) ⟨locals, globals, mem, v :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+-- Unary & Binary i32 `PWPn` Rules
+
+theorem pwpn_i32Eqz {env n is locals globals mem a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (a == 0) :: rest⟩ Q) :
+    PWPn env n (.i32Eqz :: is) ⟨locals, globals, mem, a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Eq {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (a == b) :: rest⟩ Q) :
+    PWPn env n (.i32Eq :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Ne {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (a != b) :: rest⟩ Q) :
+    PWPn env n (.i32Ne :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32LtS {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (decide (toInt32 a < toInt32 b)) :: rest⟩ Q) :
+    PWPn env n (.i32LtS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32LtU {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (a < b) :: rest⟩ Q) :
+    PWPn env n (.i32LtU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32GtS {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (decide (toInt32 b < toInt32 a)) :: rest⟩ Q) :
+    PWPn env n (.i32GtS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32GtU {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (b < a) :: rest⟩ Q) :
+    PWPn env n (.i32GtU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32LeS {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (decide (toInt32 a ≤ toInt32 b)) :: rest⟩ Q) :
+    PWPn env n (.i32LeS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32LeU {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (a ≤ b) :: rest⟩ Q) :
+    PWPn env n (.i32LeU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32GeS {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (decide (toInt32 b ≤ toInt32 a)) :: rest⟩ Q) :
+    PWPn env n (.i32GeS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32GeU {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (b ≤ a) :: rest⟩ Q) :
+    PWPn env n (.i32GeU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Add {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a + b) :: rest⟩ Q) :
+    PWPn env n (.i32Add :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Sub {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a - b) :: rest⟩ Q) :
+    PWPn env n (.i32Sub :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Mul {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a * b) :: rest⟩ Q) :
+    PWPn env n (.i32Mul :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32And {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a &&& b) :: rest⟩ Q) :
+    PWPn env n (.i32And :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Or {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a ||| b) :: rest⟩ Q) :
+    PWPn env n (.i32Or :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Xor {env n is locals globals mem b a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a ^^^ b) :: rest⟩ Q) :
+    PWPn env n (.i32Xor :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32Shl {env n is locals globals mem} {b a : UInt32} {rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a <<< (b &&& 31)) :: rest⟩ Q) :
+    PWPn env n (.i32Shl :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32ShrS {env n is locals globals mem} {b a : UInt32} {rest Q}
+    (h : PWPn env n is
+      ⟨locals, globals, mem, UInt32.ofBitVec (BitVec.sshiftRight a.toBitVec (b &&& 31).toNat) :: rest⟩ Q) :
+    PWPn env n (.i32ShrS :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i32ShrU {env n is locals globals mem} {b a : UInt32} {rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (a >>> (b &&& 31)) :: rest⟩ Q) :
+    PWPn env n (.i32ShrU :: is) ⟨locals, globals, mem, b :: a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+-- i64 `PWPn` Rules
+
+theorem pwpn_i64Const {env n v is locals globals mem stk Q}
+    (h : PWPn env n is ⟨locals, globals, mem, u64Lo v :: u64Hi v :: stk⟩ Q) :
+    PWPn env n (.i64Const v :: is) ⟨locals, globals, mem, stk⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i64ExtendI32U {env n is locals globals mem a rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, a :: (0 : UInt32) :: rest⟩ Q) :
+    PWPn env n (.i64ExtendI32U :: is) ⟨locals, globals, mem, a :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i64Or {env n is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, (aLo ||| bLo) :: (aHi ||| bHi) :: rest⟩ Q) :
+    PWPn env n (.i64Or :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i64Shl {env n is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem,
+      u64Lo (u64OfHalves aLo aHi <<< (u64OfHalves bLo bHi &&& 63)) ::
+      u64Hi (u64OfHalves aLo aHi <<< (u64OfHalves bLo bHi &&& 63)) :: rest⟩ Q) :
+    PWPn env n (.i64Shl :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i64Eq {env n is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (aLo == bLo && aHi == bHi) :: rest⟩ Q) :
+    PWPn env n (.i64Eq :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+theorem pwpn_i64Ne {env n is locals globals mem bLo bHi aLo aHi rest Q}
+    (h : PWPn env n is ⟨locals, globals, mem, boolToU32 (aLo != bLo || aHi != bHi) :: rest⟩ Q) :
+    PWPn env n (.i64Ne :: is) ⟨locals, globals, mem, bLo :: bHi :: aLo :: aHi :: rest⟩ Q :=
+  pwpn_step_normal (fun _ => rfl) h
+
+-- Trap-Eliminating Memory `PWPn` Rules
+
+theorem pwpn_i32Load {env n align off is locals globals mem base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, mem.read32 ea :: rest⟩ Q) :
+    PWPn env n (.i32Load align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev
+        cases hbd : mem.inBounds32 ea with
+        | false => simp only [ByteMem.load32, hbd, Bool.false_eq_true, ↓reduceIte] at hev; cases hev
+        | true =>
+          simp only [ByteMem.load32, hbd, ↓reduceIte] at hev
+          have hleN : ea.toNat + 4 ≤ mem.sizeBytes := by
+            unfold ByteMem.inBounds32 at hbd; exact decide_eq_true_eq.mp hbd
+          exact h ea heff hleN (f' + 1) (by omega) c st' hev
+
+theorem pwpn_i32Load0 {env n align is locals globals mem base rest Q}
+    (h : base.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, mem.read32 base :: rest⟩ Q) :
+    PWPn env n (.i32Load align 0 :: is) ⟨locals, globals, mem, base :: rest⟩ Q :=
+  pwpn_i32Load (fun ea heff hle => by rw [effectiveAddr_zero] at heff; cases heff; exact h hle)
+
+theorem pwpn_i32Load_add {env n align off is locals globals mem base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, mem.read32 (base + off) :: rest⟩ Q) :
+    PWPn env n (.i32Load align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q :=
+  pwpn_i32Load (fun ea heff hle => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle)
+
+theorem pwpn_i32Load8U {env n align off is locals globals mem base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, (mem.read8 ea).toUInt32 :: rest⟩ Q) :
+    PWPn env n (.i32Load8U align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev
+        cases hbd : mem.inBounds8 ea with
+        | false => simp only [ByteMem.load8U, hbd, Bool.false_eq_true, ↓reduceIte] at hev; cases hev
+        | true =>
+          simp only [ByteMem.load8U, hbd, ↓reduceIte] at hev
+          have hleN : ea.toNat + 1 ≤ mem.sizeBytes := by
+            unfold ByteMem.inBounds8 at hbd; exact decide_eq_true_eq.mp hbd
+          exact h ea heff hleN (f' + 1) (by omega) c st' hev
+
+theorem pwpn_i32Load8U0 {env n align is locals globals mem base rest Q}
+    (h : base.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, (mem.read8 base).toUInt32 :: rest⟩ Q) :
+    PWPn env n (.i32Load8U align 0 :: is) ⟨locals, globals, mem, base :: rest⟩ Q :=
+  pwpn_i32Load8U (fun ea heff hle => by rw [effectiveAddr_zero] at heff; cases heff; exact h hle)
+
+theorem pwpn_i32Load8U_add {env n align off is locals globals mem base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, (mem.read8 (base + off)).toUInt32 :: rest⟩ Q) :
+    PWPn env n (.i32Load8U align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q :=
+  pwpn_i32Load8U (fun ea heff hle => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle)
+
+theorem pwpn_i32Store {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 4 ≤ mem.sizeBytes →
+      ∀ m', mem.store32 ea val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev; dsimp only at hev
+        cases hst : mem.store32 ea val with
+        | none => rw [hst] at hev; cases hev
+        | some m' =>
+          rw [hst] at hev
+          have hleN : ea.toNat + 4 ≤ mem.sizeBytes := by
+            unfold ByteMem.store32 ByteMem.inBounds32 at hst
+            split at hst
+            · rename_i hdec; exact decide_eq_true_eq.mp hdec
+            · cases hst
+          exact h ea heff hleN m' hst (f' + 1) (by omega) c st' hev
+
+theorem pwpn_i32Store0 {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 4 ≤ mem.sizeBytes →
+      ∀ m', mem.store32 base val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store (fun ea heff hle m' hm' => by
+    rw [effectiveAddr_zero] at heff; cases heff; exact h hle m' hm')
+
+theorem pwpn_i32Store_add {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 4 ≤ mem.sizeBytes →
+      ∀ m', mem.store32 (base + off) val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store (fun ea heff hle m' hm' => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle m' hm')
+
+theorem pwpn_i32Store_raw {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write32Raw mem ea val, rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store (fun ea heff hle m' hm' => by
+    rw [store32_eq_some_write32Raw hle] at hm'; cases hm'; exact h ea heff hle)
+
+theorem pwpn_i32Store_raw_let {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 4 ≤ mem.sizeBytes →
+      let m' := write32Raw mem ea val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store_raw (fun ea heff hle => h ea heff hle rfl)
+
+theorem pwpn_i32Store0_raw {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write32Raw mem base val, rest⟩ Q) :
+    PWPn env n (.i32Store align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store_raw (fun ea heff hle => by rw [effectiveAddr_zero] at heff; cases heff; exact h hle)
+
+theorem pwpn_i32Store0_raw_let {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 4 ≤ mem.sizeBytes →
+      let m' := write32Raw mem base val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store0_raw (fun hle => h hle rfl)
+
+theorem pwpn_i32Store_raw_add {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 4 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write32Raw mem (base + off) val, rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store_raw (fun ea heff hle => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle)
+
+theorem pwpn_i32Store_raw_add_let {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 4 ≤ mem.sizeBytes →
+      let m' := write32Raw mem (base + off) val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store_raw_add (fun hnw hle => h hnw hle rfl)
+
+theorem pwpn_i32Store8 {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 1 ≤ mem.sizeBytes →
+      ∀ m', mem.store8 ea val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev; dsimp only at hev
+        cases hst : mem.store8 ea val with
+        | none => rw [hst] at hev; cases hev
+        | some m' =>
+          rw [hst] at hev
+          have hleN : ea.toNat + 1 ≤ mem.sizeBytes := by
+            unfold ByteMem.store8 ByteMem.inBounds8 at hst
+            split at hst
+            · rename_i hdec; exact decide_eq_true_eq.mp hdec
+            · cases hst
+          exact h ea heff hleN m' hst (f' + 1) (by omega) c st' hev
+
+theorem pwpn_i32Store8_0 {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 1 ≤ mem.sizeBytes →
+      ∀ m', mem.store8 base val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8 (fun ea heff hle m' hm' => by
+    rw [effectiveAddr_zero] at heff; cases heff; exact h hle m' hm')
+
+theorem pwpn_i32Store8_add {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 1 ≤ mem.sizeBytes →
+      ∀ m', mem.store8 (base + off) val = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8 (fun ea heff hle m' hm' => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle m' hm')
+
+theorem pwpn_i32Store8_raw {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write8Raw mem ea val, rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8 (fun ea heff hle m' hm' => by
+    rw [store8_eq_some_write8Raw hle] at hm'; cases hm'; exact h ea heff hle)
+
+theorem pwpn_i32Store8_raw_let {env n align off is locals globals mem val base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 1 ≤ mem.sizeBytes →
+      let m' := write8Raw mem ea val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8_raw (fun ea heff hle => h ea heff hle rfl)
+
+theorem pwpn_i32Store8_0_raw {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write8Raw mem base val, rest⟩ Q) :
+    PWPn env n (.i32Store8 align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8_raw (fun ea heff hle => by rw [effectiveAddr_zero] at heff; cases heff; exact h hle)
+
+theorem pwpn_i32Store8_0_raw_let {env n align is locals globals mem val base rest Q}
+    (h : base.toNat + 1 ≤ mem.sizeBytes →
+      let m' := write8Raw mem base val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align 0 :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8_0_raw (fun hle => h hle rfl)
+
+theorem pwpn_i32Store8_raw_add {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 1 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, write8Raw mem (base + off) val, rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8_raw (fun ea heff hle => by
+    obtain ⟨hnw, rfl, hsum⟩ := effectiveAddr_eq_some heff; rw [hsum] at hle; exact h hnw hle)
+
+theorem pwpn_i32Store8_raw_add_let {env n align off is locals globals mem val base rest Q}
+    (h : base.toNat + off.toNat < 2 ^ 32 →
+      base.toNat + off.toNat + 1 ≤ mem.sizeBytes →
+      let m' := write8Raw mem (base + off) val
+      m'.sizeBytes = mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i32Store8 align off :: is) ⟨locals, globals, mem, val :: base :: rest⟩ Q :=
+  pwpn_i32Store8_raw_add (fun hnw hle => h hnw hle rfl)
+
+theorem pwpn_i64Load {env n align off is locals globals mem base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 8 ≤ mem.sizeBytes →
+      PWPn env n is ⟨locals, globals, mem, u64Lo (mem.read64 ea) :: u64Hi (mem.read64 ea) :: rest⟩ Q) :
+    PWPn env n (.i64Load align off :: is) ⟨locals, globals, mem, base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev
+        cases hbd : mem.inBounds64 ea with
+        | false => simp only [ByteMem.load64, hbd, Bool.false_eq_true, ↓reduceIte] at hev; cases hev
+        | true =>
+          simp only [ByteMem.load64, hbd, ↓reduceIte] at hev
+          have hleN : ea.toNat + 8 ≤ mem.sizeBytes := by
+            unfold ByteMem.inBounds64 at hbd; exact decide_eq_true_eq.mp hbd
+          exact h ea heff hleN (f' + 1) (by omega) c st' hev
+
+theorem pwpn_i64Store {env n align off is locals globals mem lo hi base rest Q}
+    (h : ∀ ea, effectiveAddr base off = some ea →
+      ea.toNat + 8 ≤ mem.sizeBytes →
+      ∀ m', mem.store64 ea (u64OfHalves lo hi) = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.i64Store align off :: is) ⟨locals, globals, mem, lo :: hi :: base :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases heff : effectiveAddr base off with
+      | none => rw [heff] at hev; cases hev
+      | some ea =>
+        rw [heff] at hev; dsimp only at hev
+        cases hst : mem.store64 ea (u64OfHalves lo hi) with
+        | none => rw [hst] at hev; cases hev
+        | some m' =>
+          rw [hst] at hev
+          have hleN : ea.toNat + 8 ≤ mem.sizeBytes := by
+            unfold ByteMem.store64 ByteMem.inBounds64 at hst
+            split at hst
+            · rename_i hdec; exact decide_eq_true_eq.mp hdec
+            · cases hst
+          exact h ea heff hleN m' hst (f' + 1) (by omega) c st' hev
+
+theorem pwpn_memoryCopy {env n is locals globals mem len src dst rest Q}
+    (h : dst.toNat + len.toNat ≤ mem.sizeBytes →
+      src.toNat + len.toNat ≤ mem.sizeBytes →
+      ∀ m', mem.copyBytes dst src len = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.memoryCopy :: is) ⟨locals, globals, mem, len :: src :: dst :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases hcp : mem.copyBytes dst src len with
+      | none => rw [hcp] at hev; cases hev
+      | some m' =>
+        rw [hcp] at hev
+        have hbounds : dst.toNat + len.toNat ≤ mem.sizeBytes ∧ src.toNat + len.toNat ≤ mem.sizeBytes := by
+          unfold ByteMem.copyBytes at hcp
+          split at hcp
+          · rename_i hdec; exact decide_eq_true_eq.mp hdec
+          · cases hcp
+        exact h hbounds.1 hbounds.2 m' hcp (f' + 1) (by omega) c st' hev
+
+theorem pwpn_memoryFill {env n is locals globals mem len val dst rest Q}
+    (h : dst.toNat + len.toNat ≤ mem.sizeBytes →
+      ∀ m', mem.fillBytes dst val len = some m' →
+      PWPn env n is ⟨locals, globals, m', rest⟩ Q) :
+    PWPn env n (.memoryFill :: is) ⟨locals, globals, mem, len :: val :: dst :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases hfl : mem.fillBytes dst val len with
+      | none => rw [hfl] at hev; cases hev
+      | some m' =>
+        rw [hfl] at hev
+        have hdst : dst.toNat + len.toNat ≤ mem.sizeBytes := by
+          unfold ByteMem.fillBytes at hfl
+          split at hfl
+          · rename_i hdec; exact decide_eq_true_eq.mp hdec
+          · cases hfl
+        exact h hdst m' hfl (f' + 1) (by omega) c st' hev
+
+-- Control Flow `PWPn` Rules (`ret`, `br`, `br_if`, `block`, `if`, `loop`, `call`)
+
+theorem pwpn_ret {env n is st Q} (h : Q .ret st) : PWPn env n (.ret :: is) st Q := by
+  intro fuel _ c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ _ =>
+      simp only [byteEvalInstrs, byteEvalInstr, ByteEvalResult.ok.injEq] at hev
+      obtain ⟨rfl, rfl⟩ := hev; exact h
+
+theorem pwpn_br {env n d is st Q} (h : Q (.br d) st) : PWPn env n (.br d :: is) st Q := by
+  intro fuel _ c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ _ =>
+      simp only [byteEvalInstrs, byteEvalInstr, ByteEvalResult.ok.injEq] at hev
+      obtain ⟨rfl, rfl⟩ := hev; exact h
+
+theorem pwpn_brIf {env n d is locals globals mem cond rest Q}
+    (ht : (cond != 0) = true → Q (.br d) ⟨locals, globals, mem, rest⟩)
+    (hf : (cond != 0) = false → PWPn env n is ⟨locals, globals, mem, rest⟩ Q) :
+    PWPn env n (.brIf d :: is) ⟨locals, globals, mem, cond :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      by_cases hc : (cond != 0) = true
+      · simp only [hc, ↓reduceIte] at hev
+        cases hev; exact ht hc
+      · have hcf : (cond != 0) = false := Bool.eq_false_iff.mpr hc
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte] at hev
+        exact hf hcf (f' + 1) (by omega) c st' hev
+
+theorem pwpn_block {env n bt body is st Q}
+    (hbody : PWPn env n body st (fun c st1 =>
+      match c with
+      | .normal => PWPn env n is st1 Q
+      | .br 0 => PWPn env n is st1 Q
+      | .br (d + 1) => Q (.br d) st1
+      | .ret => Q .ret st1)) :
+    PWPn env n (.block bt body :: is) st Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      cases h1 : byteEvalInstrs env f' body st with
+      | trap _ => rw [h1] at hev; cases hev
+      | ok c1 st1 =>
+        rw [h1] at hev
+        have hq := hbody f' (by omega) c1 st1 h1
+        cases c1 with
+        | normal => exact hq (f' + 1) (by omega) c st' hev
+        | br d =>
+          cases d with
+          | zero => exact hq (f' + 1) (by omega) c st' hev
+          | succ _ => cases hev; exact hq
+        | ret => cases hev; exact hq
+
+theorem pwpn_ifElse {env n bt tb eb is locals globals mem} {cond : UInt32} {rest Q}
+    (ht : (cond != 0) = true →
+      PWPn env n tb ⟨locals, globals, mem, rest⟩ (fun c st1 =>
+        match c with
+        | .normal => PWPn env n is st1 Q
+        | .br 0 => PWPn env n is st1 Q
+        | .br (d + 1) => Q (.br d) st1
+        | .ret => Q .ret st1))
+    (hf : (cond != 0) = false →
+      PWPn env n eb ⟨locals, globals, mem, rest⟩ (fun c st1 =>
+        match c with
+        | .normal => PWPn env n is st1 Q
+        | .br 0 => PWPn env n is st1 Q
+        | .br (d + 1) => Q (.br d) st1
+        | .ret => Q .ret st1)) :
+    PWPn env n (.ifElse bt tb eb :: is) ⟨locals, globals, mem, cond :: rest⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr] at hev
+      by_cases hc : (cond != 0) = true
+      · simp only [hc, ↓reduceIte] at hev
+        cases h1 : byteEvalInstrs env f' tb ⟨locals, globals, mem, rest⟩ with
+        | trap _ => rw [h1] at hev; cases hev
+        | ok c1 st1 =>
+          rw [h1] at hev
+          have hq := ht hc f' (by omega) c1 st1 h1
+          cases c1 with
+          | normal => exact hq (f' + 1) (by omega) c st' hev
+          | br d =>
+            cases d with
+            | zero => exact hq (f' + 1) (by omega) c st' hev
+            | succ _ => cases hev; exact hq
+          | ret => cases hev; exact hq
+      · have hcf : (cond != 0) = false := Bool.eq_false_iff.mpr hc
+        simp only [hcf, Bool.false_eq_true, ↓reduceIte] at hev
+        cases h1 : byteEvalInstrs env f' eb ⟨locals, globals, mem, rest⟩ with
+        | trap _ => rw [h1] at hev; cases hev
+        | ok c1 st1 =>
+          rw [h1] at hev
+          have hq := hf hcf f' (by omega) c1 st1 h1
+          cases c1 with
+          | normal => exact hq (f' + 1) (by omega) c st' hev
+          | br d =>
+            cases d with
+            | zero => exact hq (f' + 1) (by omega) c st' hev
+            | succ _ => cases hev; exact hq
+          | ret => cases hev; exact hq
+
+/-- Alias for `pwpn_ifElse`. -/
+abbrev pwpn_if := @pwpn_ifElse
+
+/--
+  **Fuel-bounded partial-correctness loop rule (`pwpn_loop`)**: pure fuel-induction,
+  preserving the exact fuel bound `n` with NO termination measure needed!
+-/
+theorem pwpn_loop {env n bt body is st Q}
+    (Inv : StatePred) (hinit : Inv st)
+    (hbody : ∀ s, Inv s → PWPn env n body s (fun c s' =>
+      match c with
+      | .normal => PWPn env n is s' Q
+      | .br 0 => Inv s'
+      | .br (d + 1) => Q (.br d) s'
+      | .ret => Q .ret s')) :
+    PWPn env n (.loop bt body :: is) st Q := by
+  have hloop : ∀ fuel, fuel ≤ n → ∀ s, Inv s →
+      ∀ c st', byteEvalInstr env fuel (.loop bt body) s = .ok c st' →
+        match c with
+        | .normal => PWPn env n is st' Q
+        | .br d => Q (.br d) st'
+        | .ret => Q .ret st' := by
+    intro fuel
+    induction fuel with
+    | zero => intro _ _ _ _ _ hev; cases hev
+    | succ f ih =>
+      intro hle s hInv c st' hev
+      simp only [byteEvalInstr] at hev
+      cases h1 : byteEvalInstrs env f body s with
+      | trap _ => rw [h1] at hev; cases hev
+      | ok c1 st1 =>
+        rw [h1] at hev
+        have hq := hbody s hInv f (by omega) c1 st1 h1
+        cases c1 with
+        | normal => cases hev; exact hq
+        | br d =>
+          cases d with
+          | zero => exact ih (by omega) st1 hq c st' hev
+          | succ _ => cases hev; exact hq
+        | ret => cases hev; exact hq
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    simp only [byteEvalInstrs] at hev
+    cases h1 : byteEvalInstr env f (.loop bt body) st with
+    | trap _ => rw [h1] at hev; cases hev
+    | ok c1 st1 =>
+      rw [h1] at hev
+      have hq := hloop f (by omega) st hinit c1 st1 h1
+      cases c1 with
+      | normal => exact hq f (by omega) c st' hev
+      | br d => cases hev; exact hq
+      | ret => cases hev; exact hq
+
+/-- Fuel-bounded partial-correctness Hoare loop rule. -/
+theorem partialN_loop
+    (env : ModuleEnv) (n : Nat) (bt : BlockType) (body : List Instr)
+    (Inv : StatePred) (Q : CtrlPred)
+    (hbody : PartialTripleN env n Inv body (fun c s' =>
+      match c with
+      | .normal => Q .normal s'
+      | .br 0 => Inv s'
+      | .br (d + 1) => Q (.br d) s'
+      | .ret => Q .ret s')) :
+    PartialTripleN env n Inv [.loop bt body] Q := by
+  intro st hinv
+  refine pwpn_loop Inv hinv ?_
+  intro s hs
+  refine pwpn_conseq (hbody s hs) ?_
+  intro c s' hq
+  cases c with
+  | normal => exact pwpn_nil hq
+  | br d => cases d with | zero => exact hq | succ _ => exact hq
+  | ret => exact hq
+
+/-- **Fuel-decrement continuation-style `PWPn` call rule (`n + 1 → n`)**:
+    `.call` consumes ≥ 2 fuel steps, so a callee at fuel `n` suffices for `n + 1`
+    while keeping the continuation at `n + 1`! -/
+theorem pwpn_call_raw {env n fidx spec body is locals globals mem stack args callerStack Q}
+    (henv : env fidx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : PWPn env n body.instrs ⟨initLocals args, globals, mem, []⟩
+      (fun c st1 =>
+        (c = .normal ∨ c = .ret) →
+        ∀ retVals, takeResults spec.numResults st1.stack = some retVals →
+          PWPn env (n + 1) is ⟨locals, st1.globals, st1.mem, retVals ++ callerStack⟩ Q)) :
+    PWPn env (n + 1) (.call fidx :: is) ⟨locals, globals, mem, stack⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr, henv, hdec, hpop] at hev
+      cases h1 : byteEvalInstrs env f' body.instrs ⟨initLocals args, globals, mem, []⟩ with
+      | trap _ => rw [h1] at hev; cases hev
+      | ok c1 st1 =>
+        rw [h1] at hev
+        cases c1 with
+        | br _ => cases hev
+        | normal =>
+          cases htr : takeResults spec.numResults st1.stack with
+          | none => simp only [htr] at hev; cases hev
+          | some retVals =>
+            simp only [htr] at hev
+            exact hcallee f' (by omega) .normal st1 h1 (Or.inl rfl) retVals htr (f' + 1) (by omega) c st' hev
+        | ret =>
+          cases htr : takeResults spec.numResults st1.stack with
+          | none => simp only [htr] at hev; cases hev
+          | some retVals =>
+            simp only [htr] at hev
+            exact hcallee f' (by omega) .ret st1 h1 (Or.inr rfl) retVals htr (f' + 1) (by omega) c st' hev
+
+/-- **Fuel-decrement `FuncPost`-style `PWPn` call rule (`n + 1 → n`)**. -/
+theorem pwpn_call
+    {env n funcIdx is locals globals mem stack Q spec body}
+    {args callerStack : List UInt32}
+    {Qcallee : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : PWPn env n body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] }
+      (FuncPost Qcallee))
+    (hcont : ∀ resSt, Qcallee resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env (n + 1) is
+          { locals := locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack }
+          Q) :
+    PWPn env (n + 1) (.call funcIdx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_call_raw henv hdec hpop (pwpn_conseq hcallee (fun _ st1 hq _ retVals htr =>
+    hcont st1 hq.2 retVals htr))
+
+/-- Direct same-fuel continuation-style `PWPn` call rule (`n → n`). -/
+theorem pwpn_call_same_raw {env n fidx spec body is locals globals mem stack args callerStack Q}
+    (henv : env fidx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : PWPn env n body.instrs ⟨initLocals args, globals, mem, []⟩
+      (fun c st1 =>
+        (c = .normal ∨ c = .ret) →
+        ∀ retVals, takeResults spec.numResults st1.stack = some retVals →
+          PWPn env n is ⟨locals, st1.globals, st1.mem, retVals ++ callerStack⟩ Q)) :
+    PWPn env n (.call fidx :: is) ⟨locals, globals, mem, stack⟩ Q := by
+  intro fuel hle c st' hev
+  cases fuel with
+  | zero => cases hev
+  | succ f =>
+    cases f with
+    | zero => cases hev
+    | succ f' =>
+      simp only [byteEvalInstrs, byteEvalInstr, henv, hdec, hpop] at hev
+      cases h1 : byteEvalInstrs env f' body.instrs ⟨initLocals args, globals, mem, []⟩ with
+      | trap _ => rw [h1] at hev; cases hev
+      | ok c1 st1 =>
+        rw [h1] at hev
+        cases c1 with
+        | br _ => cases hev
+        | normal =>
+          cases htr : takeResults spec.numResults st1.stack with
+          | none => simp only [htr] at hev; cases hev
+          | some retVals =>
+            simp only [htr] at hev
+            exact hcallee f' (by omega) .normal st1 h1 (Or.inl rfl) retVals htr (f' + 1) (by omega) c st' hev
+        | ret =>
+          cases htr : takeResults spec.numResults st1.stack with
+          | none => simp only [htr] at hev; cases hev
+          | some retVals =>
+            simp only [htr] at hev
+            exact hcallee f' (by omega) .ret st1 h1 (Or.inr rfl) retVals htr (f' + 1) (by omega) c st' hev
+
+/-- Same-fuel `FuncPost`-style `PWPn` call rule (`n → n`). -/
+theorem pwpn_call_same
+    {env n funcIdx is locals globals mem stack Q spec body}
+    {args callerStack : List UInt32}
+    {Qcallee : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : PWPn env n body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] }
+      (FuncPost Qcallee))
+    (hcont : ∀ resSt, Qcallee resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is
+          { locals := locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack }
+          Q) :
+    PWPn env n (.call funcIdx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_call_same_raw henv hdec hpop (pwpn_conseq hcallee (fun _ st1 hq _ retVals htr =>
+    hcont st1 hq.2 retVals htr))
+
+/-- `PWPn` call rule accepting an unbounded `PWP` callee directly at any fuel `n`. -/
+theorem pwpn_call_pwp
+    {env n funcIdx is locals globals mem stack Q spec body}
+    {args callerStack : List UInt32}
+    {Qcallee : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : PWP env body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] }
+      (FuncPost Qcallee))
+    (hcont : ∀ resSt, Qcallee resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is
+          { locals := locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack }
+          Q) :
+    PWPn env n (.call funcIdx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_call_same henv hdec hpop (pwp_to_pwpn hcallee n) hcont
+
+/-- `PWPn` call rule accepting a total-correctness `WasmWP` callee directly at any fuel `n`. -/
+theorem pwpn_call_wp
+    {env n funcIdx is locals globals mem stack Q spec body}
+    {args callerStack : List UInt32}
+    {Qcallee : StatePred}
+    (henv : env funcIdx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, callerStack))
+    (hcallee : WasmWP env body.instrs
+      { locals := initLocals args, globals := globals, mem := mem, stack := [] }
+      (FuncPost Qcallee))
+    (hcont : ∀ resSt, Qcallee resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is
+          { locals := locals, globals := resSt.globals, mem := resSt.mem, stack := retVals ++ callerStack }
+          Q) :
+    PWPn env n (.call funcIdx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  pwpn_call_same henv hdec hpop (hcallee.toPWPn n) hcont
+
+/-- Decode-polymorphic fuel-decrement call rule (`n + 1 → n`), matching `RecursionKnot`. -/
+theorem pwpn_call_step_any {env : ModuleEnv} {n fidx : Nat} {spec : FuncSpec} {is : List Instr}
+    {locals g : Nat → UInt32} {m : ByteMem} {stk args callerStk : List UInt32} {Q Qcallee : CtrlPred}
+    (henv : env fidx = some spec)
+    (hpop : popArgs spec.numParams stk = some (args, callerStk))
+    (hcallee : ∀ body, Decode.decodeBody spec.rawBytes = some body →
+      PWPn env n body.instrs ⟨initLocals args, g, m, []⟩ Qcallee)
+    (hcont : ∀ cb resSt, (cb = .normal ∨ cb = .ret) → Qcallee cb resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is ⟨locals, resSt.globals, resSt.mem, retVals ++ callerStk⟩ Q) :
+    PWPn env (n + 1) (.call fidx :: is) ⟨locals, g, m, stk⟩ Q := by
+  intro f hf c st' hev
+  cases f with
+  | zero => cases hev
+  | succ f1 =>
+    cases f1 with
+    | zero => cases hev
+    | succ f2 =>
+      simp only [byteEvalInstrs, byteEvalInstr, henv] at hev
+      cases hdec : Decode.decodeBody spec.rawBytes with
+      | none => rw [hdec] at hev; cases hev
+      | some body =>
+        rw [hdec] at hev; dsimp only at hev; rw [hpop] at hev; dsimp only at hev
+        cases hcb : byteEvalInstrs env f2 body.instrs ⟨initLocals args, g, m, []⟩ with
+        | trap _ => rw [hcb] at hev; cases hev
+        | ok cb resSt =>
+          rw [hcb] at hev; have hQc := hcallee body hdec f2 (by omega) cb resSt hcb
+          cases cb with
+          | br _ => cases hev
+          | normal | ret =>
+            dsimp only at hev
+            cases htk : takeResults spec.numResults resSt.stack with
+            | none => rw [htk] at hev; cases hev
+            | some rv =>
+              rw [htk] at hev; dsimp only at hev
+              exact hcont _ resSt (by simp) hQc rv htk (f2 + 1) (by omega) c st' hev
+
+/-- Fuel-decrement call rule with explicit decode elimination (`n + 1 → n`). -/
+theorem pwpn_call_step {env : ModuleEnv} {n fidx : Nat} {spec : FuncSpec} {myBody : FuncBody}
+    {is : List Instr} {locals g : Nat → UInt32} {m : ByteMem} {stk args callerStk : List UInt32}
+    {Q Qcallee : CtrlPred}
+    (henv : env fidx = some spec)
+    (hdecElim : ∀ body, Decode.decodeBody spec.rawBytes = some body → body = myBody)
+    (hpop : popArgs spec.numParams stk = some (args, callerStk))
+    (hcallee : PWPn env n myBody.instrs ⟨initLocals args, g, m, []⟩ Qcallee)
+    (hcont : ∀ cb resSt, (cb = .normal ∨ cb = .ret) → Qcallee cb resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is ⟨locals, resSt.globals, resSt.mem, retVals ++ callerStk⟩ Q) :
+    PWPn env (n + 1) (.call fidx :: is) ⟨locals, g, m, stk⟩ Q :=
+  pwpn_call_step_any henv hpop (fun body hdec => hdecElim body hdec ▸ hcallee) hcont
+
+/-- Same-fuel call rule with explicit decode elimination (`n → n`). -/
+theorem pwpn_call_step_le {env : ModuleEnv} {n fidx : Nat} {spec : FuncSpec} {myBody : FuncBody}
+    {is : List Instr} {locals g : Nat → UInt32} {m : ByteMem} {stk args callerStk : List UInt32}
+    {Q Qcallee : CtrlPred}
+    (henv : env fidx = some spec)
+    (hdecElim : ∀ body, Decode.decodeBody spec.rawBytes = some body → body = myBody)
+    (hpop : popArgs spec.numParams stk = some (args, callerStk))
+    (hcallee : PWPn env n myBody.instrs ⟨initLocals args, g, m, []⟩ Qcallee)
+    (hcont : ∀ cb resSt, (cb = .normal ∨ cb = .ret) → Qcallee cb resSt →
+      ∀ retVals, takeResults spec.numResults resSt.stack = some retVals →
+        PWPn env n is ⟨locals, resSt.globals, resSt.mem, retVals ++ callerStk⟩ Q) :
+    PWPn env n (.call fidx :: is) ⟨locals, g, m, stk⟩ Q :=
+  pwpn_mono (Nat.le_succ n) (pwpn_call_step henv hdecElim hpop hcallee hcont)
+
+-- Region Frame Rule for `PWPn` (`pwpn_frame` / `PWPn.frame`)
+
+/-- Pointwise Region Frame Rule for `PWPn`. -/
+theorem PWPn.frame
+    {env : ModuleEnv} {n : Nat} {instrs : List Instr} {st : ByteState} {Q : CtrlPred}
+    {W RBytes : ByteRegion} {G RGlobals : GlobalSet} {R : StatePred}
+    (hdisjMem : Disjoint RBytes W)
+    (hdisjGlob : Disjoint RGlobals G)
+    (hdep : DependsOnly RBytes RGlobals R)
+    (hR : R st)
+    (hpwp : PWPn env n instrs st (fun c st' => Q c st' ∧ Modifies W G st st')) :
+    PWPn env n instrs st (fun c st' => Q c st' ∧ R st') :=
+  pwpn_conseq hpwp (fun _ _ ⟨hQ, hmod⟩ => ⟨hQ, DependsOnly.preserve hdisjMem hdisjGlob hdep hmod hR⟩)
+
+/-- **Region Frame Rule for `PartialTripleN` (`pwpn_frame`)**. -/
+theorem pwpn_frame
+    {env : ModuleEnv} {n : Nat} {P : StatePred} {instrs : List Instr} {Q : CtrlPred}
+    {W RBytes : ByteRegion} {G RGlobals : GlobalSet} {R : StatePred}
+    (hdisjMem : Disjoint RBytes W)
+    (hdisjGlob : Disjoint RGlobals G)
+    (hdep : DependsOnly RBytes RGlobals R)
+    (htriple : ∀ st0, PartialTripleN env n (fun st => st = st0 ∧ P st) instrs
+      (fun c st' => Q c st' ∧ Modifies W G st0 st')) :
+    PartialTripleN env n (fun st => P st ∧ R st) instrs (fun c st' => Q c st' ∧ R st') :=
+  fun st ⟨hP, hR⟩ => (htriple st st ⟨rfl, hP⟩).frame hdisjMem hdisjGlob hdep hR
+
+/-- Read-only special case of `pwpn_frame` (`W = ∅`, `G = ∅`). -/
+theorem pwpn_frame_readonly
+    {env : ModuleEnv} {n : Nat} {P : StatePred} {instrs : List Instr} {Q : CtrlPred} {R : StatePred}
+    (hdep : DependsOnly (fun _ => True) (fun _ => True) R)
+    (htriple : ∀ st0, PartialTripleN env n (fun st => st = st0 ∧ P st) instrs
+      (fun c st' => Q c st' ∧ Modifies (fun _ => False) (fun _ => False) st0 st')) :
+    PartialTripleN env n (fun st => P st ∧ R st) instrs (fun c st' => Q c st' ∧ R st') :=
+  pwpn_frame (fun _ _ h => h) (fun _ _ h => h) hdep htriple
+
 end Wasm.Hoare

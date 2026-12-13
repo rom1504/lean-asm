@@ -446,4 +446,27 @@ theorem takeResults_one_eq {stk res : List UInt32}
   | nil => simp [takeResults] at h
   | cons x _ => simp [takeResults] at h; exact ⟨x, h.symm⟩
 
+/-- Lift `Proofs.InferAppBinder.PWP` into fuel-bounded `Wasm.Hoare.PWPn` at any fuel `n`. -/
+theorem PWP.to_pwpn {env is st Q} (h : PWP env is st Q) (n : Nat) :
+    Wasm.Hoare.PWPn env n is st Q :=
+  fun f _ => h f
+
+/-- Recover unbounded `Proofs.InferAppBinder.PWP` from `∀ n, Wasm.Hoare.PWPn env n`. -/
+theorem pwp_of_forall_pwpn {env is st Q} (h : ∀ n : Nat, Wasm.Hoare.PWPn env n is st Q) :
+    PWP env is st Q :=
+  fun f => h f f (Nat.le_refl f)
+
+/-- Fuel-decrement `PWPn` call rule with named parameter `rest` matching `Proofs.InferAppBinder.pwp_call`. -/
+theorem pwpn_call_n {env n fidx spec body is locals globals mem stack args rest Q}
+    (henv : env fidx = some spec)
+    (hdec : Decode.decodeBody spec.rawBytes = some body)
+    (hpop : popArgs spec.numParams stack = some (args, rest))
+    (hcallee : Wasm.Hoare.PWPn env n body.instrs ⟨initLocals args, globals, mem, []⟩
+      (fun c st1 =>
+        (c = .normal ∨ c = .ret) →
+        ∀ res, takeResults spec.numResults st1.stack = some res →
+          Wasm.Hoare.PWPn env (n + 1) is ⟨locals, st1.globals, st1.mem, res ++ rest⟩ Q)) :
+    Wasm.Hoare.PWPn env (n + 1) (.call fidx :: is) ⟨locals, globals, mem, stack⟩ Q :=
+  Wasm.Hoare.pwpn_call_raw henv hdec hpop hcallee
+
 end Proofs.InferAppBinder
