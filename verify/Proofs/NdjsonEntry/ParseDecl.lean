@@ -357,15 +357,44 @@ def ndjParseDeclInstrs : List Instr :=
 theorem ndjEnv_ndj_parse_decl : ndjEnv FuncId.ndj_parse_decl = some spec_339 := rfl
 theorem decode_ndj_parse_decl : Decode.decodeBody spec_339.rawBytes = some ⟨1, ndjParseDeclInstrs⟩ := rfl
 
+/-- Relational callee contract for a 0-param, 1-result Wasm function:
+    `Post m0 g0 v m' g'` ties the output `(v, m', g')` to the actual input `(m0, g0)`. -/
+def Callee01Rel (env : ModuleEnv) (fidx : Nat) (Inv : ByteMem → (Nat → UInt32) → Prop)
+    (Post : ByteMem → (Nat → UInt32) → UInt32 → ByteMem → (Nat → UInt32) → Prop) : Prop :=
+  ∀ (m0 : ByteMem) (g0 : Nat → UInt32), Inv m0 g0 →
+    ∃ raw, env fidx = some { numParams := 0, numResults := 1, rawBytes := raw } ∧
+      ∃ numL body, Decode.decodeBody raw = some ⟨numL, body⟩ ∧
+      WasmTriple env
+        (fun st => st = { locals := initLocals [], globals := g0, mem := m0, stack := [] })
+        body
+        (FuncPost (fun st' => ∃ v : UInt32, st'.stack = [v] ∧ Inv st'.mem st'.globals ∧
+          Post m0 g0 v st'.mem st'.globals))
+
+/-- Relational callee contract for a 1-param, 1-result Wasm function:
+    `Post arg m0 g0 v m' g'` ties the output `(v, m', g')` to the actual input `(arg, m0, g0)`. -/
+def Callee11Rel (env : ModuleEnv) (fidx : Nat) (Inv : ByteMem → (Nat → UInt32) → Prop)
+    (Post : UInt32 → ByteMem → (Nat → UInt32) → UInt32 → ByteMem → (Nat → UInt32) → Prop) : Prop :=
+  ∀ (arg : UInt32) (m0 : ByteMem) (g0 : Nat → UInt32), Inv m0 g0 →
+    ∃ raw, env fidx = some { numParams := 1, numResults := 1, rawBytes := raw } ∧
+      ∃ numL body, Decode.decodeBody raw = some ⟨numL, body⟩ ∧
+      WasmTriple env
+        (fun st => st = { locals := initLocals [arg], globals := g0, mem := m0, stack := [] })
+        body
+        (FuncPost (fun st' => ∃ v : UInt32, st'.stack = [v] ∧ Inv st'.mem st'.globals ∧
+          Post arg m0 g0 v st'.mem st'.globals))
+
 /-- **Real-Bytecode Soundness of `$ndj_parse_decl` (`spec_339`, 113 B) on Object Declarations**:
-    When `$ndj_peek` returns a non-`'['` byte (`c ≠ 91`, e.g., `'{' = 123`), `$ndj_parse_decl(mode)`
-    dispatches directly to `$ndj_parse_decl_one(mode)`, preserving `Inv` and threading `DeclStep`
-    on success (`res = 1`)! -/
+    When `$ndj_peek` returns a non-`'['` byte (`c ≠ 91`, e.g., `'{' = 123`), preserves input
+    memory (`m' = m0`), and satisfies `PeekStep m0 g0 m' g'`, `$ndj_parse_decl(mode)` dispatches
+    directly to `$ndj_parse_decl_one(mode)`, preserving `Inv` and threading `DeclStep` on
+    success (`res = 1`)! -/
 theorem ndj_parse_decl_obj_triple (env : ModuleEnv) (Inv : ByteMem → (Nat → UInt32) → Prop)
-    (DeclStep : ByteMem → (Nat → UInt32) → ByteMem → (Nat → UInt32) → Prop)
-    (hPeekObj : Callee01 env FuncId.ndj_peek Inv (fun c m' _ => c ≠ 91 ∧ ∀ m0 g0, Inv m0 g0 → m' = m0))
-    (hOne : Callee11 env FuncId.ndj_parse_decl_one Inv
-      (fun _ res m' g' => res = 1 → ∀ m0 g0, Inv m0 g0 → DeclStep m0 g0 m' g'))
+    (PeekStep DeclStep : ByteMem → (Nat → UInt32) → ByteMem → (Nat → UInt32) → Prop)
+    (hComp : ∀ m0 g0 m1 g1 m2 g2, PeekStep m0 g0 m1 g1 → DeclStep m1 g1 m2 g2 → DeclStep m0 g0 m2 g2)
+    (hPeekObj : Callee01Rel env FuncId.ndj_peek Inv
+      (fun m0 g0 c m' g' => c ≠ 91 ∧ m' = m0 ∧ PeekStep m0 g0 m' g'))
+    (hOne : Callee11Rel env FuncId.ndj_parse_decl_one Inv
+      (fun _ m1 g1 res m' g' => res = 1 → DeclStep m1 g1 m' g'))
     (mode : UInt32) (st0 : ByteState) :
     WasmTriple env
       (fun st => st = st0 ∧ st.locals = initLocals [mode] ∧ st.stack = [] ∧ Inv st.mem st.globals)
@@ -379,7 +408,7 @@ theorem ndj_parse_decl_obj_triple (env : ModuleEnv) (Inv : ByteMem → (Nat → 
   obtain ⟨r1, hE1, _, b1, hD1, hT1⟩ := hPeekObj m g hInv0
   wasm_call hE1 hD1 hT1
   · rfl
-  · intro s1 ⟨c, hstk1, hInv1, hcNe, _⟩
+  · intro s1 ⟨c, hstk1, hInv1, hcNe, _, hPeekStep⟩
     refine ⟨[c], by rw [hstk1]; rfl, ?_⟩
     wasm_vcg
     · rename_i heq
@@ -391,7 +420,7 @@ theorem ndj_parse_decl_obj_triple (env : ModuleEnv) (Inv : ByteMem → (Nat → 
       · intro s2 ⟨res, hstk2, hInv2, hStep⟩
         refine ⟨[res], by rw [hstk2]; rfl, ?_⟩
         wasm_vcg
-        exact ⟨hInv2, res, rfl, fun h1 => hStep h1 m g hInv0⟩
+        exact ⟨hInv2, res, rfl, fun h1 => hComp m g s1.mem s1.globals s2.mem s2.globals hPeekStep (hStep h1)⟩
 
 -- =============================================================================
 -- 5. Parsed Core DTT Declaration Record (`ParsedCoreDecl`) Validation

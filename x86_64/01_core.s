@@ -1626,136 +1626,10 @@ expr_intern_core:
     jmp     .Leic_probe
 
 # --- Zero-COW Transient Mode (g_decl_mark != 0xFFFFFFFF) ---
-# 1. If any child ExprId >= g_decl_mark, skip persistent EXPR_HT completely!
-# 2. Otherwise, read-only probe EXPR_HT (zero writes -> zero COW faults).
-# 3. On miss, probe & insert into L2/L3-resident TRANS_EXPR_HT (2 MiB, O(1) epoch).
+# 1. Probe L2/L3-resident TRANS_EXPR_HT FIRST (holds both transient exprs AND cached persistent hits!).
+# 2. On miss, if all children < g_decl_mark, read-only probe persistent EXPR_HT; on hit, cache in TRANS_EXPR_HT!
+# 3. Otherwise allocate in EXPR_ARENA and insert into TRANS_EXPR_HT.
 .Leic_trans_mode:
-    # eax = g_decl_mark, edi = tag, esi = a, edx = b, ecx = c, r8d = d
-    cmp     edi, EXPR_LAM
-    je      .Leic_chk_bc
-    cmp     edi, EXPR_FORALL
-    je      .Leic_chk_bc
-    cmp     edi, EXPR_LET
-    je      .Leic_chk_bcd
-    cmp     edi, EXPR_PROJ
-    je      .Leic_chk_c
-    cmp     edi, EXPR_MDATA
-    je      .Leic_chk_a
-    cmp     edi, EXPR_FVAR
-    je      .Leic_tht_init
-    cmp     edi, EXPR_APP
-    je      .Leic_tht_init
-    jmp     .Leic_ro_init
-.Leic_chk_bc:
-    cmp     edx, eax
-    jae     .Leic_tht_init
-    cmp     ecx, eax
-    jae     .Leic_tht_init
-    jmp     .Leic_ro_init
-.Leic_chk_bcd:
-    cmp     edx, eax
-    jae     .Leic_tht_init
-    cmp     ecx, eax
-    jae     .Leic_tht_init
-    cmp     r8d, eax
-    jae     .Leic_tht_init
-    jmp     .Leic_ro_init
-.Leic_chk_c:
-    cmp     ecx, eax
-    jae     .Leic_tht_init
-    jmp     .Leic_ro_init
-.Leic_chk_a:
-    cmp     esi, eax
-    jae     .Leic_tht_init
-
-.Leic_ro_init:
-    mov     ebx, r14d
-    and     ebx, [rip + g_expr_ht_mask]
-.Leic_ro_probe:
-    cmp     ebx, 0x3FFFFFE
-    jbe     .Leic_ro_p2
-    xor     ebx, ebx
-.Leic_ro_p2:
-    lea     r10, [rbx * 4]
-    mov     r12d, [r15 + r10 + EXPR_HT]
-    test    r12d, r12d
-    jz      .Leic_tht_init
-    mov     eax, r12d
-    xor     eax, r14d
-    test    eax, 0xFC000000
-    jnz     .Leic_ro_next
-    and     r12d, 0x03FFFFFF
-    mov     r13, r12
-    shl     r13, 4
-    mov     eax, [rbp - 64]
-    cmp     eax, EXPR_CONST
-    je      .Leic_ro_const
-    cmp     eax, EXPR_LIT_STR
-    je      .Leic_ro_str
-    cmp     eax, EXPR_LIT_NAT
-    je      .Leic_ro_nat
-    movdqa  xmm1, [r15 + r13 + EXPR_ARENA]
-    pcmpeqd xmm1, xmm0
-    pmovmskb ecx, xmm1
-    cmp     ecx, 0xFFFF
-    jne     .Leic_ro_next
-    cmp     eax, EXPR_LET
-    jne     .Leic_hit
-    mov     r10, [rip + g_expr_cold]
-    mov     eax, [rbp - 48]
-    cmp     [r10 + r13], eax
-    je      .Leic_hit
-    jmp     .Leic_ro_next
-.Leic_ro_const:
-    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
-    jne     .Leic_ro_next
-    mov     ecx, [rbp - 60]
-    cmp     [r15 + r13 + EXPR_ARENA + 4], ecx
-    jne     .Leic_ro_next
-    mov     edx, [rbp - 52]
-    cmp     [r15 + r13 + EXPR_ARENA + 12], edx
-    jne     .Leic_ro_next
-    test    edx, edx
-    jz      .Leic_hit
-    mov     edi, [r15 + r13 + EXPR_ARENA + 8]
-    mov     esi, [rbp - 56]
-    call    u32_arr_eq
-    test    eax, eax
-    jnz     .Leic_hit
-    jmp     .Leic_ro_next
-.Leic_ro_str:
-    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
-    jne     .Leic_ro_next
-    mov     edi, [r15 + r13 + EXPR_ARENA + 4]
-    mov     esi, [rbp - 60]
-    call    str_eq_arena
-    test    eax, eax
-    jnz     .Leic_hit
-    jmp     .Leic_ro_next
-.Leic_ro_nat:
-    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
-    jne     .Leic_ro_next
-    mov     edx, [rbp - 52]
-    cmp     [r15 + r13 + EXPR_ARENA + 12], edx
-    jne     .Leic_ro_next
-    test    edx, edx
-    jnz     .Leic_ro_nat_big
-    mov     rax, [rbp - 60]
-    cmp     [r15 + r13 + EXPR_ARENA + 4], rax
-    je      .Leic_hit
-    jmp     .Leic_ro_next
-.Leic_ro_nat_big:
-    mov     edi, [r15 + r13 + EXPR_ARENA + 4]
-    mov     esi, [rbp - 60]
-    call    u32_arr_eq
-    test    eax, eax
-    jnz     .Leic_hit
-.Leic_ro_next:
-    inc     ebx
-    and     ebx, [rip + g_expr_ht_mask]
-    jmp     .Leic_ro_probe
-
-.Leic_tht_init:
     mov     eax, [rip + g_trans_expr_cnt]
     shl     eax, 1
     cmp     eax, [rip + g_trans_expr_mask]
@@ -1768,7 +1642,7 @@ expr_intern_core:
     lea     r10, [rbx * 8]
     mov     eax, [r15 + r10 + TRANS_EXPR_HT + 4]
     cmp     eax, [rip + g_trans_expr_epoch]
-    jne     .Leic_tht_insert
+    jne     .Leic_tht_miss
     mov     r12d, [r15 + r10 + TRANS_EXPR_HT]
     mov     eax, r12d
     xor     eax, r14d
@@ -1844,6 +1718,151 @@ expr_intern_core:
     inc     ebx
     and     ebx, [rip + g_trans_expr_mask]
     jmp     .Leic_tht_probe
+
+.Leic_tht_miss:
+    # rbx = empty slot in TRANS_EXPR_HT; check if persistent EXPR_HT can contain this node
+    mov     eax, [rip + g_decl_mark]
+    mov     edi, [rbp - 64]             # tag
+    cmp     edi, EXPR_LAM
+    je      .Leic_chk_bc
+    cmp     edi, EXPR_FORALL
+    je      .Leic_chk_bc
+    cmp     edi, EXPR_LET
+    je      .Leic_chk_bcd
+    cmp     edi, EXPR_PROJ
+    je      .Leic_chk_c
+    cmp     edi, EXPR_MDATA
+    je      .Leic_chk_a
+    cmp     edi, EXPR_FVAR
+    je      .Leic_tht_insert
+    cmp     edi, EXPR_APP
+    je      .Leic_tht_insert
+    jmp     .Leic_ro_init
+.Leic_chk_bc:
+    cmp     [rbp - 56], eax
+    jae     .Leic_tht_insert
+    cmp     [rbp - 52], eax
+    jae     .Leic_tht_insert
+    jmp     .Leic_ro_init
+.Leic_chk_bcd:
+    cmp     [rbp - 56], eax
+    jae     .Leic_tht_insert
+    cmp     [rbp - 52], eax
+    jae     .Leic_tht_insert
+    cmp     [rbp - 48], eax
+    jae     .Leic_tht_insert
+    jmp     .Leic_ro_init
+.Leic_chk_c:
+    cmp     [rbp - 52], eax
+    jae     .Leic_tht_insert
+    jmp     .Leic_ro_init
+.Leic_chk_a:
+    cmp     [rbp - 60], eax
+    jae     .Leic_tht_insert
+
+.Leic_ro_init:
+    mov     [rbp - 40], ebx             # save empty TRANS_EXPR_HT slot
+    mov     ebx, r14d
+    and     ebx, [rip + g_expr_ht_mask]
+.Leic_ro_probe:
+    cmp     ebx, 0x3FFFFFE
+    jbe     .Leic_ro_p2
+    xor     ebx, ebx
+.Leic_ro_p2:
+    lea     r10, [rbx * 4]
+    mov     r12d, [r15 + r10 + EXPR_HT]
+    test    r12d, r12d
+    jz      .Leic_ro_miss
+    mov     eax, r12d
+    xor     eax, r14d
+    test    eax, 0xFC000000
+    jnz     .Leic_ro_next
+    and     r12d, 0x03FFFFFF
+    mov     r13, r12
+    shl     r13, 4
+    mov     eax, [rbp - 64]
+    cmp     eax, EXPR_CONST
+    je      .Leic_ro_const
+    cmp     eax, EXPR_LIT_STR
+    je      .Leic_ro_str
+    cmp     eax, EXPR_LIT_NAT
+    je      .Leic_ro_nat
+    movdqa  xmm1, [r15 + r13 + EXPR_ARENA]
+    pcmpeqd xmm1, xmm0
+    pmovmskb ecx, xmm1
+    cmp     ecx, 0xFFFF
+    jne     .Leic_ro_next
+    cmp     eax, EXPR_LET
+    jne     .Leic_ro_hit
+    mov     r10, [rip + g_expr_cold]
+    mov     eax, [rbp - 48]
+    cmp     [r10 + r13], eax
+    je      .Leic_ro_hit
+    jmp     .Leic_ro_next
+.Leic_ro_const:
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_CONST
+    jne     .Leic_ro_next
+    mov     ecx, [rbp - 60]
+    cmp     [r15 + r13 + EXPR_ARENA + 4], ecx
+    jne     .Leic_ro_next
+    mov     edx, [rbp - 52]
+    cmp     [r15 + r13 + EXPR_ARENA + 12], edx
+    jne     .Leic_ro_next
+    test    edx, edx
+    jz      .Leic_ro_hit
+    mov     edi, [r15 + r13 + EXPR_ARENA + 8]
+    mov     esi, [rbp - 56]
+    call    u32_arr_eq
+    test    eax, eax
+    jnz     .Leic_ro_hit
+    jmp     .Leic_ro_next
+.Leic_ro_str:
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_STR
+    jne     .Leic_ro_next
+    mov     edi, [r15 + r13 + EXPR_ARENA + 4]
+    mov     esi, [rbp - 60]
+    call    str_eq_arena
+    test    eax, eax
+    jnz     .Leic_ro_hit
+    jmp     .Leic_ro_next
+.Leic_ro_nat:
+    cmp     byte ptr [r15 + r13 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Leic_ro_next
+    mov     edx, [rbp - 52]
+    cmp     [r15 + r13 + EXPR_ARENA + 12], edx
+    jne     .Leic_ro_next
+    test    edx, edx
+    jnz     .Leic_ro_nat_big
+    mov     rax, [rbp - 60]
+    cmp     [r15 + r13 + EXPR_ARENA + 4], rax
+    je      .Leic_ro_hit
+    jmp     .Leic_ro_next
+.Leic_ro_nat_big:
+    mov     edi, [r15 + r13 + EXPR_ARENA + 4]
+    mov     esi, [rbp - 60]
+    call    u32_arr_eq
+    test    eax, eax
+    jnz     .Leic_ro_hit
+.Leic_ro_next:
+    inc     ebx
+    and     ebx, [rip + g_expr_ht_mask]
+    jmp     .Leic_ro_probe
+
+.Leic_ro_hit:
+    # Cache persistent EXPR_HT hit in L2-hot TRANS_EXPR_HT!
+    mov     ebx, [rbp - 40]
+    lea     r10, [rbx * 8]
+    mov     ecx, r14d
+    and     ecx, 0xFC000000
+    or      ecx, r12d
+    mov     [r15 + r10 + TRANS_EXPR_HT], ecx
+    mov     edx, [rip + g_trans_expr_epoch]
+    mov     [r15 + r10 + TRANS_EXPR_HT + 4], edx
+    inc     dword ptr [rip + g_trans_expr_cnt]
+    jmp     .Leic_hit
+
+.Leic_ro_miss:
+    mov     ebx, [rbp - 40]             # restore empty TRANS_EXPR_HT slot
 
 .Leic_tht_insert:
     mov     eax, [rip + g_expr_cnt]
@@ -2165,7 +2184,7 @@ expr_mk_app:
     cmp     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
     je      .Lema_persist
 
-    # Direct L2-resident TRANS_APP_HT transient App interning (SSE4.2 crc32q, skips APP_CACHE & EXPR_HT!)
+    # Direct L2-resident TRANS_APP_HT transient App interning (SSE4.2 crc32q)
     # key = (u64(arg) << 32) | u64(fn)
     mov     rcx, rsi
     shl     rcx, 32
@@ -2175,6 +2194,8 @@ expr_mk_app:
     mov     r11d, [rip + g_trans_app_mask]
     mov     eax, 0x9E3779B9
     crc32   rax, rcx
+    cmp     r11d, 0xFFFF
+    ja      .Lema_t_front
     and     eax, r11d                   # slot in [0 .. g_trans_app_mask]
 
 .Lema_tprobe:
@@ -2187,6 +2208,37 @@ expr_mk_app:
     inc     eax
     and     eax, r11d
     jmp     .Lema_tprobe
+
+.Lema_t_front:
+    # Heavy decl (TRANS_APP_HT >= 4 MiB): 64 KiB L2-hot APP_CACHE with 2nd-use promotion!
+    mov     r9d, eax
+    and     r9d, 0xFFF
+    shl     r9, 4
+    mov     r10d, [rip + g_trans_epoch]
+    cmp     [r15 + r9 + APP_CACHE + 12], r10d
+    jne     .Lema_tf_miss
+    cmp     [r15 + r9 + APP_CACHE], rcx
+    jne     .Lema_tf_miss
+    mov     eax, [r15 + r9 + APP_CACHE + 8]
+    ret
+.Lema_tf_miss:
+    and     eax, r11d
+.Lema_tf_probe:
+    mov     rdx, rax
+    shl     rdx, 4
+    cmp     [r15 + rdx + TRANS_APP_HT + 12], r8d
+    jne     .Lema_talloc
+    cmp     [r15 + rdx + TRANS_APP_HT], rcx
+    je      .Lema_tf_hit
+    inc     eax
+    and     eax, r11d
+    jmp     .Lema_tf_probe
+.Lema_tf_hit:
+    mov     eax, [r15 + rdx + TRANS_APP_HT + 8]
+    mov     [r15 + r9 + APP_CACHE],      rcx
+    mov     [r15 + r9 + APP_CACHE + 8],  eax
+    mov     [r15 + r9 + APP_CACHE + 12], r10d
+    ret
 
 .Lema_thit:
     mov     eax, [r15 + rdx + TRANS_APP_HT + 8]
@@ -3066,6 +3118,7 @@ expr_lift_bvars:
 #   - if j < offset: BVar(j)
 #   - if offset <= j < offset + n: lift(args[n - 1 - (j - offset)], 0, offset)
 #   - if j >= offset + n: BVar(j - n)
+.globl expr_inst_rev_rec
 expr_inst_rev_rec:
     mov     r8d, edi
     shl     r8, 4
@@ -3078,6 +3131,73 @@ expr_inst_rev_rec:
     cmp     eax, ecx
     jbe     .Leir_self                  # lbr <= offset => unchanged
 
+    # Frameless BVar leaf fast path (0 pushes, 0 SUBST_CACHE probe/pollution!)
+    movzx   r10d, byte ptr [r15 + r8 + EXPR_ARENA]
+    cmp     r10d, EXPR_BVAR
+    je      .Leir_bvar_fast
+
+    # Frameless SUBST_CACHE lookup (0 pushes on DAG cache hit!)
+    cmp     edx, 1
+    jne     .Leir_chk_ep
+    test    ecx, ecx
+    jnz     .Leir_chk_ep
+    mov     r9d, [rsi]                  # arg0
+    imul    eax, edi, 0x85EBCA6B
+    imul    r11d, r9d, 0xC2B2AE35
+    xor     eax, r11d
+    and     eax, SUBST_CACHE_MASK
+    shl     eax, 4
+    mov     r11d, [rip + g_inst1_epoch]
+    cmp     [r15 + rax + SUBST_CACHE], r11d
+    jne     .Leir_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], edi
+    jne     .Leir_miss
+    cmp     [r15 + rax + SUBST_CACHE + 8], r9d
+    jne     .Leir_miss
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    ret
+.Leir_chk_ep:
+    mov     r9d, [rip + g_sl_epoch]
+    imul    eax, edi, 0x85EBCA6B
+    imul    r11d, ecx, 0xC2B2AE35
+    xor     eax, r11d
+    xor     eax, r9d
+    and     eax, SUBST_CACHE_MASK       # 16384-entry L2-hot DAG memo slice
+    shl     eax, 4
+    cmp     [r15 + rax + SUBST_CACHE], r9d
+    jne     .Leir_miss
+    cmp     [r15 + rax + SUBST_CACHE + 4], edi
+    jne     .Leir_miss
+    cmp     [r15 + rax + SUBST_CACHE + 8], ecx
+    jne     .Leir_miss
+    mov     eax, [r15 + rax + SUBST_CACHE + 12]
+    ret
+
+.Leir_bvar_fast:
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]    # j (guaranteed >= offset since lbr > offset)
+    sub     eax, ecx                            # j - offset
+    cmp     eax, edx
+    jae     .Leir_bvar_fast_shift
+    sub     edx, eax                            # n - (j - offset) >= 1
+    mov     eax, [rsi + rdx * 4 - 4]            # args[n - 1 - (j - offset)]
+    test    ecx, ecx
+    jz      .Leir_bvar_fast_ret
+    mov     r9d, eax
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA + 2], 0
+    je      .Leir_bvar_fast_ret
+    mov     edi, eax
+    xor     esi, esi
+    mov     edx, ecx
+    jmp     expr_lift_bvars
+.Leir_bvar_fast_shift:
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    sub     edi, edx
+    jmp     expr_mk_bvar
+.Leir_bvar_fast_ret:
+    ret
+
+.Leir_miss:
     push    rbx
     push    r12
     push    r13
@@ -3087,110 +3207,57 @@ expr_inst_rev_rec:
     mov     r13d, edx                   # n
     mov     r14d, ecx                   # offset
 
-    # Subst cache lookup:
-    #   - when n == 1 && offset == 0: persistent tag 1 keyed by (1, e, arg0)
-    #   - otherwise: per-call epoch keyed by (g_sl_epoch, e, offset)
-    cmp     r13d, 1
-    jne     .Leir_chk_ep
-    test    r14d, r14d
-    jnz     .Leir_chk_ep
-    mov     r9d, [r12]                  # arg0
-    imul    eax, ebx, 0x85EBCA6B
-    imul    ecx, r9d, 0xC2B2AE35
-    xor     eax, ecx
-    and     eax, SUBST_CACHE_MASK
-    shl     eax, 4
-    mov     ecx, [rip + g_inst1_epoch]
-    cmp     [r15 + rax + SUBST_CACHE], ecx
-    jne     .Leir_dispatch
-    cmp     [r15 + rax + SUBST_CACHE + 4], ebx
-    jne     .Leir_dispatch
-    cmp     [r15 + rax + SUBST_CACHE + 8], r9d
-    jne     .Leir_dispatch
-    mov     eax, [r15 + rax + SUBST_CACHE + 12]
-    jmp     .Leir_done
-.Leir_chk_ep:
-    mov     r9d, [rip + g_sl_epoch]
-    imul    eax, ebx, 0x85EBCA6B
-    imul    ecx, r14d, 0xC2B2AE35
-    xor     eax, ecx
-    xor     eax, r9d
-    and     eax, SUBST_CACHE_MASK       # 16384-entry L2-hot DAG memo slice
-    shl     eax, 4
-    cmp     [r15 + rax + SUBST_CACHE], r9d
-    jne     .Leir_dispatch
-    cmp     [r15 + rax + SUBST_CACHE + 4], ebx
-    jne     .Leir_dispatch
-    cmp     [r15 + rax + SUBST_CACHE + 8], r14d
-    jne     .Leir_dispatch
-    mov     eax, [r15 + rax + SUBST_CACHE + 12]
-    jmp     .Leir_done
-
-.Leir_dispatch:
-    mov     r8, rbx
-    shl     r8, 4
-    movzx     eax, byte ptr [r15 + r8 + EXPR_ARENA]
-    cmp     eax, EXPR_APP
+    cmp     r10d, EXPR_APP
     je      .Leir_app
-    cmp     eax, EXPR_BVAR
-    je      .Leir_bvar
-    cmp     eax, EXPR_LAM
+    cmp     r10d, EXPR_LAM
     je      .Leir_binder
-    cmp     eax, EXPR_FORALL
+    cmp     r10d, EXPR_FORALL
     je      .Leir_binder
-    cmp     eax, EXPR_LET
+    cmp     r10d, EXPR_LET
     je      .Leir_let
-    cmp     eax, EXPR_PROJ
+    cmp     r10d, EXPR_PROJ
     je      .Leir_proj
-    cmp     eax, EXPR_MDATA
+    cmp     r10d, EXPR_MDATA
     je      .Leir_mdata
     mov     eax, ebx
     jmp     .Leir_done
 
-.Leir_bvar:
-    mov     eax, [r15 + r8 + EXPR_ARENA + 4]    # j
-    cmp     eax, r14d
-    jb      .Leir_ret_self
-    sub     eax, r14d                           # j - offset
-    cmp     eax, r13d
-    jb      .Leir_bvar_subst
-    # j >= offset + n -> BVar(j - n)
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    sub     edi, r13d
-    call    expr_mk_bvar
-    jmp     .Leir_cache_store
-.Leir_bvar_subst:
-    # idx = n - 1 - (j - offset)
-    mov     ecx, r13d
-    dec     ecx
-    sub     ecx, eax
-    mov     eax, [r12 + rcx * 4]
-    test    r14d, r14d
-    jz      .Leir_cache_store
-    mov     r9, rax
-    shl     r9, 4
-    cmp     byte ptr [r15 + r9 + EXPR_ARENA + 2], 0
-    je      .Leir_cache_store
-    mov     edi, eax
-    xor     esi, esi
-    mov     edx, r14d
-    call    expr_lift_bvars
-    jmp     .Leir_cache_store
-
 .Leir_app:
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 8]
-    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]    # fn
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]    # arg
+    push    rax
+    mov     r9d, edi
+    shl     r9, 4
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    je      .Leir_app_call_fn
+    cmp     eax, r14d
+    ja      .Leir_app_call_fn
+    mov     eax, edi
+    jmp     .Leir_app_got_fn
+.Leir_app_call_fn:
     mov     rsi, r12
     mov     edx, r13d
     mov     ecx, r14d
     call    expr_inst_rev_rec
+.Leir_app_got_fn:
     pop     rdi
     push    rax
-    mov     edi, edi
+    mov     r9d, edi
+    shl     r9, 4
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    je      .Leir_app_call_arg
+    cmp     eax, r14d
+    ja      .Leir_app_call_arg
+    mov     eax, edi
+    jmp     .Leir_app_got_arg
+.Leir_app_call_arg:
     mov     rsi, r12
     mov     edx, r13d
     mov     ecx, r14d
     call    expr_inst_rev_rec
+.Leir_app_got_arg:
     pop     rdi
     mov     esi, eax
     mov     r8, rbx
@@ -3204,7 +3271,7 @@ expr_inst_rev_rec:
     jmp     .Leir_cache_store
 
 .Leir_binder:
-    push    rax                                 # tag
+    push    r10                                 # tag
     push    qword ptr [r15 + r8 + EXPR_ARENA + 4]   # name
     push    qword ptr [r15 + r8 + EXPR_ARENA + 12]  # body
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 1]
@@ -3227,6 +3294,13 @@ expr_inst_rev_rec:
     pop     rdi                                 # name
     pop     r10                                 # tag
     mov     edx, eax                            # new_body
+    mov     r8, rbx
+    shl     r8, 4
+    cmp     esi, [r15 + r8 + EXPR_ARENA + 8]
+    jne     .Leir_bind_mk
+    cmp     edx, [r15 + r8 + EXPR_ARENA + 12]
+    je      .Leir_ret_self
+.Leir_bind_mk:
     call    expr_mk_binder
     jmp     .Leir_cache_store
 
@@ -3272,6 +3346,10 @@ expr_inst_rev_rec:
     pop     rsi
     pop     rdi
     mov     edx, eax
+    mov     r8, rbx
+    shl     r8, 4
+    cmp     edx, [r15 + r8 + EXPR_ARENA + 12]
+    je      .Leir_ret_self
     call    expr_mk_proj
     jmp     .Leir_cache_store
 
@@ -3281,6 +3359,10 @@ expr_inst_rev_rec:
     mov     edx, r13d
     mov     ecx, r14d
     call    expr_inst_rev_rec
+    mov     r8, rbx
+    shl     r8, 4
+    cmp     eax, [r15 + r8 + EXPR_ARENA + 4]
+    je      .Leir_ret_self
     mov     edi, eax
     call    expr_mk_mdata
 
@@ -3823,6 +3905,7 @@ expr_abstract1:
 
 .section .bss
 .align 4
+.globl g_sl_epoch
 g_sl_epoch: .long 0
 .section .text
 
@@ -4185,19 +4268,35 @@ expr_subst_levels_rec:
     jmp     .Lesl_done_nocache
 
 .Lesl_app:
-    push    qword ptr [r15 + r8 + EXPR_ARENA + 8]
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    push    rax
+    mov     r9d, edi
+    shl     r9, 4
+    test    byte ptr [r15 + r9 + EXPR_ARENA + 1], 2
+    jnz     .Lesl_app_call_fn
+    mov     eax, edi
+    jmp     .Lesl_app_got_fn
+.Lesl_app_call_fn:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
     call    expr_subst_levels_rec
+.Lesl_app_got_fn:
     pop     rdi
     push    rax
-    mov     edi, edi
+    mov     r9d, edi
+    shl     r9, 4
+    test    byte ptr [r15 + r9 + EXPR_ARENA + 1], 2
+    jnz     .Lesl_app_call_arg
+    mov     eax, edi
+    jmp     .Lesl_app_got_arg
+.Lesl_app_call_arg:
     mov     esi, r12d
     mov     edx, r13d
     mov     ecx, r14d
     call    expr_subst_levels_rec
+.Lesl_app_got_arg:
     pop     rdi
     mov     esi, eax
     mov     r8, rbx

@@ -19,7 +19,7 @@ WAT_CORE := \
 	wat/08_vm.wat \
 	wat/09_par.wat
 
-.PHONY: all wasi aot native x86 clean test-wasi verify gate
+.PHONY: all wasi verify-wasi aot native x86 clean test-wasi verify gate
 
 x86:
 	@if [ -f x86_64/Makefile ]; then $(MAKE) -C x86_64; fi
@@ -48,6 +48,15 @@ $(BUILD_DIR)/lean_kernel_wasi.cwasm: $(BUILD_DIR)/lean_kernel_wasi.wasm
 	$(WASMTIME) compile $< -o $@
 
 wasi: $(BUILD_DIR)/lean_kernel_wasi.wasm
+
+$(BUILD_DIR)/lean_kernel_verify.wat: $(WAT_CORE) wat/06_wasi.wat scripts/build_verify_wat.py | $(BUILD_DIR)
+	python3 scripts/build_verify_wat.py -o $@
+
+$(BUILD_DIR)/lean_kernel_verify.wasm: $(BUILD_DIR)/lean_kernel_verify.wat
+	$(WASM_TOOLS) parse $< -o $@
+	$(WASM_TOOLS) validate $@
+
+verify-wasi: $(BUILD_DIR)/lean_kernel_verify.wasm
 
 aot: $(BUILD_DIR)/lean_kernel_wasi.cwasm
 
