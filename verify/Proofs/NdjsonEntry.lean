@@ -2,9 +2,11 @@ import Proofs.NdjsonEntry.Regions
 import Proofs.NdjsonEntry.IdMaps
 import Proofs.NdjsonEntry.Lexer
 import Proofs.NdjsonEntry.Dispatch
+import Proofs.NdjsonEntry.ParseDecl
+import Proofs.NdjsonEntry.LineToAddDecl
 
 /-!
-  `Proofs.NdjsonEntry` — Wave 23 Track 5 (`E5` NDJSON Entry-Loop Kickoff).
+  `Proofs.NdjsonEntry` — Wave 23–24 (`E5` NDJSON Entry-Loop & `$chk_add_decl` Wiring).
 
   Umbrella module combining:
   - `Proofs.NdjsonEntry.Regions`: NDJSON scratch/error regions & globals,
@@ -17,9 +19,16 @@ import Proofs.NdjsonEntry.Dispatch
   - `Proofs.NdjsonEntry.Lexer`: Exact `rfl`-decoded `WasmTriple` bytecode proofs
     for `$ndj_peek`, `$ndj_expect`, `$ndj_obj_next`, and `$ndj_read_{name,lvl,expr}`.
   - `Proofs.NdjsonEntry.Dispatch`: Exact `rfl`-decoded `WasmTriple` bytecode proofs
-    for `$ndj_parse_lvl_pair` (bridging `[l1, l2]` to `$level_mk_max`/`$level_mk_imax`),
-    `$ndj_parse_decl_one` (dispatching axiom/def/thm/opaque/quot/inductive into
-    `ExecKernel`), and `$check_ndjson` (top-level public Wasm export -> `ExecKernel`).
+    for `$ndj_parse_lvl_pair`, `$ndj_parse_decl_one`, and `$check_ndjson`.
+  - `Proofs.NdjsonEntry.ParseDecl` (Wave 24 `E5`): `NdjIdMapsValid` soundness against
+    `ArenaValid` (`$ndj_lvl_get`, `$ndj_expr_get`), exact `rfl`-decoded wrapper refinement
+    of `$add_{axiom,def,thm,opaque}` (`spec_249`..`spec_252`) to `$chk_add_decl`,
+    `$ndj_parse_decl` (`spec_339`, 113 B) dispatch, and `ParsedCoreDecl` validation.
+  - `Proofs.NdjsonEntry.LineToAddDecl` (Wave 24 `E5`): End-to-end NDJSON → `$chk_add_decl`
+    soundness wiring (**`ndj_parsed_decl_chk_add_decl_sound`**,
+    **`ndj_parse_decl_core_sound`**, **`ndj_process_line_core_decl_sound`**,
+    **`check_ndjson_core_decl_sound`**) preserving `ArenaValid` + all 19 guard canaries
+    and extending `Spec.ValidEnv`.
 -/
 
 namespace Proofs.NdjsonEntry
