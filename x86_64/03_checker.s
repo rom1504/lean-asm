@@ -3412,6 +3412,10 @@ par_verify_decl:
     cmp     eax, 46000000
     ja      .Lpvd_reclaim
     lea     edx, [ecx + 8192]
+    cmp     dword ptr [rip + g_trans_app_mask], 0xFFFF
+    jbe     .Lpvd_chk_thresh
+    lea     edx, [ecx + 2097152]                        # heavy rfl decls (>32K Apps): keep WHNF_CONST_CACHE + L2 warm!
+.Lpvd_chk_thresh:
     cmp     eax, edx
     ja      .Lpvd_reclaim
     mov     eax, [rip + g_aux_ptr]
