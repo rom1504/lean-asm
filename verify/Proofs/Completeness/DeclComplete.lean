@@ -40,12 +40,12 @@ open Proofs.KernelWitness
   `ArenaBudget`, and yields `CompleteState m' g' (d :: env)`!
 -/
 theorem chk_add_decl_step_complete_mono
-    {envM : ModuleEnv} {lStep eStep : Nat}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
     (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
-    (S : CompleteState m g env)
-    (B : ArenaBudget m g (2 * lStep + lRem) (2 * eStep + eRem) (dRem + 1))
-    {d : VDecl} (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d)
+    (S : CompleteState m g env) {d : VDecl}
+    (B : ArenaBudget m g (declTypingLvlNeed lStep d + lRem) (declTypingExprNeed eStep d + eRem) (dRem + 1))
+    (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d)
     {typeE valE : UInt32}
     (htV : S.f3.arena.exprValid typeE) (htD : S.f3.arena.denoteExpr typeE = d.type)
     (hvInfo : declKind d ≠ 1 → S.f3.arena.exprValid valE ∧
@@ -277,11 +277,12 @@ theorem ExecComplete.trans {envM m0 m1 m2 g0 g1 g2 env0 env1 env2 ds1 ds2}
     Ingests `d.type` (and `d.val` if def/thm) and accepts `d` via real `$chk_add_decl`
     over `SubVerticalNonTyping envM` + `TypingCompletenessContractsMono envM lStep eStep`. -/
 theorem decl_ingest_and_accept_complete_mono
-    {envM : ModuleEnv} {lStep eStep : Nat}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
     (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat} {d : VDecl}
     (S : CompleteState m g env)
-    (B : ArenaBudget m g (declLvlNeed d + 2 * lStep + lRem) (declExprNeed d + 2 * eStep + eRem) (dRem + 1))
+    (B : ArenaBudget m g (declLvlNeed d + declTypingLvlNeed lStep d + lRem)
+      (declExprNeed d + declTypingExprNeed eStep d + eRem) (dRem + 1))
     (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d) :
     ∃ m' g',
       ExecComplete envM m g env [d] m' g' (d :: env) ∧
@@ -290,7 +291,8 @@ theorem decl_ingest_and_accept_complete_mono
   cases d with
   | «axiom» n lps ty =>
     obtain ⟨rfl, hn, htyC⟩ := hCore
-    have B1 : ArenaBudget m g (exprLvlNeed ty + (2 * lStep + lRem)) (exprNodeNeed ty + (2 * eStep + eRem)) (dRem + 1) :=
+    have B1 : ArenaBudget m g (exprLvlNeed ty + (declTypingLvlNeed lStep (.axiom n [] ty) + lRem))
+        (exprNodeNeed ty + (declTypingExprNeed eStep (.axiom n [] ty) + eRem)) (dRem + 1) :=
       B.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega) (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC S B1
     obtain ⟨fuel, m2, g2, hAdd, B3, hS2⟩ :=
@@ -298,8 +300,8 @@ theorem decl_ingest_and_accept_complete_mono
     exact ⟨m2, g2, .ingest hIng (.addDecl hAdd .nil), B3, hS2⟩
   | defn n lps ty val hints =>
     obtain ⟨rfl, hn, htyC, hvalC⟩ := hCore
-    have B1 : ArenaBudget m g (exprLvlNeed ty + (exprLvlNeed val + (2 * lStep + lRem)))
-        (exprNodeNeed ty + (exprNodeNeed val + (2 * eStep + eRem))) (dRem + 1) :=
+    have B1 : ArenaBudget m g (exprLvlNeed ty + (exprLvlNeed val + (declTypingLvlNeed lStep (.defn n [] ty val hints) + lRem)))
+        (exprNodeNeed ty + (exprNodeNeed val + (declTypingExprNeed eStep (.defn n [] ty val hints) + eRem))) (dRem + 1) :=
       B.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega)
              (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng1, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC S B1
@@ -311,8 +313,8 @@ theorem decl_ingest_and_accept_complete_mono
     exact ⟨m3, g3, .ingest (hIng1.trans hIng2) (.addDecl hAdd .nil), B4, hS3⟩
   | thm n lps ty val =>
     obtain ⟨rfl, hn, htyC, hvalC⟩ := hCore
-    have B1 : ArenaBudget m g (exprLvlNeed ty + (exprLvlNeed val + (2 * lStep + lRem)))
-        (exprNodeNeed ty + (exprNodeNeed val + (2 * eStep + eRem))) (dRem + 1) :=
+    have B1 : ArenaBudget m g (exprLvlNeed ty + (exprLvlNeed val + (declTypingLvlNeed lStep (.thm n [] ty val) + lRem)))
+        (exprNodeNeed ty + (exprNodeNeed val + (declTypingExprNeed eStep (.thm n [] ty val) + eRem))) (dRem + 1) :=
       B.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega)
              (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng1, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC S B1
@@ -352,12 +354,12 @@ private theorem validEnv_split_head {d : VDecl} {ds : List VDecl} {env : VEnv}
 /-- **Monotone Multi-Declaration Completeness (`env_completeness_mono`)** over
     `SubVerticalNonTyping envM` + `TypingCompletenessContractsMono envM lStep eStep`. -/
 theorem env_completeness_mono
-    {envM : ModuleEnv} {lStep eStep : Nat}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
     (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep) :
     ∀ (ds : List VDecl) {m g env lRem eRem dRem}
       (_ : CompleteState m g env)
-      (_ : ArenaBudget m g (declsLvlNeed ds + ds.length * (2 * lStep) + lRem)
-             (declsExprNeed ds + ds.length * (2 * eStep) + eRem) (ds.length + dRem))
+      (_ : ArenaBudget m g (declsLvlNeed ds + declsTypingLvlNeed lStep ds + lRem)
+             (declsExprNeed ds + declsTypingExprNeed eStep ds + eRem) (ds.length + dRem))
       (_ : ∀ d ∈ ds, CoreDttDecl d)
       (_ : Spec.ValidEnv (ds.reverse ++ env)),
       ∃ m' g',
@@ -365,17 +367,17 @@ theorem env_completeness_mono
         ArenaBudget m' g' lRem eRem dRem ∧
         Nonempty (CompleteState m' g' (ds.reverse ++ env))
   | [], _, _, _, _, _, _, S, B, _, _ =>
-      ⟨_, _, .nil, B.mono (by simp [declsLvlNeed]) (by simp [declsExprNeed]) (by simp), ⟨S⟩⟩
+      ⟨_, _, .nil, B.mono (by simp [declsLvlNeed, declsTypingLvlNeed]) (by simp [declsExprNeed, declsTypingExprNeed]) (by simp), ⟨S⟩⟩
   | d :: ds, _, _, env, lRem, eRem, dRem, S, B, hCoreAll, hVE => by
       obtain ⟨hValidD, hVErest⟩ := validEnv_split_head hVE
       have hCoreD : CoreDttDecl d := hCoreAll d List.mem_cons_self
       have hCoreRest : ∀ x ∈ ds, CoreDttDecl x := fun x hx => hCoreAll x (List.mem_cons_of_mem d hx)
       have B1 : ArenaBudget _ _
-          (declLvlNeed d + 2 * lStep + (declsLvlNeed ds + ds.length * (2 * lStep) + lRem))
-          (declExprNeed d + 2 * eStep + (declsExprNeed ds + ds.length * (2 * eStep) + eRem))
+          (declLvlNeed d + declTypingLvlNeed lStep d + (declsLvlNeed ds + declsTypingLvlNeed lStep ds + lRem))
+          (declExprNeed d + declTypingExprNeed eStep d + (declsExprNeed ds + declsTypingExprNeed eStep ds + eRem))
           ((ds.length + dRem) + 1) :=
-        B.mono (by simp [declsLvlNeed, Nat.succ_mul]; omega)
-               (by simp [declsExprNeed, Nat.succ_mul]; omega) (by simp; omega)
+        B.mono (by simp [declsLvlNeed, declsTypingLvlNeed]; omega)
+               (by simp [declsExprNeed, declsTypingExprNeed]; omega) (by simp; omega)
       obtain ⟨m1, g1, hExec1, B2, ⟨S1⟩⟩ :=
         decl_ingest_and_accept_complete_mono hsub htc S B1 hCoreD hValidD
       obtain ⟨m2, g2, hExec2, B3, hS2⟩ :=
@@ -499,21 +501,21 @@ theorem postKernelInit_completeState :
     (including real `Generated.All.allKernelEnv`!) and monotone allocating contracts
     `TypingCompletenessContractsMono envM lStep eStep`, accepts ALL declarations in `ds`! -/
 theorem kernel_init_completeness_mono
-    {envM : ModuleEnv} {lStep eStep : Nat}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
     (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     (ds : List VDecl)
     (hCoreAll : ∀ d ∈ ds, CoreDttDecl d)
     (hValidEnv : Spec.ValidEnv ds.reverse)
-    (hLvlBnd : declsLvlNeed ds + ds.length * (2 * lStep) ≤ 32766)
-    (hExprBnd : declsExprNeed ds + ds.length * (2 * eStep) ≤ 196606)
+    (hLvlBnd : declsLvlNeed ds + declsTypingLvlNeed lStep ds ≤ 32766)
+    (hExprBnd : declsExprNeed ds + declsTypingExprNeed eStep ds ≤ 196606)
     (hDeclBnd : ds.length ≤ 32766) :
     ∃ m' g',
       ExecComplete envM postInitMem postInitGlobals [] ds m' g' ds.reverse ∧
       Nonempty (F3KernelState m' g' ds.reverse) := by
   obtain ⟨⟨S0⟩, hsize, h60⟩ := postKernelInit_completeState
   have B0 : ArenaBudget postInitMem postInitGlobals
-      (declsLvlNeed ds + ds.length * (2 * lStep) + 0)
-      (declsExprNeed ds + ds.length * (2 * eStep) + 0) (ds.length + 0) :=
+      (declsLvlNeed ds + declsTypingLvlNeed lStep ds + 0)
+      (declsExprNeed ds + declsTypingExprNeed eStep ds + 0) (ds.length + 0) :=
     postInit_arenaBudget hsize h60 (by omega) (by omega) (by omega)
   obtain ⟨m', g', hExec, _, ⟨S'⟩⟩ := env_completeness_mono hsub htc ds S0 B0 hCoreAll (by simpa using hValidEnv)
   simp only [List.append_nil] at hExec S'
