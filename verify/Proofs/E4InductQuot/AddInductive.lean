@@ -8,6 +8,7 @@ import Proofs.VerticalCore
 import Proofs.E4InductQuot.InductSound
 import Proofs.E4InductQuot.UnivConstraints
 import Proofs.E4InductQuot.RecursorRules
+import Proofs.E4InductQuot.ValidEnvStrictSound
 
 /-!
   `Proofs.E4InductQuot.AddInductive` — Wave 24 Track 4 (`E4`) End-to-End `$add_inductive`
