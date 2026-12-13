@@ -563,13 +563,13 @@
     ;; O(1) transient Expr + Aux reclaim:
     ;; Since transient Phase-2 Exprs (>= $g_decl_mark) never enter global Expr HT
     ;; (0x44000000), $expr_reclaim_fast is O(1) (3 instructions!). Reclaiming at
-    ;; base + 131,072 (4 MiB Expr Arena) keeps each worker's transient working set
-    ;; inside L3 cache and eliminates ~95% of minor page faults!
+    ;; base + 12,288 (384 KiB Expr Arena) keeps each worker's transient working set
+    ;; inside L2 cache and eliminates ~95% of minor page faults!
     (local.set $base (global.get $g_par_base_expr_cnt))
     (local.set $base_aux (global.get $g_par_base_aux_ptr))
     (if (i32.ne (local.get $base) (i32.const 0))
       (then
-        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 131072)))
+        (local.set $reclaim_lim (i32.add (local.get $base) (i32.const 12288)))
         (if (i32.lt_u (local.get $base) (i32.const 0x015FFFF0))
           (then
             (if (i32.gt_u (local.get $reclaim_lim) (i32.const 0x015F0000))
