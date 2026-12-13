@@ -17,6 +17,7 @@
 .equ WHNF_CONST_MASK,   0x7FF       # 2,048 sets (never evicted by App/Proj traffic!)
 .equ WHNF_L2_CACHE,     0x35080000  # Adaptive L2 2-way victim WHNF cache (262,144 sets * 32B = 8 MiB)
 .equ WHNF_L2_MASK,      0x3FFFF     # Active only when g_trans_app_mask > 0x3FFF (heavy rfl decls)
+.equ LCTX_GEN_TABLE,    0x39C00000  # Per-depth lctx_gen table (for inlined ctx_for)
 .equ DEFEQ_SET_MASK,    0xFFF       # 4,096 sets * 2 ways * 16B = 128 KiB (L2/L3-resident!)
 
 .equ EXPR_BVAR,         0
@@ -772,53 +773,46 @@ whnf_impl:
     jc      .Lw_fast_ret
     # Non-let FVar(1) is already in WHNF — skip stack frame & WHNF_CACHE pollution!
     cmp     ecx, EXPR_FVAR
-    jne     .Lw_slow
+    jne     .Lw_try_cache
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]
     shl     rax, 4
     cmp     dword ptr [r15 + rax + LCTX_ARENA + 4], 0
-    jne     .Lw_slow
+    jne     .Lw_try_cache
 .Lw_fast_ret:
     mov     eax, edi
     ret
-.Lw_slow:
-    push    rbp
-    mov     rbp, rsp
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 48
-    # [rbp-40] = orig_e, [rbp-44] = unfold_delta, [rbp-48] = sp_base
-    # [rbp-52] = cache_gen (0 if closed, g_lctx_gen if has_fvar, -1 if whnf_core)
-    mov     [rbp - 40], edi
-    mov     [rbp - 44], esi
-    mov     r12d, edi                   # cur e
 
-    # Check WHNF cache if unfold_delta == 1 (cache_gen = ctx_for(e); -1 = no cache)
-    mov     eax, -1
+.Lw_try_cache:
+    # Frameless WHNF_CACHE / WHNF_CONST_CACHE (+ L2) lookup BEFORE pushing any callee-saved regs!
+    # Invariant: edi = e, esi = unfold_delta, r8 = e << 4, ecx = tag. Preserves edi, esi.
+    mov     edx, -1
     test    esi, esi
-    jz      .Lw_nocache
-    mov     edi, r12d
-    call    ctx_for
-.Lw_nocache:
-    mov     [rbp - 52], eax
-    cmp     eax, 0
-    jl      .Lw_init_sp
-
-    # Branchless cmov 2-way WHNF_CACHE lookup (closed EXPR_CONST uses dedicated WHNF_CONST_CACHE!)
-    mov     edx, eax                    # cache_gen
-    imul    eax, r12d, 0x9E3779B9
-    imul    ecx, edx, 0x85EBCA6B
-    xor     eax, ecx
-    mov     ecx, eax
-    shr     ecx, 16
-    xor     eax, ecx
+    jz      .Lw_slow
+    # Inlined ctx_for(e) using already-computed r8 = e << 4 -> edx = cache_gen
+    xor     edx, edx
+    mov     r9d, [rip + g_lctx_sp]
+    test    r9d, r9d
+    jz      .Lw_fr_cg_ok
+    movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]   # small_max_fvar (0..254, 255=Cold)
+    test    eax, eax
+    jz      .Lw_fr_cg_ok
+    cmp     eax, 255
+    je      .Lw_fr_cg_cold
+.Lw_fr_cg_have:
+    cmp     eax, r9d
+    ja      .Lw_fr_cg_cur
+    mov     edx, [r15 + rax * 4 + LCTX_GEN_TABLE]
+.Lw_fr_cg_ok:
+    imul    eax, edi, 0x9E3779B9
+    imul    r9d, edx, 0x85EBCA6B
+    xor     eax, r9d
+    mov     r9d, eax
+    shr     r9d, 16
+    xor     eax, r9d
     mov     r11d, eax                   # save unmasked hash for L2 victim cache probe
     test    edx, edx
     jnz     .Lw_lu_main
-    mov     r8, r12
-    shl     r8, 4
-    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    cmp     ecx, EXPR_CONST             # ecx already holds tag!
     jne     .Lw_lu_main
     and     eax, WHNF_CONST_MASK
     shl     eax, 5
@@ -833,47 +827,52 @@ whnf_impl:
     shl     ecx, 1                      # persistent epoch (even)
     mov     r9d, [rip + g_trans_epoch]
     lea     r9d, [r9d * 2 + 1]          # transient epoch (odd)
-    xor     r8d, r8d                    # res = 0
-    # Way 0
-    xor     edi, edi
-    xor     esi, esi
+    # Way 0 (MRU)
+    cmp     [r15 + rax + 4], edi
+    jne     .Lw_lu_w1
+    cmp     [r15 + rax + 12], edx
+    jne     .Lw_lu_w1
     mov     r10d, [r15 + rax]
     cmp     r10d, ecx
-    sete    dil
+    je      .Lw_fr_hit0
     cmp     r10d, r9d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + 4], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + 12], edx
-    sete    sil
-    and     edi, esi
-    cmovnz  r8d, [r15 + rax + 8]
-    # Way 1
-    xor     edi, edi
-    xor     esi, esi
+    je      .Lw_fr_hit0
+.Lw_lu_w1:
+    cmp     [r15 + rax + 20], edi
+    jne     .Lw_l1_miss
+    cmp     [r15 + rax + 28], edx
+    jne     .Lw_l1_miss
     mov     r10d, [r15 + rax + 16]
     cmp     r10d, ecx
-    sete    dil
+    je      .Lw_fr_hit1
     cmp     r10d, r9d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + 20], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + 28], edx
-    sete    sil
-    and     edi, esi
-    cmovnz  r8d, [r15 + rax + 24]
-    test    r8d, r8d
-    jz      .Lw_l1_miss
-    mov     eax, r8d
-    jmp     .Lw_ret
+    je      .Lw_fr_hit1
 .Lw_l1_miss:
     # Adaptive L2 victim cache probe (cold out-of-line; ONLY active when g_trans_app_mask > 0xFFFF)
     cmp     dword ptr [rip + g_trans_app_mask], 0xFFFF
     ja      .Lw_lu_l2
+    jmp     .Lw_slow
+.Lw_fr_hit0:
+    mov     eax, [r15 + rax + 8]
+    ret
+.Lw_fr_hit1:
+    mov     eax, [r15 + rax + 24]
+    ret
+
+.Lw_slow:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    # [rbp-40] = orig_e, [rbp-44] = unfold_delta, [rbp-48] = sp_base
+    # [rbp-52] = cache_gen (0 if closed, g_lctx_gen if has_fvar, -1 if whnf_core)
+    mov     [rbp - 40], edi
+    mov     [rbp - 44], esi
+    mov     [rbp - 52], edx
+    mov     r12d, edi                   # cur e
 
 .Lw_init_sp:
     mov     eax, [rip + g_sp_a]
@@ -936,6 +935,16 @@ whnf_impl:
     cmp     ecx, [rbp - 48]
     jbe     .Lw_rebuild
     # Live JIT hook for deep closed Nat-valued beta chains (e.g. deep_clos_beta_500)
+    # Inline quick filter: lam closed (lbr==0 && has_fvar==0) & lam.dom == Const(Nat)
+    test    dword ptr [r15 + r8 + EXPR_ARENA], 0x00FF0100
+    jnz     .Lw_lam_no_jit
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]    # lam.dom
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_lam_no_jit
+    mov     eax, [r15 + rax + EXPR_ARENA + 4]
+    cmp     eax, [rip + g_name_Nat]
+    jne     .Lw_lam_no_jit
     cmp     dword ptr [rip + g_jit_disabled], 0
     jne     .Lw_lam_no_jit
     mov     esi, [r15 + rcx - 4]                # top arg
@@ -1016,6 +1025,13 @@ whnf_impl:
     mov     r13d, [r15 + r8 + EXPR_ARENA + 8]   # idx
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]   # struct_e
     # Live JIT hook for Prod.fst/snd of hot pair-valued Nat.rec (e.g. fibPair n)!
+    # Inline quick filter: sname == Prod && idx <= 1 && closed
+    cmp     ebx, [rip + g_name_Prod]
+    jne     .Lw_proj_no_jit
+    cmp     r13d, 1
+    ja      .Lw_proj_no_jit
+    test    dword ptr [r15 + r8 + EXPR_ARENA], 0x00FF0100
+    jnz     .Lw_proj_no_jit
     cmp     dword ptr [rip + g_jit_disabled], 0
     jne     .Lw_proj_no_jit
     push    rdi
@@ -1104,6 +1120,13 @@ whnf_impl:
     cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
     jne     .Lw_proj_stuck
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]    # ctor_name
+    cmp     edi, [rip + g_par_n2d_ready]
+    jae     .Lw_proj_env_slow
+    mov     eax, [r15 + rdi * 4 + 0x7E000000]
+    test    eax, eax
+    jnz     .Lw_proj_have_d
+    jmp     .Lw_proj_stuck
+.Lw_proj_env_slow:
     push    rdx
     call    env_find
     pop     rdx
@@ -1140,6 +1163,13 @@ whnf_impl:
     jmp     rax
 
 .Lw_const_normal:
+    cmp     ebx, [rip + g_par_n2d_ready]
+    jae     .Lw_const_env_slow
+    mov     eax, [r15 + rbx * 4 + 0x7E000000]
+    test    eax, eax
+    jnz     .Lw_const_have_d
+    jmp     .Lw_rebuild
+.Lw_const_env_slow:
     mov     edi, ebx
     call    env_find
     test    eax, eax
@@ -1161,6 +1191,9 @@ whnf_impl:
 .Lw_def:
     cmp     dword ptr [rbp - 44], 0             # unfold_delta?
     je      .Lw_rebuild
+    # Quick filter: all Nat.* ops have pre-interned name ID <= g_name_Nat_shiftRight!
+    cmp     ebx, [rip + g_name_Nat_shiftRight]
+    ja      .Lw_def_unfold
     # Check Nat.* fast path if nargs >= 2
     mov     ecx, [rip + g_sp_a]
     sub     ecx, [rbp - 48]
@@ -1188,11 +1221,16 @@ whnf_impl:
     jz      .Lw_rebuild
     mov     r8, r12
     shl     r8, 4
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
+    test    ecx, ecx
+    jz      .Lw_def_nolvl
     mov     esi, [r15 + r9 + DECL_ARENA + 8]            # lparams_off
     mov     edx, [r15 + r8 + EXPR_ARENA + 8]            # lvls_off
-    mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
     call    expr_subst_levels
     mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_def_nolvl:
+    mov     r12d, edi
     jmp     .Lw_loop
 
 .Lw_quot:
@@ -1260,9 +1298,13 @@ whnf_impl:
     mov     edi, [r15 + rdx]                            # major
 
     # Live JIT hook for hot closed scalar Nat.rec (motive : Nat -> Nat, major = LitNat >= 16)
-    cmp     dword ptr [rip + g_jit_disabled], 0
-    jne     .Lw_rec_no_jit
     cmp     eax, 3                                      # major_idx == 3 (Nat.rec)?
+    jne     .Lw_rec_no_jit
+    mov     r8d, edi
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_rec_no_jit
+    cmp     dword ptr [rip + g_jit_disabled], 0
     jne     .Lw_rec_no_jit
     push    rdi                                         # save major
     mov     edx, [rip + g_sp_a]
@@ -1936,6 +1978,80 @@ whnf_impl:
     mov     r12d, eax
     jmp     .Lw_loop
 
+.align 16
+.Lw_hot_nat_beq:
+    cmp     dword ptr [rbp - 44], 0
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 8
+    jb      .Lw_const_normal
+    mov     r9d, [r15 + rdx - 4]                # a
+    mov     r10d, [r15 + rdx - 8]               # b
+    shl     r9, 4
+    shl     r10, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 12]
+    or      ecx, [r15 + r10 + EXPR_ARENA + 12]
+    jnz     .Lw_const_normal
+    mov     rax, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     rax, [r15 + r10 + EXPR_ARENA + 4]
+    mov     edi, [rip + g_name_Bool_false]
+    mov     ecx, [rip + g_name_Bool_true]
+    cmove   edi, ecx                            # branchless Bool.true / Bool.false
+    xor     esi, esi
+    xor     edx, edx
+    call    expr_mk_const
+    sub     dword ptr [rip + g_sp_a], 8
+    mov     r12d, eax
+    jmp     .Lw_loop
+
+.align 16
+.Lw_hot_nat_mod:
+    cmp     dword ptr [rbp - 44], 0
+    je      .Lw_rebuild
+    mov     edx, [rip + g_sp_a]
+    mov     ecx, edx
+    sub     ecx, [rbp - 48]
+    cmp     ecx, 8
+    jb      .Lw_const_normal
+    mov     r9d, [r15 + rdx - 4]                # a
+    mov     r10d, [r15 + rdx - 8]               # b
+    shl     r9, 4
+    shl     r10, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA], EXPR_LIT_NAT
+    jne     .Lw_const_normal
+    mov     ecx, [r15 + r9 + EXPR_ARENA + 12]
+    or      ecx, [r15 + r10 + EXPR_ARENA + 12]
+    jnz     .Lw_const_normal
+    mov     rax, [r15 + r9 + EXPR_ARENA + 4]    # a
+    mov     rcx, [r15 + r10 + EXPR_ARENA + 4]   # b
+    test    rcx, rcx
+    jz      .Lw_hot_nat_mod_emit                # a % 0 == a in Lean!
+    lea     rdx, [rcx - 1]
+    test    rcx, rdx                            # power of 2 (e.g. UInt32.size = 2^32)?
+    jnz     .Lw_hot_nat_mod_div
+    and     rax, rdx                            # 1-cycle bitmask instead of 40-cycle div!
+    jmp     .Lw_hot_nat_mod_emit
+.Lw_hot_nat_mod_div:
+    xor     edx, edx
+    div     rcx
+    mov     rax, rdx
+.Lw_hot_nat_mod_emit:
+    mov     edi, eax
+    mov     rsi, rax
+    shr     rsi, 32
+    call    expr_mk_lit_nat
+    sub     dword ptr [rip + g_sp_a], 8
+    mov     r12d, eax
+    jmp     .Lw_loop
+
 .Lw_stack_oom:
     mov     eax, [rbp - 48]
     mov     [rip + g_sp_a], eax
@@ -1964,48 +2080,43 @@ whnf_core:
     xor     esi, esi
     jmp     whnf_impl
 
-# Cold out-of-line Adaptive L2 WHNF victim cache handlers (never fetched into I-cache on Mathlib!)
+# Cold out-of-line helpers for frameless whnf_impl cache lookup (never fetched into I-cache on common path!)
+.Lw_fr_cg_cold:
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 8]
+    shr     eax, 2
+    jmp     .Lw_fr_cg_have
+.Lw_fr_cg_cur:
+    mov     edx, [rip + g_lctx_gen]
+    jmp     .Lw_fr_cg_ok
+
+# Cold out-of-line Adaptive L2 WHNF victim cache handlers (frameless! preserves edi=e, esi=unfold_delta, edx=cache_gen)
 .Lw_lu_l2:
     mov     eax, r11d
     and     eax, WHNF_L2_MASK
     shl     eax, 5
     add     eax, WHNF_L2_CACHE
     # L2 Way 0
-    xor     edi, edi
-    xor     esi, esi
+    cmp     [r15 + rax + 4], edi
+    jne     .Lw_lu_l2_w1
+    cmp     [r15 + rax + 12], edx
+    jne     .Lw_lu_l2_w1
     mov     r10d, [r15 + rax]
     cmp     r10d, ecx
-    sete    dil
+    je      .Lw_fr_hit0
     cmp     r10d, r9d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + 4], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + 12], edx
-    sete    sil
-    and     edi, esi
-    cmovnz  r8d, [r15 + rax + 8]
-    # L2 Way 1
-    xor     edi, edi
-    xor     esi, esi
+    je      .Lw_fr_hit0
+.Lw_lu_l2_w1:
+    cmp     [r15 + rax + 20], edi
+    jne     .Lw_slow
+    cmp     [r15 + rax + 28], edx
+    jne     .Lw_slow
     mov     r10d, [r15 + rax + 16]
     cmp     r10d, ecx
-    sete    dil
+    je      .Lw_fr_hit1
     cmp     r10d, r9d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + 20], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + 28], edx
-    sete    sil
-    and     edi, esi
-    cmovnz  r8d, [r15 + rax + 24]
-    test    r8d, r8d
-    jz      .Lw_init_sp
-    mov     eax, r8d
-    jmp     .Lw_ret
+    je      .Lw_fr_hit1
+    jmp     .Lw_slow
 
 .Lw_st_l2_spill:
     cmp     ecx, WHNF_CONST_CACHE
@@ -2021,6 +2132,8 @@ whnf_core:
     jne     .Lw_st_l1_only
 .Lw_st_spill:
     mov     edi, [r15 + rcx + 20]                       # old_way1.key
+    cmp     edi, [r15 + rcx + 24]                       # skip spilling no-op (key == res) into L2!
+    je      .Lw_st_l1_only
     mov     esi, [r15 + rcx + 28]                       # old_way1.gen
     imul    edi, edi, 0x9E3779B9
     imul    esi, esi, 0x85EBCA6B
@@ -2066,6 +2179,10 @@ whnf_register_hot_decl:
     je      .Lwrh_nat_sub
     cmp     edi, [rip + g_name_Nat_ble]
     je      .Lwrh_nat_ble
+    cmp     edi, [rip + g_name_Nat_beq]
+    je      .Lwrh_nat_beq
+    cmp     edi, [rip + g_name_Nat_mod]
+    je      .Lwrh_nat_mod
     ret
 
 .Lwrh_eq_rec:
@@ -2202,6 +2319,18 @@ whnf_register_hot_decl:
     cmp     ecx, DECL_DEF
     jne     .Lwrh_ret
     lea     rax, [rip + .Lw_hot_nat_ble]
+    mov     [r10 + rdi * 8], rax
+    ret
+.Lwrh_nat_beq:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_nat_beq]
+    mov     [r10 + rdi * 8], rax
+    ret
+.Lwrh_nat_mod:
+    cmp     ecx, DECL_DEF
+    jne     .Lwrh_ret
+    lea     rax, [rip + .Lw_hot_nat_mod]
     mov     [r10 + rdi * 8], rax
 .Lwrh_ret:
     ret
@@ -2856,30 +2985,29 @@ is_def_eq_core:
     cmp     edi, esi
     je      .Lde_fast_yes
 
-    push    rbp
-    mov     rbp, rsp
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 32
-    # [rbp-40] = orig_e1, [rbp-44] = orig_e2, [rbp-48] = cacheable, [rbp-52] = is_type
-    mov     [rbp - 40], edi
-    mov     [rbp - 44], esi
-    mov     [rbp - 52], edx
-    mov     r12d, edi
-    mov     r13d, esi
-
-    # Check 2-way IsDefEq cache (exact per-pair cache_gen via ctx_for2)
-    mov     edi, r12d
-    mov     esi, r13d
-    call    ctx_for2
-    mov     edx, eax
+    # Frameless DEFEQ_CACHE lookup BEFORE pushing any callee-saved regs!
+    # Invariant: edi = e1, esi = e2, edx = is_type, r8 = e1 << 4, r9 = e2 << 4.
+    mov     r10d, edx                                   # save is_type
+    xor     edx, edx
+    mov     ecx, [rip + g_lctx_sp]
+    test    ecx, ecx
+    jz      .Lde_fr_cg_ok
+    movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 3]
+    movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 3]
+    cmp     edx, eax
+    cmovb   edx, eax
+    test    edx, edx
+    jz      .Lde_fr_cg_ok
+    cmp     edx, 255
+    je      .Lde_fr_cg_cold
+.Lde_fr_cg_have:
+    cmp     edx, ecx
+    ja      .Lde_fr_cg_cur
+    mov     edx, [r15 + rdx * 4 + LCTX_GEN_TABLE]
     and     edx, 0x7FFFFFFF
-    mov     [rbp - 48], edx
-
-    imul    eax, r12d, 0x85EBCA6B
-    imul    ecx, r13d, 0xC2B2AE35
+.Lde_fr_cg_ok:
+    imul    eax, edi, 0x85EBCA6B
+    imul    ecx, esi, 0xC2B2AE35
     xor     eax, ecx
     imul    ecx, edx, 0x9E3779B9
     xor     eax, ecx
@@ -2892,57 +3020,69 @@ is_def_eq_core:
     shl     ecx, 1
     mov     r8d, [rip + g_trans_epoch]
     lea     r8d, [r8d * 2 + 1]
-    # Branchless cmov 2-way DEFEQ_CACHE lookup (Lab 4 Exp C)
-    mov     ebx, -1                     # miss sentinel
     # Way 0
-    xor     edi, edi
-    xor     esi, esi
-    mov     r9d, [r15 + rax + DEFEQ_CACHE]
-    cmp     r9d, ecx
-    sete    dil
-    cmp     r9d, r8d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + DEFEQ_CACHE + 4], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + DEFEQ_CACHE + 8], r13d
-    sete    sil
-    and     edi, esi
-    mov     r10d, [r15 + rax + DEFEQ_CACHE + 12]
-    mov     r11d, r10d
+    cmp     [r15 + rax + DEFEQ_CACHE + 4], edi
+    jne     .Lde_fr_w1
+    cmp     [r15 + rax + DEFEQ_CACHE + 8], esi
+    jne     .Lde_fr_w1
+    mov     r9d, [r15 + rax + DEFEQ_CACHE + 12]
+    mov     r11d, r9d
     shr     r11d, 1
     cmp     r11d, edx
-    sete    sil
-    and     edi, esi
-    cmovnz  ebx, r10d
-    # Way 1
-    xor     edi, edi
-    xor     esi, esi
-    mov     r9d, [r15 + rax + DEFEQ_CACHE + 16]
-    cmp     r9d, ecx
-    sete    dil
-    cmp     r9d, r8d
-    sete    sil
-    or      edi, esi
-    cmp     [r15 + rax + DEFEQ_CACHE + 20], r12d
-    sete    sil
-    and     edi, esi
-    cmp     [r15 + rax + DEFEQ_CACHE + 24], r13d
-    sete    sil
-    and     edi, esi
-    mov     r10d, [r15 + rax + DEFEQ_CACHE + 28]
-    mov     r11d, r10d
+    jne     .Lde_fr_w1
+    mov     r11d, [r15 + rax + DEFEQ_CACHE]
+    cmp     r11d, ecx
+    je      .Lde_fr_hit
+    cmp     r11d, r8d
+    je      .Lde_fr_hit
+.Lde_fr_w1:
+    cmp     [r15 + rax + DEFEQ_CACHE + 20], edi
+    jne     .Lde_slow
+    cmp     [r15 + rax + DEFEQ_CACHE + 24], esi
+    jne     .Lde_slow
+    mov     r9d, [r15 + rax + DEFEQ_CACHE + 28]
+    mov     r11d, r9d
     shr     r11d, 1
     cmp     r11d, edx
-    sete    sil
-    and     edi, esi
-    cmovnz  ebx, r10d
-    cmp     ebx, -1
-    je      .Lde_quick
-    mov     eax, ebx
+    jne     .Lde_slow
+    mov     r11d, [r15 + rax + DEFEQ_CACHE + 16]
+    cmp     r11d, ecx
+    je      .Lde_fr_hit
+    cmp     r11d, r8d
+    je      .Lde_fr_hit
+    jmp     .Lde_slow
+.Lde_fr_hit:
+    mov     eax, r9d
     and     eax, 1
-    jmp     .Lde_ret_nocache
+    ret
+.Lde_fr_cg_cold:
+    mov     rax, [rip + g_expr_cold]
+    mov     edx, [rax + r8 + 8]
+    mov     eax, [rax + r9 + 8]
+    cmp     edx, eax
+    cmovb   edx, eax
+    shr     edx, 2
+    jmp     .Lde_fr_cg_have
+.Lde_fr_cg_cur:
+    mov     edx, [rip + g_lctx_gen]
+    and     edx, 0x7FFFFFFF
+    jmp     .Lde_fr_cg_ok
+
+.Lde_slow:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 32
+    # [rbp-40] = orig_e1, [rbp-44] = orig_e2, [rbp-48] = cacheable, [rbp-52] = is_type
+    mov     [rbp - 40], edi
+    mov     [rbp - 44], esi
+    mov     [rbp - 48], edx
+    mov     [rbp - 52], r10d
+    mov     r12d, edi
+    mov     r13d, esi
 
 .Lde_quick:
     # Quick structural check before WHNF
