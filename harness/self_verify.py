@@ -246,32 +246,71 @@ def _count_lines(path: Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-  parser = argparse.ArgumentParser(description="Empirical self-verification of verify/ using lean-asm.")
-  parser.add_argument("--ndjson", type=Path, default=Path("/tmp/verify_self.ndjson"),
-                      help="Path to exported Verify NDJSON file (default: /tmp/verify_self.ndjson)")
-  parser.add_argument("--module", default="Verify",
-                      help="Lean module to export if --export or file missing (default: Verify)")
-  parser.add_argument("--export", action="store_true",
-                      help="Force re-exporting via scripts/export_verify.sh")
-  parser.add_argument("--threads", "-j", type=int, default=4,
-                      help="Thread count for parallel engines (default: 4)")
-  parser.add_argument("--timeout", type=float, default=600.0,
-                      help="Per-engine timeout in seconds (default: 600)")
+  parser = argparse.ArgumentParser(
+      description="Permanent empirical self-verification benchmark for verify/ using lean-asm."
+  )
+  mode_group = parser.add_mutually_exclusive_group()
+  mode_group.add_argument(
+      "--full",
+      action="store_true",
+      help="Full self-verification benchmark of module Verify (default, ~771 MiB, 103k+ decls)",
+  )
+  mode_group.add_argument(
+      "--quick",
+      action="store_true",
+      help="Quick self-verification smoke test of module Proofs.SetError",
+  )
+  parser.add_argument(
+      "--ndjson",
+      type=Path,
+      default=None,
+      help="Path to exported NDJSON file (default: /tmp/verify_self.ndjson for --full, /tmp/verify_quick.ndjson for --quick)",
+  )
+  parser.add_argument(
+      "--module",
+      default=None,
+      help="Lean module to export if --export or file missing (overrides --full/--quick default)",
+  )
+  parser.add_argument(
+      "--export",
+      action="store_true",
+      help="Force re-exporting via scripts/export_verify.sh",
+  )
+  parser.add_argument(
+      "--threads",
+      "-j",
+      type=int,
+      default=8,
+      help="Thread count for parallel engines (default: 8)",
+  )
+  parser.add_argument(
+      "--timeout",
+      type=float,
+      default=600.0,
+      help="Per-engine timeout in seconds (default: 600)",
+  )
   parser.add_argument("--skip-x86", action="store_true", help="Skip lean-asm-x86")
   parser.add_argument("--skip-nanoda", action="store_true", help="Skip nanoda_bin")
   parser.add_argument("--skip-nl-fast", action="store_true", help="Skip nl-fast")
-  parser.add_argument("--clean", action="store_true",
-                      help="Remove NDJSON file after verification completes")
+  parser.add_argument(
+      "--clean",
+      action="store_true",
+      help="Remove NDJSON file after verification completes",
+  )
   parser.add_argument("--json", action="store_true", help="Emit JSON summary to stdout")
   args = parser.parse_args(argv)
 
-  ndjson_path: Path = args.ndjson
+  mode = "quick" if args.quick else "full"
+  module = args.module or ("Proofs.SetError" if args.quick else "Verify")
+  ndjson_path: Path = args.ndjson or (
+      Path("/tmp/verify_quick.ndjson") if args.quick else Path("/tmp/verify_self.ndjson")
+  )
   if args.export or not ndjson_path.is_file():
     export_script = ROOT / "scripts" / "export_verify.sh"
     if not export_script.is_file():
       print(f"ERROR: {export_script} not found", file=sys.stderr)
       return 1
-    subprocess.run([str(export_script), str(ndjson_path), args.module], check=True)
+    subprocess.run([str(export_script), str(ndjson_path), module], check=True)
 
   size_bytes = ndjson_path.stat().st_size
   size_mib = size_bytes / (1024.0 * 1024.0)
@@ -295,10 +334,10 @@ def main(argv: Optional[List[str]] = None) -> int:
   if not args.skip_x86:
     results.append(
         _run_stdin_engine(
-            "lean-asm-x86",
+            f"lean-asm-x86 (-j {args.threads})",
             x86_bin,
             ndjson_path,
-            [],
+            ["-j", str(max(1, args.threads))],
             args.timeout,
         )
     )
@@ -321,9 +360,16 @@ def main(argv: Optional[List[str]] = None) -> int:
   }
   counts_match = (len(lean_asm_counts) <= 1) and (len(ref_counts) <= 1)
 
+  nl_wall = next(
+      (r.wall_sec for r in results if r.name.startswith("nl-fast") and r.ok and r.wall_sec > 0),
+      None,
+  )
+
   summary: Dict[str, Any] = {
+      "mode": mode,
       "ndjson_path": str(ndjson_path),
-      "module": args.module,
+      "module": module,
+      "threads": args.threads,
       "size_bytes": size_bytes,
       "size_mib": round(size_mib, 2),
       "line_count": line_count,
@@ -337,21 +383,27 @@ def main(argv: Optional[List[str]] = None) -> int:
   if args.json:
     print(json.dumps(summary, indent=2))
   else:
-    print("=" * 84)
-    print(f"lean-asm Empirical Self-Verification ({args.module})")
-    print("=" * 84)
+    bar = "=" * 98
+    sep = "-" * 98
+    print(bar)
+    print(f"lean-asm Empirical Self-Verification Benchmark [{mode.upper()}: {module}]")
+    print(bar)
     print(f"NDJSON : {ndjson_path} ({size_mib:.2f} MiB, {size_bytes:,} B, {line_count:,} lines)")
-    print("-" * 84)
-    print(f"{'Engine':<28} {'Verdict':<10} {'Decls':>10} {'Wall Time':>12}  Detail")
-    print("-" * 84)
+    print(sep)
+    print(f"{'Engine':<28} {'Verdict':<9} {'Decls':>10} {'Wall Time':>11} {'vs nl-fast':>11}  Detail")
+    print(sep)
     for r in results:
       decls_s = f"{r.decls_checked:,}" if r.decls_checked is not None else "-"
       time_s = f"{r.wall_sec:.2f}s" if r.available else "-"
+      if nl_wall is not None and r.ok and r.wall_sec > 0:
+        speedup_s = f"{nl_wall / r.wall_sec:.2f}x"
+      else:
+        speedup_s = "-"
       detail = r.stdout if r.ok else (r.stderr or r.stdout)
-      if len(detail) > 60:
-        detail = detail[:57] + "..."
-      print(f"{r.name:<28} {r.verdict:<10} {decls_s:>10} {time_s:>12}  {detail}")
-    print("=" * 84)
+      if len(detail) > 48:
+        detail = detail[:45] + "..."
+      print(f"{r.name:<28} {r.verdict:<9} {decls_s:>10} {time_s:>11} {speedup_s:>11}  {detail}")
+    print(bar)
     status = "100% PASS (ALL ACCEPT & MATCH)" if (all_ok and counts_match) else "FAILED / MISMATCH"
     print(f"Overall: {status}")
 

@@ -1,5 +1,5 @@
 import Proofs.ParAcyclicity.LoopStep
-import Proofs.ParAcyclicity.MkName
+import Proofs.ParAcyclicity.NameMkStr
 
 namespace Proofs.ParAcyclicity
 
@@ -311,6 +311,7 @@ theorem eval_chk_mk_name_u32x2_bytecode_sound {env : ModuleEnv}
     (hptr_lo : (gls GlobalId.g_str_ptr).toNat ≤ 0x01FFFFF0)
     (hlen : len.toNat ≤ 8)
     (hname : ∀ f l g m p s rs c stN,
+      g 1 = gls 1 → g 17 = gls 17 →
       byteEvalInstr env f (.call Generated.Vertical.FuncId.name_mk_str)
         { locals := l, globals := g, mem := m, stack := s :: p :: rs } = .ok c stN →
       c = .normal ∧ stN.locals = l ∧
@@ -438,7 +439,8 @@ theorem eval_chk_mk_name_u32x2_bytecode_sound {env : ModuleEnv}
             obtain ⟨_, _, hs5⟩ := byteEvalInstrs_det_prefix hpreN hsOk
             obtain ⟨_, stN, _, hcN, hs6⟩ := byteEvalInstrs_call_cons_elim hs5
             obtain ⟨_, _, hgNsp, hgN5, hgN40, hpagN, rN, hstkN⟩ :=
-              hname _ locs5 stS.globals stS.mem parent strOff [] .normal stN hcN
+              hname _ locs5 stS.globals stS.mem parent strOff [] .normal stN
+                (hgS 1 (by decide)) (hgS 17 (by decide)) hcN
             have hnil : byteEvalInstrs env 2 [] stN = .ok .normal stN := rfl
             obtain ⟨_, rfl⟩ := byteEvalInstrs_det hs6 hnil
             exact ⟨by rw [hgNsp, hgS Deep.GlobalId.g_sp_b (by decide)],
@@ -479,5 +481,57 @@ theorem par_expr_decls_lt_arenaValid_sound {env : ModuleEnv}
   exact par_expr_decls_lt_full_sound H hsp_ge hsp_le hsp_al hm
     (Nat.lt_trans (av.expr_valid_lt root hrootValid) (by decide)) hseg0 hcache hExec
 
+-- =============================================================================
+-- 10. Wave 24 Track 2 (P0 Closure): Zero-Callee-Hypothesis Discharge on
+--     `Generated.All.allKernelEnv` + `ArenaValid`
+-- =============================================================================
+
+set_option maxRecDepth 8192 in
+/-- **Zero-Callee-Hypothesis Soundness of `$chk_mk_name_u32x2` on `Generated.All.allKernelEnv`**:
+    Discharges the `hname` hypothesis of `eval_chk_mk_name_u32x2_bytecode_sound` directly against
+    the real extracted Wasm32 bytecode of `$chk_mk_name_u32x2` (`spec_221`), `$str_intern` (`spec_15`),
+    `$name_mk_str` (`spec_26`), `$rehash_name_ht` (`spec_25`), `$rehash_ht` (`spec_24`),
+    `$hash_mix` (`spec_20`), `$str_hash` (`spec_22`), `$str_eq` (`spec_23`), and `$set_error` (`spec_4`)
+    in `Generated.All.allKernelEnv`. Establishes `ParProtectedAgree (gls g_sp_b) mem st'.mem`
+    and preservation of `g_sp_b`, `g_decl_cnt`, and `g_chk_env_mask` with ZERO abstract callees! -/
+theorem eval_chk_mk_name_u32x2_allKernel_sound
+    {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem}
+    {parent w0 w1 len : UInt32} {rest : List UInt32} {ctrl : Control} {st' : ByteState}
+    (hsp_lo : 0x3B000000 ≤ (gls Deep.GlobalId.g_sp_b).toNat)
+    (hsp_hi : (gls Deep.GlobalId.g_sp_b).toNat ≤ 0x3BFFFFF0)
+    (hptr_lo : (gls GlobalId.g_str_ptr).toNat ≤ 0x01FFFFF0)
+    (hcnt : ValidNameCnt (gls 1))
+    (hmask : (gls 17).toNat ≤ 0x3FFFFF)
+    (hlen : len.toNat ≤ 8)
+    (hcall : byteEvalInstr Generated.All.allKernelEnv fuel (.call Deep.FuncId.chk_mk_name_u32x2)
+      ⟨locs, gls, mem, len :: w1 :: w0 :: parent :: rest⟩ = .ok ctrl st') :
+    ctrl = .normal ∧ st'.locals = locs ∧
+    st'.globals Deep.GlobalId.g_sp_b = gls Deep.GlobalId.g_sp_b ∧
+    st'.globals 5 = gls 5 ∧ st'.globals 40 = gls 40 ∧
+    ParProtectedAgree (gls Deep.GlobalId.g_sp_b) mem st'.mem ∧
+    ∃ r, st'.stack = r :: rest := by
+  refine eval_chk_mk_name_u32x2_bytecode_sound rfl rfl rfl hsp_lo hsp_hi hptr_lo hlen ?_ hcall
+  intro f l g m p s rs c stN hg1 hg17 hcN
+  obtain ⟨rfl, hl, hg, _, _, hpag, _, r, hr⟩ :=
+    eval_name_mk_str_par_protected rfl rfl rfl rfl rfl rfl rfl
+      (sp := gls Deep.GlobalId.g_sp_b) (by omega) (by rw [hg1]; exact hcnt) (by rw [hg17]; exact hmask) hcN
+  exact ⟨rfl, hl, hg Deep.GlobalId.g_sp_b (by decide) (by decide),
+    hg 5 (by decide) (by decide), hg 40 (by decide) (by decide), hpag, r, hr⟩
+
+set_option maxRecDepth 8192 in
+/-- **Zero-Callee-Hypothesis Soundness of `$env_find` on `Generated.All.allKernelEnv` + `ArenaValid`**:
+    Discharges all 3 bytecode bindings (`chk_decl_addr`, `chk_name_hash`, `env_find`) by `rfl`
+    and `gls 40 < 0xFFFFFFFF` directly from `av.env_mask_bound`. -/
+theorem eval_env_find_allKernel_sound
+    {fuel : Nat} {locs gls : Nat → UInt32} {mem : ByteMem} {nm : UInt32}
+    {rest : List UInt32} {ctrl : Control} {st' : ByteState}
+    {envV : Spec.VEnv} {lctx : Spec.VLctx}
+    (av : Proofs.VerticalCore.ArenaValid mem gls envV lctx)
+    (hgInit : 1 < (gls 5).toNat ∨ gls 40 = 0xFFFF)
+    (hcall : byteEvalInstr Generated.All.allKernelEnv fuel (.call Deep.FuncId.env_find)
+      ⟨locs, gls, mem, nm :: rest⟩ = .ok ctrl st') :
+    ctrl = .normal ∧ st' = ⟨locs, gls, mem, parEnvFindMem gls mem nm :: rest⟩ :=
+  eval_env_find_bytecode_sound rfl rfl rfl hgInit
+    (Nat.lt_of_le_of_lt av.env_mask_bound (by decide)) hcall
 
 end Proofs.ParAcyclicity

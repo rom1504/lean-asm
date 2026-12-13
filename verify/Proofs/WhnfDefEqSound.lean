@@ -6,6 +6,9 @@ import Proofs.WhnfDefEqSound.WhnfBeta
 import Proofs.WhnfDefEqSound.DefEqLeaf
 import Proofs.WhnfDefEqSound.DefEqStruct
 import Proofs.WhnfDefEqSound.DefEqCached
+import Proofs.WhnfDefEqSound.WhnfDelta
+import Proofs.WhnfDefEqSound.WhnfProjIota
+import Proofs.WhnfDefEqSound.DefEqEtaProofIrrel
 
 /-!
   `Proofs.WhnfDefEqSound` — Wave 22 Track 4: Zero-Contract Wasm32 Bytecode Soundness

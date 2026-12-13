@@ -1,9 +1,12 @@
 import Proofs.Completeness.DeclComplete
+import Proofs.Completeness.QuotProjInduct
+import Proofs.Completeness.NdjsonComplete
 
 /-!
-  `Proofs.Completeness` — Wave 23 Completeness v1: Bounded-Resource Core DTT Acceptance.
+  `Proofs.Completeness` — Completeness v1 & Wave 24 Completeness v2 (`C2`):
+  Bounded-Resource Acceptance Completeness.
 
-  Barrel module re-exporting all Completeness v1 results across 7 focused submodules:
+  Barrel module re-exporting all Completeness results across 9 focused submodules:
   - `Proofs.Completeness.Budget`: explicit, transparent `ArenaBudget` resource headroom
     (`lvlNeed`, `exprNeed`, `declNeed`), syntactic cost functions, and `postInit_arenaBudget`.
   - `Proofs.Completeness.LevelAlloc`: total-correctness `WasmTriple` for real compiled
@@ -23,6 +26,13 @@ import Proofs.Completeness.DeclComplete
     **`decl_ingest_and_accept_complete`**, **`env_completeness`**, and flagship
     **`kernel_init_completeness`** (multi-declaration bounded-resource completeness
     starting directly from `postKernelInit`).
+  - `Proofs.Completeness.QuotProjInduct` (Wave 24 `C2`): bounded-resource completeness for
+    `Proj` expressions, `Quot` declarations (`spec_253` `$chk_insert_quot_decl` &
+    `spec_257` `$add_quot`), and basic inductives `Unit`/`Bool`/`Nat` (`spec_279`
+    `$chk_validate_type_decl` + `Spec.ValidInductStrict`).
+  - `Proofs.Completeness.NdjsonComplete` (Wave 24 `C2`): bounded-resource NDJSON line &
+    stream ingestion/acceptance completeness (**`ndjson_decl_line_complete`**,
+    **`ndjson_stream_completeness`**, **`kernel_init_ndjson_completeness`**).
 -/
 
 namespace Proofs.Completeness

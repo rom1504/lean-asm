@@ -510,4 +510,72 @@ theorem test_strictly_positive_nat :
   ⟨StrictlyPositive.recApp (args := []) (by simp) (by simp),
    StrictlyPositive.arrow rfl (StrictlyPositive.recApp (args := []) (by simp) (by simp))⟩
 
+-- =============================================================================
+-- 7. Wave 24 S0 Parity Tests: `IsDefEq.strLit`, `ValidDeclStrict`, `ValidEnvStrict`
+-- =============================================================================
+
+/-- Concrete `IsDefEq.strLit` reduction: string literal reduces to `String.mk charList`. -/
+theorem test_strLit_reduce (strOff : UInt32) (charList : VExpr) :
+    let env : VEnv := [
+      .ctor 601 [] (.forallE 0 (.const 602 []) (.const 600 []) 0) 600 0 0 1,
+      .induct 600 [] (.sort (.succ .zero)) 0 0
+    ]
+    IsDefEq env [] (.litStr strOff) (.app (.const 601 []) charList) :=
+  IsDefEq.strLit (strMkName := 601)
+    (d := .ctor 601 [] (.forallE 0 (.const 602 []) (.const 600 []) 0) 600 0 0 1) rfl rfl
+
+/-- Concrete `ValidDeclStrict` & `ValidEnvStrict` for `Nat`, `Nat.zero`, and `Nat.succ`
+    (checking `ValidCtorFields`, strict positivity, and universe bound `Type 0 ≤ Type 0`). -/
+theorem test_validEnvStrict_nat :
+    let dNat  : VDecl := .induct 500 [] (.sort (.succ .zero)) 0 0
+    let dZero : VDecl := .ctor 501 [] (.const 500 []) 500 0 0 0
+    let dSucc : VDecl := .ctor 502 [] (.forallE 0 (.const 500 []) (.const 500 []) 0) 500 1 0 1
+    ValidEnvStrict [dSucc, dZero, dNat] ∧ ValidEnv [dSucc, dZero, dNat] := by
+  intro dNat dZero dSucc
+  have hNat : ValidDeclStrict [] dNat :=
+    ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      .succ (.succ .zero), HasType.sort (.succ .zero)⟩
+  have hEnv1 : ValidEnvStrict [dNat] := .cons .nil hNat
+  have hZeroTy : HasType [dNat] [] (.const 500 []) (.sort (.succ .zero)) :=
+    HasType.const (d := dNat) rfl rfl
+  have hZero : ValidDeclStrict [dNat] dZero := by
+    refine ⟨⟨rfl, rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk], .succ .zero, hZeroTy⟩,
+      [], .sort (.succ .zero), 0, 0, .succ .zero, rfl, rfl, rfl,
+      ValidCtorFields.result (ls := []) (args := []) (by simp)⟩
+  have hEnv2 : ValidEnvStrict [dZero, dNat] := .cons hEnv1 hZero
+  have hSuccTy : HasType [dZero, dNat] []
+      (.forallE 0 (.const 500 []) (.const 500 []) 0) (.sort (.imax (.succ .zero) (.succ .zero))) :=
+    HasType.forallE (fid := 900)
+      (HasType.const (d := dNat) rfl rfl) rfl rfl rfl
+      (HasType.const (d := dNat) rfl rfl)
+  have hSucc : ValidDeclStrict [dZero, dNat] dSucc := by
+    refine ⟨⟨rfl, rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk], .imax (.succ .zero) (.succ .zero), hSuccTy⟩,
+      [], .sort (.succ .zero), 0, 0, .succ .zero, rfl, rfl, rfl, ?_⟩
+    exact ValidCtorFields.field (fid := 900) (u := .succ .zero)
+      (HasType.const (d := dNat) rfl rfl)
+      (StrictlyPositive.recApp (args := []) (by simp) (by simp))
+      (fun _ _ => Nat.le_refl 1) rfl rfl rfl
+      (ValidCtorFields.result (ls := []) (args := []) (by simp))
+  have hEnv3 : ValidEnvStrict [dSucc, dZero, dNat] := .cons hEnv2 hSucc
+  exact ⟨hEnv3, hEnv3.toValidEnv⟩
+
+/-- Concrete `ValidDeclStrict` for `axiom`, `defn`, and `recursor` (with motive arity `≥ 1`). -/
+theorem test_validDeclStrict_core_and_rec :
+    let dAx  : VDecl := .axiom 700 [] (.sort .zero)
+    let dDef : VDecl := .defn 701 [] (.sort (.succ .zero)) (.sort .zero) 0
+    let dRec : VDecl := .recursor 702 [10] (.sort (.param 10)) 0 0 1 0
+    ValidEnvStrict [dRec, dDef, dAx] := by
+  intro dAx dDef dRec
+  have hAx : ValidDeclStrict [] dAx :=
+    ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      .succ .zero, HasType.sort .zero⟩
+  have hDef : ValidDeclStrict [dAx] dDef :=
+    ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩,
+      by simp [VExpr.lparamsOk, VLevel.paramsOk], by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      ⟨.succ (.succ .zero), HasType.sort (.succ .zero)⟩, HasType.sort .zero⟩
+  have hRec : ValidDeclStrict [dDef, dAx] dRec :=
+    ⟨⟨rfl, by simp, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      .succ (.param 10), HasType.sort (.param 10)⟩, Nat.le_refl 1⟩
+  exact .cons (.cons (.cons .nil hAx) hDef) hRec
+
 end Spec.SpecTests

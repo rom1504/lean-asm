@@ -3048,11 +3048,84 @@ p1_parse_chunk_sse2:
 
 .Lp1_try_i:
     movzx   eax, byte ptr [rbx + 3]
+    cmp     al, 'e'
+    je      .Lp1_try_ie
     cmp     al, 'n'
     je      .Lp1_try_in
     cmp     al, 'l'
     je      .Lp1_try_il
     jmp     .Lp1_fallback
+
+.Lp1_try_ie:
+    # {"ie":<ID>,"lam":{"binderInfo":"...","body":<C>,"name":<A>,"type":<B>}}
+    # or {"ie":<ID>,"sort":<L>}
+    cmp     word ptr [rbx + 4], 0x3A22          # ":
+    jne     .Lp1_fallback
+    lea     rsi, [rbx + 6]
+    P1_U32_C .Lp1_fallback
+    mov     ebp, eax                            # ie (id)
+    lea     rax, [rsi + 12]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x7B3A226D616C222C             # ,"lam":{
+    cmp     [rsi], rax
+    jne     .Lp1_try_ie_sort
+    lea     rax, [rsi + 48]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    add     rsi, 8
+    mov     rax, 0x497265646E696222             # "binderI
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    cmp     dword ptr [rsi + 8], 0x226F666E     # nfo"
+    jne     .Lp1_fallback
+    cmp     word ptr [rsi + 12], 0x223A         # :"
+    jne     .Lp1_fallback
+    add     rsi, 14
+    P1_BI   .Lp1_fallback                       # r10d = binfo
+    lea     rax, [rsi + 26]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A2279646F62222C             # ,"body":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32  .Lp1_fallback
+    mov     r14d, eax                           # body (c)
+    lea     rax, [rsi + 18]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A22656D616E222C             # ,"name":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32  .Lp1_fallback
+    mov     r8d, eax                            # name (a)
+    lea     rax, [rsi + 12]
+    cmp     rax, r12
+    ja      .Lp1_fallback
+    mov     rax, 0x3A2265707974222C             # ,"type":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32  .Lp1_fallback
+    mov     r9d, eax                            # type (b)
+    cmp     rsi, r12
+    jae     .Lp1_fallback
+    cmp     byte ptr [rsi], '}'                 # inner '}'
+    jne     .Lp1_fallback
+    inc     rsi
+    mov     r11d, P1_REC_LAM
+    jmp     .Lp1_close_emit
+.Lp1_try_ie_sort:
+    mov     rax, 0x3A2274726F73222C             # ,"sort":
+    cmp     [rsi], rax
+    jne     .Lp1_fallback
+    add     rsi, 8
+    P1_U32_C .Lp1_fallback
+    mov     r8d, eax
+    mov     r11d, P1_REC_SORT
+    jmp     .Lp1_close_emit
 
 .Lp1_try_in:
     # {"in":<ID>,"str":{"pre":<A>,"str":"<S>"}}  or  {"in":<ID>,"num":{"i":<B>,"pre":<A>}}
@@ -3837,6 +3910,8 @@ p1_run_parallel:
 
     # 6. Merge chunks 0 .. W-1 in order into arenas (Direct Arena Populate: zero EXPR_HT misses!)
 .Lp1r_merge_start:
+    # Ensure all JIT built-in names are interned (< 256) before skipping NAME_HT for parent >= 256!
+    call    jit_ensure_names
     # Allocate temporary Phase-1 aux buffer (MAP_NORESERVE):
     #   +0x00000000: u16 META[64M x 2B] (128 MiB)   +0x20000000: NON_APP_LIST[16M x 8B]
     mov     eax, 9                              # SYS_MMAP
@@ -3964,6 +4039,30 @@ p1_run_parallel:
     shr     edx, 8                              # arg.lbr
     cmp     ecx, edx
     cmovb   ecx, edx                            # max_lbr
+    cmp     ecx, 255
+    jne     .Lp1m_app_lbr_ok
+    push    rbx
+    mov     rbx, [rip + g_expr_cold]
+    movzx   ecx, byte ptr [r10 + rdi * 2 + 1]
+    cmp     ecx, 255
+    jne     .Lp1m_app_lbr1
+    mov     rcx, rdi
+    shl     rcx, 4
+    mov     ecx, [rbx + rcx + 12]
+.Lp1m_app_lbr1:
+    movzx   edx, byte ptr [r10 + rsi * 2 + 1]
+    cmp     edx, 255
+    jne     .Lp1m_app_lbr2
+    mov     rdx, rsi
+    shl     rdx, 4
+    mov     edx, [rbx + rdx + 12]
+.Lp1m_app_lbr2:
+    cmp     ecx, edx
+    cmovb   ecx, edx
+    mov     [rbx + r8 + 12], ecx
+    pop     rbx
+    mov     ecx, 255
+.Lp1m_app_lbr_ok:
     shl     ecx, 8
     or      ecx, r9d                            # u16 (max_lbr << 8) | flags
     mov     [r10 + rax * 2], cx
@@ -4039,12 +4138,45 @@ p1_run_parallel:
     and     r9d, 3                              # merged flags
     shr     ecx, 8                              # dom.lbr
     shr     edx, 8                              # body.lbr
+    mov     edi, ecx
+    cmp     edi, edx
+    cmovb   edi, edx
+    cmp     edi, 255
+    je      .Lp1m_bind_lbr_cold
     test    edx, edx
     jz      .Lp1m_bind_lbr1
     dec     edx
 .Lp1m_bind_lbr1:
     cmp     ecx, edx
     cmovb   ecx, edx                            # max_lbr
+    jmp     .Lp1m_bind_lbr_ok
+.Lp1m_bind_lbr_cold:
+    push    rbx
+    mov     rbx, [rip + g_expr_cold]
+    cmp     ecx, 255
+    jne     .Lp1m_blc_d
+    mov     rcx, rsi
+    shl     rcx, 4
+    mov     ecx, [rbx + rcx + 12]
+.Lp1m_blc_d:
+    cmp     edx, 255
+    jne     .Lp1m_blc_b
+    mov     edx, [r15 + r8 + 0x06800000 + 12]   # body id
+    shl     rdx, 4
+    mov     edx, [rbx + rdx + 12]
+.Lp1m_blc_b:
+    test    edx, edx
+    jz      .Lp1m_blc_dec
+    dec     edx
+.Lp1m_blc_dec:
+    cmp     ecx, edx
+    cmovb   ecx, edx
+    mov     [rbx + r8 + 12], ecx
+    pop     rbx
+    cmp     ecx, 255
+    jb      .Lp1m_bind_lbr_ok
+    mov     ecx, 255
+.Lp1m_bind_lbr_ok:
     shl     ecx, 8
     or      ecx, r9d                            # u16 (max_lbr << 8) | flags
     mov     [r11 + rax * 2], cx
@@ -4059,6 +4191,27 @@ p1_run_parallel:
     jmp     .Lp1r_err
 
 .Lp1m_in_str:
+    mov     ecx, [r12 + 4]                      # pre_idx
+    mov     edi, [r15 + rcx * 4 + NAME_MAP]     # parent NameId
+    cmp     edi, 256
+    jb      .Lp1m_in_str_ht
+    # Fast direct NAME_ARENA populate: lean4export Names are already unique, and all
+    # built-in/JIT names have id < 256! Skips NAME_HT L3 misses & STR_POOL copies!
+    mov     eax, [rip + g_name_cnt]
+    cmp     eax, 4194302
+    jae     .Lp1m_in_str_ht
+    lea     edx, [eax + 1]
+    mov     [rip + g_name_cnt], edx
+    mov     ecx, eax
+    shl     ecx, 4
+    mov     dword ptr [r15 + rcx + 0x78000000],     1
+    mov     [r15 + rcx + 0x78000000 + 4],           edi
+    mov     dword ptr [r15 + rcx + 0x78000000 + 8], 0
+    mov     dword ptr [r15 + rcx + 0x78000000 + 12], 0
+    mov     [r15 + r14 * 4 + NAME_MAP], eax
+    add     r12, 16
+    jmp     .Lp1m_loop
+.Lp1m_in_str_ht:
     mov     edi, [r12 + 8]                      # rel_off
     add     rdi, [rbp - 80]                     # str_ptr = chunk_base + rel_off
     mov     esi, [r12 + 12]                     # str_len
@@ -4073,7 +4226,25 @@ p1_run_parallel:
 
 .Lp1m_in_num:
     mov     ecx, [r12 + 4]                      # pre_idx
-    mov     edi, [r15 + rcx * 4 + NAME_MAP]
+    mov     edi, [r15 + rcx * 4 + NAME_MAP]     # parent NameId
+    cmp     edi, 256
+    jb      .Lp1m_in_num_ht
+    mov     eax, [rip + g_name_cnt]
+    cmp     eax, 4194302
+    jae     .Lp1m_in_num_ht
+    lea     edx, [eax + 1]
+    mov     [rip + g_name_cnt], edx
+    mov     ecx, eax
+    shl     ecx, 4
+    mov     edx, [r12 + 8]                      # num
+    mov     dword ptr [r15 + rcx + 0x78000000],     2
+    mov     [r15 + rcx + 0x78000000 + 4],           edi
+    mov     [r15 + rcx + 0x78000000 + 8],           edx
+    mov     dword ptr [r15 + rcx + 0x78000000 + 12], 0
+    mov     [r15 + r14 * 4 + NAME_MAP], eax
+    add     r12, 16
+    jmp     .Lp1m_loop
+.Lp1m_in_num_ht:
     mov     esi, [r12 + 8]                      # num
     call    name_mk_num
     mov     [r15 + r14 * 4 + NAME_MAP], eax

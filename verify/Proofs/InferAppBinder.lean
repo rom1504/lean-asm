@@ -1,5 +1,6 @@
 import Proofs.InferAppBinder.BinderBytecode
 import Proofs.InferAppBinder.AppBytecode
+import Proofs.InferAppBinder.InferProj
 
 /-!
   `Proofs.InferAppBinder` — Real-Bytecode `PWP` & `WasmTriple` Soundness for

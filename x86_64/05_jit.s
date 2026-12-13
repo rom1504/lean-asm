@@ -541,6 +541,7 @@ jit_intern_child:
 .endm
 
 # Helper: resolve cached JIT names lazily
+.globl jit_ensure_names
 jit_ensure_names:
     push    rbx
     cmp     dword ptr [rip + g_name_Nat_rec], 0
@@ -1015,6 +1016,11 @@ jit_uses_bvar:
     mov     rax, rdi
     shl     rax, 4
     movzx   ecx, byte ptr [r15 + rax + EXPR_ARENA_J + 2]
+    cmp     ecx, 255
+    jne     .Liub_lbr_ok
+    mov     rcx, [rip + g_expr_cold]
+    mov     ecx, [rcx + rax + 12]
+.Liub_lbr_ok:
     cmp     esi, ecx                                        # target_idx >= loose_bvar_range?
     jae     .Liub_no0
     movzx     ecx, byte ptr [r15 + rax + EXPR_ARENA_J]
@@ -1031,7 +1037,7 @@ jit_uses_bvar:
 .Liub_chk_mdata:
     cmp     ecx, EXPR_MDATA_J
     jne     .Liub_chk_proj
-    mov     edi, [r15 + rax + EXPR_ARENA_J + 8]
+    mov     edi, [r15 + rax + EXPR_ARENA_J + 4]
     jmp     jit_uses_bvar
 .Liub_chk_proj:
     cmp     ecx, EXPR_PROJ_J

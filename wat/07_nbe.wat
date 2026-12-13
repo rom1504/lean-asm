@@ -668,7 +668,7 @@
     (if (global.get $g_nbe_budgeted)
       (then
         (if (i32.or (global.get $g_nbe_abort)
-                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 1024)))
+                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 160)))
           (then
             (global.set $g_nbe_abort (i32.const 1))
             (return (i32.const 0))
@@ -1103,7 +1103,7 @@
     (if (global.get $g_nbe_budgeted)
       (then
         (if (i32.or (global.get $g_nbe_abort)
-                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 1024)))
+                    (i32.ge_u (global.get $g_nbe_depth) (i32.const 160)))
           (then
             (global.set $g_nbe_abort (i32.const 1))
             (return (i32.const 0))
@@ -1355,7 +1355,7 @@
       (then (return (i32.const -1)))
     )
 
-    ;; Budgeted NbE session: 1,024 steps, 1 MiB arena, max recursion depth 256
+    ;; Budgeted NbE session: 1,024 steps, 1 MiB arena, max recursion depth 160
     (global.set $g_nbe_ptr (i32.const 0x3A800000))
     (global.set $g_nbe_budgeted (i32.const 1))
     (global.set $g_nbe_steps (i32.const 1024))

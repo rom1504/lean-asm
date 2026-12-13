@@ -13,6 +13,8 @@
 .equ WORK_STACK_A_MAX,  0x3AFFFFF0
 
 .equ WHNF_SET_MASK,     0x1FFF      # 8,192 sets * 2 ways * 16B = 256 KiB (L2/L3-resident!)
+.equ WHNF_CONST_CACHE,  0x35040000  # Dedicated closed-Const 2-way WHNF cache (2,048 sets * 32B = 64 KiB)
+.equ WHNF_CONST_MASK,   0x7FF       # 2,048 sets (never evicted by App/Proj traffic!)
 .equ DEFEQ_SET_MASK,    0xFFF       # 4,096 sets * 2 ways * 16B = 128 KiB (L2/L3-resident!)
 
 .equ EXPR_BVAR,         0
@@ -622,16 +624,38 @@ try_reduce_nat:
     jmp     .Ltrn_done
 
 .Ltrn_eval:
-    mov     edi, ebx
-    call    expr_to_nat_lit
-    test    eax, eax
-    jz      .Ltrn_fail
-    mov     ebx, eax
+    # Fast-reject if either operand is directly a non-let FVar (avoids evaluating
+    # arg0 like `Nat.rec ... 0xFFFFFFFE` when arg1 is an opaque free variable!)
+    mov     r8d, ebx
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FVAR
+    jne     .Ltrn_chk_fv1
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    shl     rax, 4
+    cmp     dword ptr [r15 + rax + LCTX_ARENA + 4], 0
+    je      .Ltrn_fail
+.Ltrn_chk_fv1:
+    mov     r8d, r13d
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_FVAR
+    jne     .Ltrn_go
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    shl     rax, 4
+    cmp     dword ptr [r15 + rax + LCTX_ARENA + 4], 0
+    je      .Ltrn_fail
+.Ltrn_go:
+    # Evaluate arg1 BEFORE arg0! In `Nat.mul c 0xFFFFFFFF -> Nat.add (Nat.rec ... 0xFFFFFFFE) c`,
+    # arg1 (`c`) fails expr_to_nat_lit in O(1) without ever descending into the 4B-step Nat.rec!
     mov     edi, r13d
     call    expr_to_nat_lit
     test    eax, eax
     jz      .Ltrn_fail
     mov     r13d, eax
+    mov     edi, ebx
+    call    expr_to_nat_lit
+    test    eax, eax
+    jz      .Ltrn_fail
+    mov     ebx, eax
 
     mov     edi, ebx
     mov     esi, r13d
@@ -779,7 +803,7 @@ whnf_impl:
     cmp     eax, 0
     jl      .Lw_init_sp
 
-    # Branchless cmov 2-way WHNF_CACHE lookup (Lab 4 Exp C)
+    # Branchless cmov 2-way WHNF_CACHE lookup (closed EXPR_CONST uses dedicated WHNF_CONST_CACHE!)
     mov     edx, eax                    # cache_gen
     imul    eax, r12d, 0x9E3779B9
     imul    ecx, edx, 0x85EBCA6B
@@ -787,8 +811,21 @@ whnf_impl:
     mov     ecx, eax
     shr     ecx, 16
     xor     eax, ecx
+    test    edx, edx
+    jnz     .Lw_lu_main
+    mov     r8, r12
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_lu_main
+    and     eax, WHNF_CONST_MASK
+    shl     eax, 5
+    add     eax, WHNF_CONST_CACHE
+    jmp     .Lw_lu_go
+.Lw_lu_main:
     and     eax, WHNF_SET_MASK
     shl     eax, 5                      # set * 32B
+    add     eax, WHNF_CACHE
+.Lw_lu_go:
     mov     ecx, [rip + g_cache_epoch]
     shl     ecx, 1                      # persistent epoch (even)
     mov     r9d, [rip + g_trans_epoch]
@@ -797,35 +834,35 @@ whnf_impl:
     # Way 0
     xor     edi, edi
     xor     esi, esi
-    mov     r10d, [r15 + rax + WHNF_CACHE]
+    mov     r10d, [r15 + rax]
     cmp     r10d, ecx
     sete    dil
     cmp     r10d, r9d
     sete    sil
     or      edi, esi
-    cmp     [r15 + rax + WHNF_CACHE + 4], r12d
+    cmp     [r15 + rax + 4], r12d
     sete    sil
     and     edi, esi
-    cmp     [r15 + rax + WHNF_CACHE + 12], edx
+    cmp     [r15 + rax + 12], edx
     sete    sil
     and     edi, esi
-    cmovnz  r8d, [r15 + rax + WHNF_CACHE + 8]
+    cmovnz  r8d, [r15 + rax + 8]
     # Way 1
     xor     edi, edi
     xor     esi, esi
-    mov     r10d, [r15 + rax + WHNF_CACHE + 16]
+    mov     r10d, [r15 + rax + 16]
     cmp     r10d, ecx
     sete    dil
     cmp     r10d, r9d
     sete    sil
     or      edi, esi
-    cmp     [r15 + rax + WHNF_CACHE + 20], r12d
+    cmp     [r15 + rax + 20], r12d
     sete    sil
     and     edi, esi
-    cmp     [r15 + rax + WHNF_CACHE + 28], edx
+    cmp     [r15 + rax + 28], edx
     sete    sil
     and     edi, esi
-    cmovnz  r8d, [r15 + rax + WHNF_CACHE + 24]
+    cmovnz  r8d, [r15 + rax + 24]
     test    r8d, r8d
     jz      .Lw_init_sp
     mov     eax, r8d
@@ -1437,6 +1474,7 @@ whnf_impl:
     mov     edi, eax
     call    whnf
 .Lw_rec_not_str:
+    mov     [rbp - 60], eax                             # save major_w (NOT unreduced major!) for struct eta
     # Unwind major_w into margs on stack (up to 64 args)
     sub     rsp, 256
     mov     r8, rax
@@ -1657,7 +1695,7 @@ whnf_impl:
     mov     r11d, [rbp - 52]                            # cache_gen (-1 => no cache)
     cmp     r11d, 0
     jl      .Lw_ret
-    # Store in 2-way WHNF cache
+    # Store in 2-way WHNF cache (closed EXPR_CONST uses dedicated WHNF_CONST_CACHE)
     mov     edx, [rbp - 40]                             # orig_e
     imul    ecx, edx, 0x9E3779B9
     imul    r8d, r11d, 0x85EBCA6B
@@ -1665,8 +1703,21 @@ whnf_impl:
     mov     r8d, ecx
     shr     r8d, 16
     xor     ecx, r8d
+    test    r11d, r11d
+    jnz     .Lw_st_main
+    mov     r8, rdx
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
+    jne     .Lw_st_main
+    and     ecx, WHNF_CONST_MASK
+    shl     ecx, 5
+    add     ecx, WHNF_CONST_CACHE
+    jmp     .Lw_st_go
+.Lw_st_main:
     and     ecx, WHNF_SET_MASK
     shl     ecx, 5
+    add     ecx, WHNF_CACHE
+.Lw_st_go:
     mov     r8d, [rip + g_cache_epoch]
     shl     r8d, 1
     mov     r9d, [rip + g_decl_mark]
@@ -1679,14 +1730,14 @@ whnf_impl:
     lea     r8d, [r8d * 2 + 1]
 .Lw_ep_ok:
     # Shift way0 -> way1, write way0
-    mov     r9,  [r15 + rcx + WHNF_CACHE]
-    mov     r10, [r15 + rcx + WHNF_CACHE + 8]
-    mov     [r15 + rcx + WHNF_CACHE + 16], r9
-    mov     [r15 + rcx + WHNF_CACHE + 24], r10
-    mov     [r15 + rcx + WHNF_CACHE],      r8d
-    mov     [r15 + rcx + WHNF_CACHE + 4],  edx
-    mov     [r15 + rcx + WHNF_CACHE + 8],  eax
-    mov     [r15 + rcx + WHNF_CACHE + 12], r11d
+    mov     r9,  [r15 + rcx]
+    mov     r10, [r15 + rcx + 8]
+    mov     [r15 + rcx + 16], r9
+    mov     [r15 + rcx + 24], r10
+    mov     [r15 + rcx],      r8d
+    mov     [r15 + rcx + 4],  edx
+    mov     [r15 + rcx + 8],  eax
+    mov     [r15 + rcx + 12], r11d
     jmp     .Lw_ret
 
 # --- AOT Direct-Threaded Hot Reduction Handlers (Lab 5 Exp D.2, zero RWX/TCB!) ---
@@ -2106,21 +2157,53 @@ get_delta_info:
 # -----------------------------------------------------------------------------
 # Helper: unfold_delta_step(edi=e) -> eax
 # Unfolds the head Const(Def) of e one step and applies whnf_core.
+# Uses Work Stack A (g_sp_a) so arbitrary arity (>64 args, e.g. 77-branch match)
+# is handled without truncation!
 # -----------------------------------------------------------------------------
 unfold_delta_step:
     push    rbx
     push    r12
-    sub     rsp, 256
-    mov     rsi, rsp
-    mov     edx, 64
-    call    get_app_head_args
-    # eax = head, edx = nargs
-    mov     ebx, edx
-    mov     r8, rax
+    push    r13
+    push    r14
+    push    rbp
+    # Stack aligned: 5 pushes + ret = 48 bytes (16B aligned)
+    mov     ebp, [rip + g_sp_a]                         # sp0
+    mov     r13d, ebp                                   # cur sp
+    mov     r12d, edi                                   # cur expr
+.Luds_walk:
+    mov     r8, r12
+    shl     r8, 4
+    movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA]
+    cmp     ecx, EXPR_APP
+    je      .Luds_push_arg
+    cmp     ecx, EXPR_MDATA
+    je      .Luds_mdata
+    jmp     .Luds_walk_done
+.Luds_mdata:
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
+    jmp     .Luds_walk
+.Luds_push_arg:
+    cmp     r13d, WORK_STACK_A_MAX
+    jae     .Luds_stack_ovf
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]            # arg
+    mov     [r15 + r13], eax
+    add     r13d, 4
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]           # fn
+    jmp     .Luds_walk
+.Luds_stack_ovf:
+    mov     [rip + g_sp_a], ebp
+    mov     edi, 13
+    call    set_error
+    jmp     .Luds_fail
+.Luds_walk_done:
+    mov     [rip + g_sp_a], r13d                        # reserve pushed args on Work Stack A
+    mov     ebx, r13d
+    sub     ebx, ebp
+    shr     ebx, 2                                      # ebx = nargs
+    mov     r8, r12
     shl     r8, 4
     cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_CONST
     jne     .Luds_fail
-    mov     r12d, eax                                   # head
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     call    env_find
     test    eax, eax
@@ -2134,16 +2217,18 @@ unfold_delta_step:
     cmp     ebx, 2
     jb      .Luds_val
     mov     edi, [r15 + r8 + EXPR_ARENA + 4]
-    mov     esi, [rsp]
-    mov     edx, [rsp + 4]
+    mov     esi, [r15 + r13 - 4]                        # arg0
+    mov     edx, [r15 + r13 - 8]                        # arg1
     push    r9
+    sub     rsp, 8
     call    try_reduce_nat
+    add     rsp, 8
     pop     r9
     test    eax, eax
     jz      .Luds_val
     # Replace head + arg0 + arg1 with eax, apply remaining args [2..ebx-1]
     mov     r12d, eax
-    mov     ecx, 2
+    mov     r14d, 2
     jmp     .Luds_reapp
 .Luds_val:
     mov     r8, r12
@@ -2154,28 +2239,36 @@ unfold_delta_step:
     mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
     call    expr_subst_levels
     mov     r12d, eax
-    xor     ecx, ecx
+    xor     r14d, r14d
 .Luds_reapp:
-    cmp     ecx, ebx
+    cmp     r14d, ebx
     jae     .Luds_whnf
-    push    rcx
+    mov     eax, r13d
+    lea     edx, [r14d + 1]
+    shl     edx, 2
+    sub     eax, edx
+    mov     esi, [r15 + rax]                            # arg[r14d]
     mov     edi, r12d
-    mov     esi, [rsp + 8 + rcx * 4]
     call    expr_mk_app
     mov     r12d, eax
-    pop     rcx
-    inc     ecx
+    inc     r14d
     jmp     .Luds_reapp
 .Luds_whnf:
-    add     rsp, 256
+    mov     [rip + g_sp_a], ebp                         # pop args before whnf_core
     mov     edi, r12d
     call    whnf_core
+    pop     rbp
+    pop     r14
+    pop     r13
     pop     r12
     pop     rbx
     ret
 .Luds_fail:
-    add     rsp, 256
+    mov     [rip + g_sp_a], ebp
     xor     eax, eax
+    pop     rbp
+    pop     r14
+    pop     r13
     pop     r12
     pop     rbx
     ret
@@ -2508,8 +2601,9 @@ is_def_eq_spine:
     push    r12
     push    r13
     push    r14
-    sub     rsp, 24                                     # [rsp]=e1, [rsp+4]=e2 (16B aligned: 4*8+24+8=64)
+    sub     rsp, 8                                      # 16B aligned (4*8+8+8=48)
     mov     ebx, edx                                    # const_only
+    mov     r14d, [rip + g_sp_a]                        # sp0
     # Strip MData from e1 and e2
     mov     r12d, edi
 .Lsp_sm1:
@@ -2517,7 +2611,7 @@ is_def_eq_spine:
     shl     r8, 4
     cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
     jne     .Lsp_sm1_done
-    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
     jmp     .Lsp_sm1
 .Lsp_sm1_done:
     mov     r13d, esi
@@ -2526,14 +2620,12 @@ is_def_eq_spine:
     shl     r9, 4
     cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
     jne     .Lsp_sm2_done
-    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
     jmp     .Lsp_sm2
 .Lsp_sm2_done:
     cmp     r12d, r13d
     je      .Lsp_yes
-    mov     [rsp], r12d
-    mov     [rsp + 4], r13d
-    xor     r14d, r14d                                  # k = 0
+    mov     ecx, r14d                                   # cur_sp on Work Stack A
 .Lsp_hd_lp:
     mov     r8, r12
     shl     r8, 4
@@ -2543,13 +2635,24 @@ is_def_eq_spine:
     shl     r9, 4
     cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
     jne     .Lsp_hd_done
+    # Push differing (arg1, arg2) pairs onto Work Stack A so we compare LEFT-TO-RIGHT!
+    mov     eax, [r15 + r8 + EXPR_ARENA + 8]
+    mov     edx, [r15 + r9 + EXPR_ARENA + 8]
+    cmp     eax, edx
+    je      .Lsp_hd_same_arg
+    cmp     ecx, WORK_STACK_A_MAX - 8
+    jae     .Lsp_no
+    mov     [r15 + rcx], eax
+    mov     [r15 + rcx + 4], edx
+    add     ecx, 8
+.Lsp_hd_same_arg:
     mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
 .Lsp_hm1:
     mov     r8, r12
     shl     r8, 4
     cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
     jne     .Lsp_hm1_ok
-    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
     jmp     .Lsp_hm1
 .Lsp_hm1_ok:
     mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
@@ -2558,13 +2661,13 @@ is_def_eq_spine:
     shl     r9, 4
     cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
     jne     .Lsp_hm2_ok
-    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
+    mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
     jmp     .Lsp_hm2
 .Lsp_hm2_ok:
-    inc     r14d
     cmp     r12d, r13d
     jne     .Lsp_hd_lp
 .Lsp_hd_done:
+    mov     [rip + g_sp_a], ecx                         # reserve pushed pairs
     cmp     r12d, r13d
     je      .Lsp_args
     mov     r8, r12
@@ -2584,71 +2687,48 @@ is_def_eq_spine:
     mov     edx, [r15 + r8 + EXPR_ARENA + 12]
     cmp     edx, [r15 + r9 + EXPR_ARENA + 12]
     jne     .Lsp_no
+    mov     ebx, ecx                                    # save cur_sp across call
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]
     mov     esi, [r15 + r9 + EXPR_ARENA + 8]
     call    levels_equiv
     test    eax, eax
     jz      .Lsp_no
+    mov     ecx, ebx
     jmp     .Lsp_args
 .Lsp_hd_gen:
     cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
     je      .Lsp_no
     cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_APP
     je      .Lsp_no
+    mov     ebx, ecx                                    # save cur_sp across call
     mov     edi, r12d
     mov     esi, r13d
     call    is_def_eq
     test    eax, eax
     jz      .Lsp_no
+    mov     ecx, ebx
 .Lsp_args:
-    mov     r12d, [rsp]
-    mov     r13d, [rsp + 4]
+    mov     ebx, ecx                                    # ebx = cur_sp
 .Lsp_arg_lp:
-    test    r14d, r14d
-    jz      .Lsp_yes
-    mov     r8, r12
-    shl     r8, 4
-    mov     r9, r13
-    shl     r9, 4
-    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
-    mov     esi, [r15 + r9 + EXPR_ARENA + 8]
-    cmp     edi, esi
-    je      .Lsp_arg_next
+    cmp     ebx, r14d
+    jbe     .Lsp_yes
+    sub     ebx, 8
+    mov     edi, [r15 + rbx]
+    mov     esi, [r15 + rbx + 4]
+    mov     [rip + g_sp_a], ebx                         # pop pair before recursive call
     call    is_def_eq
     test    eax, eax
     jz      .Lsp_no
-    mov     r8, r12
-    shl     r8, 4
-    mov     r9, r13
-    shl     r9, 4
-.Lsp_arg_next:
-    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]
-.Lsp_am1:
-    mov     r8, r12
-    shl     r8, 4
-    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_MDATA
-    jne     .Lsp_am1_ok
-    mov     r12d, [r15 + r8 + EXPR_ARENA + 8]
-    jmp     .Lsp_am1
-.Lsp_am1_ok:
-    mov     r13d, [r15 + r9 + EXPR_ARENA + 4]
-.Lsp_am2:
-    mov     r9, r13
-    shl     r9, 4
-    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_MDATA
-    jne     .Lsp_am2_ok
-    mov     r13d, [r15 + r9 + EXPR_ARENA + 8]
-    jmp     .Lsp_am2
-.Lsp_am2_ok:
-    dec     r14d
     jmp     .Lsp_arg_lp
 .Lsp_yes:
+    mov     [rip + g_sp_a], r14d
     mov     eax, 1
     jmp     .Lsp_ret
 .Lsp_no:
+    mov     [rip + g_sp_a], r14d
     xor     eax, eax
 .Lsp_ret:
-    add     rsp, 24
+    add     rsp, 8
     pop     r14
     pop     r13
     pop     r12
@@ -2896,7 +2976,7 @@ is_def_eq_core:
     je      .Lde_pi_peel_fa
     cmp     ecx, EXPR_MDATA
     jne     .Lde_pi_ut
-    mov     edi, [r15 + r8 + EXPR_ARENA + 8]
+    mov     edi, [r15 + r8 + EXPR_ARENA + 4]
     jmp     .Lde_pi_peel
 .Lde_pi_peel_fa:
     mov     edi, [r15 + r8 + EXPR_ARENA + 12]
@@ -2962,24 +3042,22 @@ is_def_eq_core:
     jnz     .Lde_ld_has1
     test    eax, eax
     jz      .Lde_after_delta
-    # Only side 2 is delta-reducible
+    # Only side 2 is delta-reducible: side 1 is non-delta, so looping unfold_delta_step
+    # on side 2 is mathematically identical to whnf(r13d), EXCEPT whnf uses WHNF_CACHE,
+    # AOT hot handlers, JIT, and avoids rebuilding App spines on every delta step!
     mov     edi, r13d
-    call    unfold_delta_step
+    call    whnf
     mov     r13d, eax
-    cmp     r12d, r13d
-    je      .Lde_yes
-    jmp     .Lde_lazy_delta
+    jmp     .Lde_after_delta
 
 .Lde_ld_has1:
     test    eax, eax
     jnz     .Lde_ld_both
-    # Only side 1 is delta-reducible
+    # Only side 1 is delta-reducible: call whnf(r12d) directly (cached + fast!)
     mov     edi, r12d
-    call    unfold_delta_step
+    call    whnf
     mov     r12d, eax
-    cmp     r12d, r13d
-    je      .Lde_yes
-    jmp     .Lde_lazy_delta
+    jmp     .Lde_after_delta
 
 .Lde_ld_both:
     # Both delta-reducible! If same regular (non-abbrev) decl_id, try comparing args first!

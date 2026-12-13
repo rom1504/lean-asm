@@ -1080,4 +1080,60 @@ def ValidInductStrict (env : VEnv) (indName : VName) (lparams : List VName)
     ValidDecl (dInd :: env) (.ctor cName lparams cTy indName 0 numParams nFields) ∧
     ValidCtorFields (dInd :: env) [indName] indName indLvl [] cTy
 
+/-- Strengthened Lean4Lean declaration validity (`S0` parity):
+    extends `ValidDecl` with strict positivity + universe-level bounding (`ValidCtorFields`)
+    on constructors, motive arity on recursors, and universe-parameter arity on quotients. -/
+def ValidDeclStrict (env : VEnv) : VDecl → Prop
+  | d@(.axiom _ _ _) => ValidDecl env d
+  | d@(.defn _ _ _ _ _) => ValidDecl env d
+  | d@(.thm _ _ _ _) => ValidDecl env d
+  | d@(.opaque _ _ _ _) => ValidDecl env d
+  | d@(.quot _ lparams _) =>
+      ValidDecl env d ∧ (lparams.length = 1 ∨ lparams.length = 2)
+  | d@(.induct _ _ _ _ _) => ValidDecl env d
+  | d@(.ctor _ lparams type indName _ numParams _) =>
+      ValidDecl env d ∧
+      ∃ indLp indTy indNp indNi indLvl,
+        env.find? indName = some (.induct indName indLp indTy indNp indNi) ∧
+        lparams = indLp ∧ numParams = indNp ∧
+        ValidCtorFields env [indName] indName indLvl [] type
+  | d@(.recursor _ _ _ _ _ numMotives _) =>
+      ValidDecl env d ∧ 1 ≤ numMotives
+
+/-- Every strictly valid declaration is a valid declaration (`ValidDeclStrict → ValidDecl`). -/
+theorem ValidDeclStrict.toValidDecl {env : VEnv} {d : VDecl} (h : ValidDeclStrict env d) :
+    ValidDecl env d := by
+  cases d <;> first | exact h | exact h.1
+
+/-- Strengthened environment validity (`ValidEnvStrict`) integrating `ValidDeclStrict`,
+    `ValidQuotBlock`, and `ValidInductStrict`. -/
+inductive ValidEnvStrict : VEnv → Prop where
+  | nil : ValidEnvStrict []
+  | cons {env : VEnv} {d : VDecl} :
+      ValidEnvStrict env → ValidDeclStrict env d → ValidEnvStrict (d :: env)
+  | quotBlock {env : VEnv} {nQuot nMk nLift nInd nEq nU nV : VName} :
+      ValidEnvStrict env →
+      ValidQuotBlock env nQuot nMk nLift nInd nEq nU nV →
+      ValidEnvStrict
+        (.quot nInd [nU] (quotIndType nQuot nMk nU) ::
+         .quot nLift [nU, nV] (quotLiftType nQuot nEq nU nV) ::
+         .quot nMk [nU] (quotMkType nQuot nU) ::
+         .quot nQuot [nU] (quotType nU) :: env)
+  | inductBlock {env : VEnv} {indName : VName} {lparams : List VName}
+      {indTy : VExpr} {indLvl : VLevel} {numParams numIndices : Nat}
+      {ctors : List (VName × VExpr × Nat)} :
+      ValidEnvStrict env →
+      ValidInductStrict env indName lparams indTy indLvl numParams numIndices ctors →
+      ValidEnvStrict (.induct indName lparams indTy numParams numIndices :: env)
+
+/-- Every strictly valid environment is a valid environment (`ValidEnvStrict → ValidEnv`). -/
+theorem ValidEnvStrict.toValidEnv {env : VEnv} (h : ValidEnvStrict env) : ValidEnv env := by
+  induction h with
+  | nil => exact .nil
+  | cons _ hd ih => exact .cons ih hd.toValidDecl
+  | quotBlock _ hq ih =>
+    obtain ⟨_, _, hQ, hM, hL, hI⟩ := hq
+    exact .cons (.cons (.cons (.cons ih hQ) hM) hL) hI
+  | inductBlock _ hi ih => exact .cons ih hi.1
+
 end Spec
