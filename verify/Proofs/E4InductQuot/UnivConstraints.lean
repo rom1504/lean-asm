@@ -161,29 +161,35 @@ theorem chk_infer_sort_pwp (env : ModuleEnv)
 -- =============================================================================
 
 /-- Exact Wasm32 instruction block for constructor-field universe checking inside
-    `$add_mutual_inductive` (`wat/03_checker.wat`, lines 3649–3662):
-    Locals: `0 = ind_is_prop`, `1 = dom`, `2 = ind_lvl`, `3 = ctor_name`,
-            `4 = ty_ty`, `5 = dom_lvl`.
-    Returns `1` iff the universe constraint holds (either `ind_is_prop ≠ 0` or
-    `ind_lvl ≥ dom_lvl`), and `0` (after `$set_error(9, ctor_name, dom_lvl)`) on violation. -/
+    `$add_mutual_inductive` (`spec_281`, bytes `1266..1324`):
+    Locals: `28 = ind_is_prop`, `49 = dom`, `27 = ind_lvl`, `37 = ctor_name`,
+            `22 = ty_ty`, `50 = dom_lvl`.
+    Exits `.normal` iff the universe constraint holds (either `ind_is_prop ≠ 0` or
+    `ind_lvl ≥ dom_lvl`), and branches out (`.br 6` after outer `if`) on violation. -/
 def ctorFieldUnivGuardInstrs : List Instr := [
-  .localGet 0, .i32Eqz,
+  .localGet 28, .i32Eqz,
   .ifElse .empty [
-    .localGet 1, .call FuncId.infer_type, .localSet 4,
-    .localGet 4, .i32Eqz, .ifElse .empty [.i32Const 0, .ret] [],
-    .localGet 4, .call FuncId.ensure_sort, .localSet 5,
-    .localGet 5, .i32Const 0, .i32LtS, .ifElse .empty [.i32Const 0, .ret] [],
-    .localGet 2, .localGet 5, .call FuncId.level_is_geq, .i32Eqz,
+    .localGet 49, .call FuncId.infer_type, .localSet 22,
+    .localGet 22, .i32Eqz, .ifElse .empty [.br 8] [],
+    .localGet 22, .call FuncId.ensure_sort, .localSet 50,
+    .localGet 50, .i32Const 0, .i32LtS, .ifElse .empty [.br 8] [],
+    .localGet 27, .localGet 50, .call FuncId.level_is_geq, .i32Eqz,
     .ifElse .empty [
-      .i32Const 9, .localGet 3, .localGet 5, .call FuncId.set_error,
-      .i32Const 0, .ret
+      .i32Const 9, .localGet 37, .localGet 50, .call FuncId.set_error,
+      .br 8
     ] []
-  ] [],
-  .i32Const 1
+  ] []
 ]
 
+set_option maxRecDepth 16384 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `ctorFieldUnivGuardInstrs` is verbatim
+    bytes `1266..1324` of `spec_281` (`$add_mutual_inductive`). -/
+theorem decode_ctor_field_univ_guard_slice :
+    Decode.decodePrefix (spec_281.rawBytes.drop 1266) 3 40 =
+      some (ctorFieldUnivGuardInstrs, spec_281.rawBytes.drop 1324) := rfl
+
 /-- **Soundness of Constructor Field Universe Checking via `pwp_vcg`**:
-    When `ctorFieldUnivGuardInstrs` returns `r ≠ 0` on `(indIsProp, dom, indLvl, ctorName)`:
+    When `ctorFieldUnivGuardInstrs` (exact `spec_281` slice `1266..1324`) exits `.normal`:
     - If `indIsProp ≠ 0` (`indLvlV.isEquiv .zero`, impredicative `Prop`), the universe bound
       `¬ indLvlV.isEquiv .zero → indLvlV.isGeq domLvlV` holds vacuously for ANY `domLvlV`!
     - If `indIsProp = 0` (non-`Prop` inductive), it invokes `$infer_type`, `$ensure_sort`,
@@ -205,7 +211,9 @@ theorem ctor_field_univ_check_pwp (env : ModuleEnv)
     {envV : VEnv} {lctxV : VLctx} {domV : VExpr} {indLvlV : VLevel}
     {TyOk : ByteMem → (Nat → UInt32) → UInt32 → VExpr → Prop}
     {LvlOk : ByteMem → (Nat → UInt32) → UInt32 → VLevel → Prop}
-    {indIsProp dom indLvl ctorName : UInt32} {g : Nat → UInt32} {m : ByteMem}
+    {loc : Nat → UInt32} {indIsProp dom indLvl ctorName : UInt32}
+    (hL28 : loc 28 = indIsProp) (hL49 : loc 49 = dom) (hL27 : loc 27 = indLvl) (hL37 : loc 37 = ctorName)
+    {g : Nat → UInt32} {m : ByteMem}
     (hPropFlag : indIsProp ≠ 0 → indLvlV.isEquiv .zero)
     (hInfer : PartialTriple env
       (fun st => st = ⟨initLocals [dom], g, m, []⟩)
@@ -233,17 +241,18 @@ theorem ctor_field_univ_check_pwp (env : ModuleEnv)
         errBody.instrs
         (FuncPost (fun st4 => st4.stack = []))) :
     PartialTriple env
-      (fun st => st = ⟨initLocals [indIsProp, dom, indLvl, ctorName], g, m, []⟩)
+      (fun st => st = ⟨loc, g, m, []⟩)
       ctorFieldUnivGuardInstrs
-      (FuncPost (fun st' =>
-        ∃ r, st'.stack = [r] ∧
-          (r ≠ 0 →
-            indLvlV.isEquiv .zero ∨
-            ∃ u, HasType envV lctxV domV (.sort u) ∧
-                 (¬ indLvlV.isEquiv .zero → indLvlV.isGeq u)))) := by
-  rintro _ rfl; unfold ctorFieldUnivGuardInstrs FuncPost
+      (fun ctrl _ =>
+        (ctrl = .normal ∧
+          (indLvlV.isEquiv .zero ∨
+           ∃ u, HasType envV lctxV domV (.sort u) ∧
+                (¬ indLvlV.isEquiv .zero → indLvlV.isGeq u))) ∨
+        ctrl = .br 6) := by
+  rintro _ rfl; unfold ctorFieldUnivGuardInstrs
   pwp_vcg
   · -- Branch 1: `indIsProp == 0` (non-Prop inductive: must check `indLvl ≥ domLvl`)
+    rw [hL49]
     pwp_call hEnvInfer hDecInfer hInfer
     · rfl
     · intro st1 ⟨t, hstk1, htOk⟩ rv1 htr1
@@ -251,48 +260,48 @@ theorem ctor_field_univ_check_pwp (env : ModuleEnv)
       simp only [takeResults_one_cons, Option.some.injEq] at htr1
       subst htr1; dsimp only [List.cons_append, List.nil_append]
       pwp_vcg
-      · exact ⟨0, rfl, fun h => absurd rfl h⟩
-      · rename_i htNe
-        have htNe0 : t ≠ 0 := fun h0 => by subst h0; exact absurd htNe (by decide)
-        obtain ⟨tV, hTyOk, hHasTy⟩ := htOk htNe0
-        pwp_call hEnvSort hDecSort (hSort t tV st1.globals st1.mem hTyOk)
+      rename_i htNe
+      have htNe0 : t ≠ 0 := fun h0 => by subst h0; exact absurd htNe (by decide)
+      obtain ⟨tV, hTyOk, hHasTy⟩ := htOk htNe0
+      pwp_call hEnvSort hDecSort (hSort t tV st1.globals st1.mem hTyOk)
+      · rfl
+      · intro st2 ⟨dlvl, hstk2, hdlvlOk⟩ rv2 htr2
+        rw [hstk2] at htr2
+        simp only [takeResults_one_cons, Option.some.injEq] at htr2
+        subst htr2; dsimp only [List.cons_append, List.nil_append]
+        pwp_vcg
+        rename_i hnotLt
+        have hge0 : ¬ (Wasm.toInt32 dlvl < 0) := by
+          intro hlt
+          have hdec : decide (Wasm.toInt32 dlvl < Wasm.toInt32 0) = true :=
+            decide_eq_true (by simpa [Wasm.toInt32] using hlt)
+          simp only [hdec] at hnotLt
+          exact absurd hnotLt (by decide)
+        obtain ⟨u, hLOk, hDefEq⟩ := hdlvlOk hge0
+        have hDomSort : HasType envV lctxV domV (.sort u) :=
+          HasType.conv hHasTy hDefEq (HasType.sort u)
+        rw [hL27]
+        pwp_call hEnvGeq hDecGeq (hGeq dlvl u st2.globals st2.mem hLOk)
         · rfl
-        · intro st2 ⟨dlvl, hstk2, hdlvlOk⟩ rv2 htr2
-          rw [hstk2] at htr2
-          simp only [takeResults_one_cons, Option.some.injEq] at htr2
-          subst htr2; dsimp only [List.cons_append, List.nil_append]
+        · intro st3 ⟨b, hstk3, hbOk⟩ rv3 htr3
+          rw [hstk3] at htr3
+          simp only [takeResults_one_cons, Option.some.injEq] at htr3
+          subst htr3; dsimp only [List.cons_append, List.nil_append]
           pwp_vcg
-          · exact ⟨0, rfl, fun h => absurd rfl h⟩
-          · rename_i hnotLt
-            have hge0 : ¬ (Wasm.toInt32 dlvl < 0) := by
-              intro hlt
-              have hdec : decide (Wasm.toInt32 dlvl < Wasm.toInt32 0) = true :=
-                decide_eq_true (by simpa [Wasm.toInt32] using hlt)
-              simp only [hdec] at hnotLt
-              exact absurd hnotLt (by decide)
-            obtain ⟨u, hLOk, hDefEq⟩ := hdlvlOk hge0
-            have hDomSort : HasType envV lctxV domV (.sort u) :=
-              HasType.conv hHasTy hDefEq (HasType.sort u)
-            pwp_call hEnvGeq hDecGeq (hGeq dlvl u st2.globals st2.mem hLOk)
+          · rw [hL37]
+            pwp_call hEnvErr hDecErr (hErr dlvl st3.globals st3.mem)
             · rfl
-            · intro st3 ⟨b, hstk3, hbOk⟩ rv3 htr3
-              rw [hstk3] at htr3
-              simp only [takeResults_one_cons, Option.some.injEq] at htr3
-              subst htr3; dsimp only [List.cons_append, List.nil_append]
-              pwp_vcg
-              · pwp_call hEnvErr hDecErr (hErr dlvl st3.globals st3.mem)
-                · rfl
-                · intro st4 hstk4 rv4 htr4
-                  rw [takeResults_zero_eq htr4]
-                  dsimp only [List.nil_append]; pwp_vcg
-                  exact ⟨0, rfl, fun h => absurd rfl h⟩
-              · rename_i hbNe
-                have hbNe0 : b ≠ 0 := fun h0 => by subst h0; exact absurd hbNe (by decide)
-                exact ⟨1, rfl, fun _ => Or.inr ⟨u, hDomSort, fun _ => hbOk hbNe0⟩⟩
+            · intro st4 hstk4 rv4 htr4
+              rw [takeResults_zero_eq htr4]
+              dsimp only [List.nil_append]; pwp_vcg
+          · rename_i hbNe
+            have hbNe0 : b ≠ 0 := fun h0 => by subst h0; exact absurd hbNe (by decide)
+            exact Or.inl (Or.inr ⟨u, hDomSort, fun _ => hbOk hbNe0⟩)
   · -- Branch 2: `indIsProp ≠ 0` (impredicative `Prop`: universe check bypassed)
     rename_i hpropNe
+    rw [hL28] at hpropNe
     have hpropNe0 : indIsProp ≠ 0 := fun h0 => by subst h0; exact absurd hpropNe (by decide)
-    exact ⟨1, rfl, fun _ => Or.inl (hPropFlag hpropNe0)⟩
+    exact Or.inl (Or.inl (hPropFlag hpropNe0))
 
 -- =============================================================================
 -- 4. Prop Elimination & Subsingleton Eligibility (`wat/03_checker.wat` L3618-3783)
@@ -315,37 +324,44 @@ def ValidSubsingletonElim (envV : VEnv) (numInds numCtors : Nat)
       let (lctx, dom, inRetIdx) := f
       HasType envV lctx dom (.sort .zero) ∨ inRetIdx = true))
 
-/-- Exact Wasm32 initial subsingleton eligibility guard (`wat/03_checker.wat` L3618–3621):
-    `subsingleton_ok := (num_inds == 1) && (num_ctors ≤ 1)`.
-    Locals: `0 = num_inds`, `1 = num_ctors`, `2 = subsingleton_ok`. -/
+/-- Exact Wasm32 initial subsingleton eligibility guard (`spec_281`, bytes `1124..1146`):
+    `subsingleton_ok (local 53) := (num_inds (local 4) == 1) && (num_ctors (local 20) ≤ 1)`. -/
 def subsingletonInitInstrs : List Instr := [
-  .i32Const 0, .localSet 2,
-  .localGet 0, .i32Const 1, .i32Eq,
-  .localGet 1, .i32Const 1, .i32LeU,
+  .i32Const 0, .localSet 53,
+  .localGet 4, .i32Const 1, .i32Eq,
+  .localGet 20, .i32Const 1, .i32LeU,
   .i32And,
-  .ifElse .empty [.i32Const 1, .localSet 2] [],
-  .localGet 2
+  .ifElse .empty [.i32Const 1, .localSet 53] []
 ]
 
+set_option maxRecDepth 16384 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `subsingletonInitInstrs` is verbatim
+    bytes `1124..1146` of `spec_281` (`$add_mutual_inductive`). -/
+theorem decode_subsingleton_init_slice :
+    Decode.decodePrefix (spec_281.rawBytes.drop 1124) 10 20 =
+      some (subsingletonInitInstrs, spec_281.rawBytes.drop 1146) := rfl
+
 /-- **Exact `PartialTriple` for the Wasm32 Subsingleton Eligibility Guard via `pwp_vcg`**:
-    Returns `1` iff `numInds = 1 ∧ numCtors.toNat ≤ 1`, and `0` otherwise. -/
-theorem subsingleton_init_pwp (env : ModuleEnv) (numInds numCtors : UInt32)
+    Sets `local 53` to `1` iff `numInds = 1 ∧ numCtors.toNat ≤ 1`, and `0` otherwise. -/
+theorem subsingleton_init_pwp (env : ModuleEnv) (loc : Nat → UInt32) (numInds numCtors : UInt32)
+    (hL4 : loc 4 = numInds) (hL20 : loc 20 = numCtors)
     (g : Nat → UInt32) (m : ByteMem) :
     PartialTriple env
-      (fun st => st = ⟨initLocals [numInds, numCtors], g, m, []⟩)
+      (fun st => st = ⟨loc, g, m, []⟩)
       subsingletonInitInstrs
-      (FuncPost (fun st' =>
-        st'.globals = g ∧ st'.mem = m ∧
-        ∃ ok, st'.stack = [ok] ∧
-          (ok ≠ 0 ↔ numInds = 1 ∧ numCtors.toNat ≤ 1))) := by
-  rintro _ rfl; unfold subsingletonInitInstrs FuncPost
+      (NormalPost (fun st' =>
+        st'.globals = g ∧ st'.mem = m ∧ st'.stack = [] ∧
+        (st'.locals 53 ≠ 0 ↔ numInds = 1 ∧ numCtors.toNat ≤ 1))) := by
+  rintro _ rfl; unfold subsingletonInitInstrs NormalPost
   pwp_vcg
   · rename_i hcond
-    refine ⟨1, rfl, ⟨fun _ => ?_, fun _ => by decide⟩⟩
+    rw [hL4, hL20] at hcond
+    refine ⟨fun _ => ?_, fun _ => by decide⟩
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
     exact ⟨hcond.1, hcond.2⟩
   · rename_i hcond
-    refine ⟨0, rfl, ⟨fun h => absurd rfl h, fun ⟨h1, h2⟩ => ?_⟩⟩
+    rw [hL4, hL20] at hcond
+    refine ⟨fun h => absurd rfl h, fun ⟨h1, h2⟩ => ?_⟩
     have htrue : (numInds == 1 && decide (numCtors ≤ 1)) = true := by
       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
       exact ⟨h1, h2⟩

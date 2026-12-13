@@ -19,14 +19,12 @@ namespace Proofs.WhnfDefEqSound
 
 open Wasm Wasm.Hoare Wasm.VCG Kernel Spec Generated.All Generated.Vertical Generated.Decoded
 open Proofs.VerticalCore Proofs.VerticalLeaf Proofs.DeclAlloc Proofs.VerticalF2 Proofs.SubstRec Proofs.VerticalF3
-
 -- 1. `ArenaValid` Preservation Across `[56, 60)` Budget Guard & `g 37` Depth
 /-- All non-empty `Const` and `env_ht` level-list slices lie above the `0x38` speculative budget word (`[56, 60)`). -/
 def Budget56Disjoint {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx) : Prop :=
   (∀ e, A.exprValid e → m.read32 (exprAddr e) = 3 → m.read32 (exprAddr e + 12) ≠ 0 → 60 ≤ (m.read32 (exprAddr e + 8)).toNat) ∧
   (∀ s, s.toNat ≤ (g 40).toNat → m.read32 (envHtAddr s) ≠ 0 → m.read32 (declAddr (m.read32 (envHtAddr s)) + 12) ≠ 0 →
     60 ≤ (m.read32 (declAddr (m.read32 (envHtAddr s)) + 8)).toNat)
-
 /-- Writing `[56, 60)` (`0x38` speculative budget) or updating `g 37` (`r2_defeq_depth`)
     preserves `ArenaValid` with **identical** `exprValid`, `denoteExpr`, `lvlValid`, `denoteLevel`. -/
 def ArenaValid.of_budget56_g37_mod {m m' : ByteMem} {g g' : Nat → UInt32} {envV lctx}
@@ -117,7 +115,6 @@ def ArenaValid.of_budget56_g37_mod {m m' : ByteMem} {g g' : Nat → UInt32} {env
       have h0 := hinferR s 0 hs (by decide); simp only [UInt32.add_zero] at h0; have h4 := hinferR s 4 hs (by decide); have h8 := hinferR s 8 hs (by decide); have h12 := hinferR s 12 hs (by decide)
       dsimp only; intro heV hep hlk hflag hty0; rw [h0] at heV; rw [h8] at hty0; rw [h0, h8]
       exact A.infer_cache_sound s hs heV (by unfold cacheEpochValid at hep ⊢; rw [hg11, hg12, h12] at hep; exact hep) (by rw [h4, h0, hr2CtxEq _ (A.expr_valid_lt _ heV)] at hlk; exact hlk) (by rw [h8, hg41] at hflag; exact hflag) hty0 }
-
 private theorem budget56Disjoint_of_core_agree {m m' : ByteMem} {g g' : Nat → UInt32} {env lctx} {A : ArenaValid m g env lctx} (hB : Budget56Disjoint A)
     (A' : ArenaValid m' g' env lctx) (hEV : A'.exprValid = A.exprValid) (hg40 : g' 40 = g 40) (hag : memAgreeOn m m' 0x06800000 0x35000000) : Budget56Disjoint A' := by
   have hex : ∀ e off : UInt32, e.toNat < exprMaxEntries → off.toNat ≤ 28 → m'.read32 (exprAddr e + off) = m.read32 (exprAddr e + off) := fun e off he hoff => by
@@ -133,7 +130,6 @@ private theorem budget56Disjoint_of_core_agree {m m' : ByteMem} {g g' : Nat → 
     rw [h0] at h3; rw [hex e 12 hlt (by decide)] at h12; rw [hex e 8 hlt (by decide)]; exact hB.1 e he h3 h12
   · rw [hg40] at hs; have hle := Nat.le_trans hs A.env_mask_bound; rw [henv s hle] at hne h12 ⊢
     have hdlt := (A.env_ht_sound s hs hne).1; rw [hdec _ 12 hdlt (by decide)] at h12; rw [hdec _ 8 hdlt (by decide)]; exact hB.2 s hs hne h12
-
 -- 2. 2-Way DefEq Cache Region, Validity, Write & LRU-Copy Preservation
 def DefEqCacheRegion (a : Nat) : Prop := 0x37000000 ≤ a ∧ a < 0x37200000
 theorem defEqCacheRegion_sub_scratch {a : Nat} (h : DefEqCacheRegion a) : WhnfScratchRegion a := Or.inr (Or.inl h)
@@ -144,7 +140,6 @@ theorem defEqSlotAddr_toNat {setIdx way : UInt32} (hs : setIdx.toNat < 4096) (hw
   have hsh4 : (way <<< 4).toNat = way.toNat * 16 := by rw [UInt32.toNat_shiftLeft]; simp [Nat.shiftLeft_eq]; omega
   have h1 : ((0x37000000 : UInt32) + (setIdx <<< 5)).toNat = 0x37000000 + setIdx.toNat * 32 := by rw [UInt32.toNat_add, hsh5]; have : (0x37000000 : UInt32).toNat = 0x37000000 := rfl; omega
   rw [UInt32.toNat_add, h1, hsh4]; omega
-
 /-- **DefEq Cache Validity Invariant (`DefEqCacheValid`)**: every valid-epoch slot with
     `(packed &&& 3) ≠ 0` and `(packed &&& 3) - 1 ≠ 0` satisfies `Spec.IsDefEq`. -/
 def DefEqCacheValid {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx) : Prop :=
@@ -153,11 +148,9 @@ def DefEqCacheValid {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLct
     (m.read32 (defEqSlotAddr setIdx way + 12) &&& 3) ≠ 0 → (m.read32 (defEqSlotAddr setIdx way + 12) &&& 3) - 1 ≠ 0 →
     A.exprValid (m.read32 (defEqSlotAddr setIdx way)) → A.exprValid (m.read32 (defEqSlotAddr setIdx way + 4)) →
     Spec.IsDefEq env lctx (A.denoteExpr (m.read32 (defEqSlotAddr setIdx way))) (A.denoteExpr (m.read32 (defEqSlotAddr setIdx way + 4)))
-
 /-- Combined frame invariant for `$r2_is_def_eq_cached` (`spec_205`) + `$r2_is_def_eq_core` (`spec_202`). -/
 def DefEqCacheInv {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx) : Prop :=
   DefEqCacheValid A ∧ Budget56Disjoint A
-
 theorem defEqCacheValid_of_disjoint_mod {m m' : ByteMem} {g g' : Nat → UInt32} {env lctx} {A : ArenaValid m g env lctx} (hC : DefEqCacheValid A)
     (A' : ArenaValid m' g' env lctx) (hEV : A'.exprValid = A.exprValid) (hDE : A'.denoteExpr = A.denoteExpr) (hg11 : g' 11 = g 11) (hg12 : g' 12 = g 12)
     (hmem : ∀ x : UInt32, DefEqCacheRegion x.toNat → m'.read8 x = m.read8 x) : DefEqCacheValid A' := by
@@ -173,7 +166,6 @@ private theorem slot_disj_of_ne {s w s' w' : UInt32} (hs : s.toNat < 4096) (hw :
   · by_cases hwEq : w'.toNat = w.toNat; · exact absurd ⟨UInt32.toNat_inj.mp hsEq, UInt32.toNat_inj.mp hwEq⟩ hne
     · omega
   · omega
-
 /-- Writing `(e1, e2, ck, packed)` to `(setIdx, way)` via 4 `store32`s preserves `ArenaValid` and `DefEqCacheValid`. -/
 theorem defEqCache_write_slot_preserves {m m1 m2 m3 m4 : ByteMem} {g : Nat → UInt32} {env lctx} (A : ArenaValid m g env lctx) (hC : DefEqCacheValid A)
     {setIdx way e1 e2 ck packed : UInt32} (hs : setIdx.toNat < 4096) (hw : way.toNat < 2)
@@ -200,9 +192,7 @@ theorem defEqCache_write_slot_preserves {m m1 m2 m3 m4 : ByteMem} {g : Nat → U
       rw [ByteMem.read32_store32_disjoint hm4 (by rw [ha12]; omega) (by rw [ho]; omega) (by rw [ha12, ho]; omega), ByteMem.read32_store32_disjoint hm3 (by rw [ha8]; omega) (by rw [ho]; omega) (by rw [ha8, ho]; omega), ByteMem.read32_store32_disjoint hm2 (by rw [ha4]; omega) (by rw [ho]; omega) (by rw [ha4, ho]; omega), ByteMem.read32_store32_disjoint hm1 (by omega) (by rw [ho]; omega) (by rw [ho]; omega)]
     have h0 := hro 0 (by decide); simp only [UInt32.add_zero] at h0; have h4 := hro 4 (by decide); have h12 := hro 12 (by decide)
     rw [h12] at hepoch hne0 hres; rw [h0] at he1V ⊢; rw [h4] at he2V ⊢; rw [hEV] at he1V he2V; rw [hDE]; exact hC s' w' hs' hw' hepoch hne0 hres he1V he2V
-
 private theorem testBit_ff {k : Nat} (hk : k < 8) : (0xFF : Nat).testBit k = true := by match k, hk with | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
-
 private theorem bv_u64_halves_lo_hi (a b : UInt32) :
     let v : UInt64 := u64OfHalves (u64Lo (a.toUInt64 ||| (b.toUInt64 <<< 32))) (u64Hi (a.toUInt64 ||| (b.toUInt64 <<< 32)))
     ((v &&& 0xFF).toUInt8.toUInt32 ||| (((v >>> 8) &&& 0xFF).toUInt8.toUInt32 <<< 8) ||| (((v >>> 16) &&& 0xFF).toUInt8.toUInt32 <<< 16) ||| (((v >>> 24) &&& 0xFF).toUInt8.toUInt32 <<< 24) = a) ∧
@@ -232,7 +222,6 @@ private theorem bv_u64_halves_lo_hi (a b : UInt32) :
     · exact (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le (UInt32.toNat_lt _) (Nat.pow_le_pow_right (by decide) (by omega)))).trans (Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le tgt.toNat_lt (Nat.pow_le_pow_right (by decide) (by omega)))).symm
   exact ⟨by have h0 : ∀ v : UInt64, v >>> 0 = v := fun v => UInt64.toNat_inj.mp (by simp); simpa [h0] using hreasm _ 0 8 16 24 a (by decide) (by decide) (by decide) (by decide) (fun i hi => by rw [htbV _ (by have : (0 : UInt64).toNat = 0 := rfl; omega)]; simp [show (0 : UInt64).toNat = 0 from rfl, hi]),
     hreasm _ 32 40 48 56 b (by decide) (by decide) (by decide) (by decide) (fun i hi => by rw [htbV _ (by have : (32 : UInt64).toNat = 32 := rfl; omega)]; simp [show (32 : UInt64).toNat = 32 from rfl, show ¬ (32 + i < 32) by omega])⟩
-
 private theorem read8_store64_disjoint {m m' : ByteMem} {a x : UInt32} {v : UInt64} (h : m.store64 a v = some m') (hnw : a.toNat + 8 ≤ 2 ^ 32) (hdj : x.toNat < a.toNat ∨ a.toNat + 8 ≤ x.toNat) : m'.read8 x = m.read8 x := by
   unfold ByteMem.store64 at h; split at h <;> cases h; dsimp only
   have hne : ∀ k : UInt32, k.toNat < 8 → (x == a + k) = false := fun k hk => by apply beq_false_of_ne; intro heq; have := congrArg UInt32.toNat heq; rw [UInt32.toNat_add] at this; omega
@@ -250,7 +239,6 @@ private theorem read32_store64_lo_hi {m m' : ByteMem} {a x y : UInt32}
   · rw [beq_self_eq_true, hne0 1 (by decide) (by decide), beq_self_eq_true, hne0 2 (by decide) (by decide), hne 2 1 (by decide) (by decide) (by decide), beq_self_eq_true, hne0 3 (by decide) (by decide), hne 3 1 (by decide) (by decide) (by decide), hne 3 2 (by decide) (by decide) (by decide), beq_self_eq_true]; exact (bv_u64_halves_lo_hi x y).1
   · rw [hadd 1, hadd 2, hadd 3]; simp only [show (4 : UInt32) + 1 = 5 from rfl, show (4 : UInt32) + 2 = 6 from rfl, show (4 : UInt32) + 3 = 7 from rfl]
     rw [hne0 4 (by decide) (by decide), hne 4 1 (by decide) (by decide) (by decide), hne 4 2 (by decide) (by decide) (by decide), hne 4 3 (by decide) (by decide) (by decide), beq_self_eq_true, hne0 5 (by decide) (by decide), hne 5 1 (by decide) (by decide) (by decide), hne 5 2 (by decide) (by decide) (by decide), hne 5 3 (by decide) (by decide) (by decide), hne 5 4 (by decide) (by decide) (by decide), beq_self_eq_true, hne0 6 (by decide) (by decide), hne 6 1 (by decide) (by decide) (by decide), hne 6 2 (by decide) (by decide) (by decide), hne 6 3 (by decide) (by decide) (by decide), hne 6 4 (by decide) (by decide) (by decide), hne 6 5 (by decide) (by decide) (by decide), beq_self_eq_true, hne0 7 (by decide) (by decide), hne 7 1 (by decide) (by decide) (by decide), hne 7 2 (by decide) (by decide) (by decide), hne 7 3 (by decide) (by decide) (by decide), hne 7 4 (by decide) (by decide) (by decide), hne 7 5 (by decide) (by decide) (by decide), hne 7 6 (by decide) (by decide) (by decide), beq_self_eq_true]; exact (bv_u64_halves_lo_hi x y).2
-
 /-- 2-way LRU eviction copy (`slot0 → slot1` via two `i64Store`s) preserves `ArenaValid` and `DefEqCacheValid`. -/
 theorem defEqCache_copy_slot_preserves {m m1 m2 : ByteMem} {g : Nat → UInt32} {env lctx} (A : ArenaValid m g env lctx) (hC : DefEqCacheValid A) {setIdx : UInt32} (hs : setIdx.toNat < 4096)
     (hm1 : m.store64 (defEqSlotAddr setIdx 1) (u64OfHalves (u64Lo (m.read64 (defEqSlotAddr setIdx 0))) (u64Hi (m.read64 (defEqSlotAddr setIdx 0)))) = some m1)
@@ -283,7 +271,6 @@ theorem defEqCache_copy_slot_preserves {m m1 m2 : ByteMem} {g : Nat → UInt32} 
       rw [read32_store64_disjoint hm2 (by rw [ha18]; omega) (by omega) (by rw [ha18, ho]; omega), read32_store64_disjoint hm1 (by omega) (by omega) (by rw [ho]; omega)]
     have h0 := hro 0 (by decide); simp only [UInt32.add_zero] at h0; have h4 := hro 4 (by decide); have h12 := hro 12 (by decide)
     rw [h12] at hepoch hne0 hres; rw [h0] at he1V ⊢; rw [h4] at he2V ⊢; rw [hEV] at he1V he2V; rw [hDE]; exact hC s' w' hs' hw' hepoch hne0 hres he1V he2V
-
 -- 3. WHNF-Assisted Conversion (Beta / Zeta / MData + Structural DefEq)
 theorem whnf_def_eq_sound {envM : ModuleEnv} (H : WhnfCoreEnv envM) {m m1 m2 : ByteMem} {g g1 g2 : Nat → UInt32} {env : VEnv} {lctx : VLctx} (A : ArenaValid m g env lctx)
     {e1 e2 w1 w2 : UInt32} {f1 f2 : Nat} (hF1 : WhnfCoreFragment A e1) (hex1 : byteExecRaw envM f1 rawBody_whnf_core [e1] g m = some ([w1], g1, m1))
@@ -293,7 +280,6 @@ theorem whnf_def_eq_sound {envM : ModuleEnv} (H : WhnfCoreEnv envM) {m m1 m2 : B
   obtain ⟨hg1, hAg1a, hAg1b, ⟨A1, hEV1, hDE1, _, _⟩, _, hdeq1⟩ := whnf_core_sound H A hF1 hex1
   obtain ⟨hg2, hAg2a, hAg2b, _, _, hdeq2⟩ := whnf_core_sound H A1 (hF2 A1 hEV1 hDE1) hex2; rw [hDE1] at hdeq2
   exact ⟨hg2.trans hg1, fun a h1 h2 => (hAg1a a h1 h2).trans (hAg2a a h1 h2), fun a h1 h2 => (hAg1b a h1 h2).trans (hAg2b a h1 h2), Spec.IsDefEq.trans hdeq1 (Spec.IsDefEq.trans hStruct (Spec.IsDefEq.symm hdeq2))⟩
-
 -- 4. Exact Decode & Real-Bytecode `PWP` Soundness of `spec_205` (`$r2_is_def_eq_cached`)
 set_option maxRecDepth 16384 in
 /-- Exact kernel-verified decode theorem for `$r2_is_def_eq_cached` (`spec_205`, 506 bytes). -/
@@ -355,7 +341,6 @@ private theorem packed_ne0_implies_res_ne0 (ep res : UInt32) (h : (((ep <<< 2) |
 private theorem cache_hit_and5 {b1 b2 b3 b4 b5 : Bool} (h : (((boolToU32 b1 &&& boolToU32 b2) &&& (boolToU32 b3 &&& (boolToU32 b4 &&& boolToU32 b5))) != 0) = true) : b1 = true ∧ b2 = true ∧ b3 = true ∧ b4 = true ∧ b5 = true := by cases b1 <;> cases b2 <;> cases b3 <;> cases b4 <;> cases b5 <;> simp [boolToU32] at h ⊢
 private theorem setIdx_and4095_lt (x : UInt32) : (x &&& 4095).toNat < 4096 := by have : (x &&& 4095).toNat ≤ (4095 : UInt32).toNat := (by simpa [UInt32.toNat_and] using Nat.and_le_right (n := x.toNat) (m := (4095 : UInt32).toNat)); have h4095 : (4095 : UInt32).toNat = 4095 := rfl; omega
 private theorem effAddr_eq {b off ea : UInt32} (h : effectiveAddr b off = some ea) : ea = b + off := by unfold effectiveAddr at h; split at h <;> cases h; exact UInt32.add_comm _ _
-
 /-- **Flagship Theorem (`r2_is_def_eq_cached_pwp`)**: Full `PWP` soundness of the actual
     506-byte `Generated.Decoded.body_r2_is_def_eq_cached` (`spec_205`). -/
 theorem r2_is_def_eq_cached_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
@@ -415,37 +400,28 @@ theorem r2_is_def_eq_cached_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
         · intro _; apply pwp_nil; exact hMiss (m2.read32 ea12)
       refine hCheckWay 5 (by decide) 0 (by decide) _ _ (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) fun _ => ?_
       refine hCheckWay 6 (by decide) 1 (by decide) _ _ (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt]) (by simp [setAt, hs0, hs1]; exact hsl1Eq) fun _ => ?_
-      have hAfterHook : ∀ {mK gK} (AK : ArenaValid mK gK env lctx) (hEK : DefEqStateExt DefEqCacheInv A2 AK) (lK : Nat → UInt32),
-          lK 0 = a0 → lK 1 = a1 → lK 2 = isType → lK 5 = defEqSlotAddr setIdx 0 → lK 6 = defEqSlotAddr setIdx 1 → lK 11 = 0xFFFFFFFF →
+      have hAfterHook : ∀ {mK gK} (AK : ArenaValid mK gK env lctx) (hEK : DefEqStateExt DefEqCacheInv A2 AK) (lK : Nat → UInt32) (r0 : UInt32),
+          lK 0 = a0 → lK 1 = a1 → lK 2 = isType → lK 5 = defEqSlotAddr setIdx 0 → lK 6 = defEqSlotAddr setIdx 1 → lK 11 = r0 →
+          (toInt32 r0 ≥ 0 → r0 ≠ 0 → Spec.IsDefEq env lctx (AK.denoteExpr a0) (AK.denoteExpr a1)) →
           PWP envM (body_r2_is_def_eq_cached.instrs.drop 123) ⟨lK, gK, mK, []⟩ (DefEqCorePost DefEqCacheInv A e1 e2) := by
-        intro mK gK AK hEK lK hk0 hk1 hk2 hk5 hk6 hk11; dsimp only [body_r2_is_def_eq_cached, List.drop]
+        intro mK gK AK hEK lK r0 hk0 hk1 hk2 hk5 hk6 hk11 hr0; dsimp only [body_r2_is_def_eq_cached, List.drop]
         have hE0K := defEqStateExt_trans hE02 hEK; have ⟨ha0VK, ha0DK⟩ := hEK.2.2 a0 ha0V2; have ⟨ha1VK, ha1DK⟩ := hEK.2.2 a1 ha1V2
-        apply pwp_localGet; apply pwp_i32Const; apply pwp_i32LtS; apply pwp_ifElse
-        · intro _; apply pwp_globalGet; apply pwp_i32Const; apply pwp_i32Add; apply pwp_globalSet
-          let gInc := setAt gK 37 (gK 37 + 1)
-          let AInc := ArenaValid.of_budget56_g37_mod (g' := gInc) AK hEK.1.2 rfl (fun _ _ => rfl) (fun i hi => by dsimp only [gInc, setAt]; rw [beq_false_of_ne hi]; rfl)
-          have hIInc : DefEqCacheInv AInc := ⟨defEqCacheValid_of_disjoint_mod hEK.1.1 AInc rfl rfl rfl rfl (fun _ _ => rfl), budget56Disjoint_of_core_agree hEK.1.2 AInc rfl rfl (fun _ _ _ => rfl)⟩
-          apply pwp_localGet; apply pwp_localGet; apply pwp_localGet; rw [hk0, hk1, hk2]
-          refine pwp_call_of_decode_elim B.h202 (fun _ => decode_r2_is_def_eq_core) rfl (r2_is_def_eq_core_pwp B.toRealDefEqCoreBytecodeEnv C.hCore AInc hIInc ha0VK ha1VK) ?_
-          rintro stCore ⟨ACore, res, hECore, hstkC, hresSound⟩ rv hrv; rw [hstkC, show spec_202.numResults = 1 from rfl] at hrv; simp only [takeResults, Option.some.injEq] at hrv; subst hrv
-          apply pwp_localSet; apply pwp_globalGet; apply pwp_i32Const; apply pwp_i32Sub; apply pwp_globalSet; apply pwp_nil
-          let gDec := setAt stCore.globals 37 (stCore.globals 37 - 1)
-          have hgDec37 : gDec 37 = gK 37 := by
-            have h37 : stCore.globals 37 = gK 37 + 1 := hECore.2.1.trans rfl
-            change (if (37 == 37) = true then stCore.globals 37 - 1 else stCore.globals 37) = gK 37; simp only [beq_self_eq_true, ↓reduceIte, h37]; exact UInt32.eq_of_toBitVec_eq (by simp)
-          let ADec := ArenaValid.of_budget56_g37_mod (g' := gDec) ACore hECore.1.2 rfl (fun _ _ => rfl) (fun i hi => by dsimp only [gDec, setAt]; rw [beq_false_of_ne hi]; rfl)
-          have hIDec : DefEqCacheInv ADec := ⟨defEqCacheValid_of_disjoint_mod hECore.1.1 ADec rfl rfl rfl rfl (fun _ _ => rfl), budget56Disjoint_of_core_agree hECore.1.2 ADec rfl rfl (fun _ _ _ => rfl)⟩
-          have hEDec : DefEqStateExt DefEqCacheInv A ADec := ⟨hIDec, hgDec37.trans hE0K.2.1, fun x hx => let ⟨hK, hdK⟩ := hE0K.2.2 x hx; let ⟨hC', hdC'⟩ := hECore.2.2 x hK; ⟨hC', hdC'.trans hdK⟩⟩
+        have hAfterCore : ∀ {mC gC} (AC : ArenaValid mC gC env lctx) (hEC : DefEqStateExt DefEqCacheInv AK AC) (lC : Nat → UInt32) (res : UInt32),
+            lC 0 = a0 → lC 1 = a1 → lC 5 = defEqSlotAddr setIdx 0 → lC 6 = defEqSlotAddr setIdx 1 → lC 11 = res →
+            (res ≠ 0 → Spec.IsDefEq env lctx (AK.denoteExpr a0) (AK.denoteExpr a1)) →
+            PWP envM (body_r2_is_def_eq_cached.instrs.drop 127) ⟨lC, gC, mC, []⟩ (DefEqCorePost DefEqCacheInv A e1 e2) := by
+          intro mC gC AC hEC lC res hc0 hc1 hc5 hc6 hc11 hresSound; dsimp only [body_r2_is_def_eq_cached, List.drop]
+          have hE0C := defEqStateExt_trans hE0K hEC
           have hresEq : res ≠ 0 → Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2) := fun hnz => by
-            have h := hresSound hnz; change Spec.IsDefEq env lctx (AK.denoteExpr a0) (AK.denoteExpr a1) at h; rw [ha0DK, ha1DK, ha0D2, ha1D2] at h; exact hcl h
+            have h := hresSound hnz; rw [ha0DK, ha1DK, ha0D2, ha1D2] at h; exact hcl h
           apply pwp_localGet; apply pwp_i32Const; apply pwp_i32Load; intro _ _ _; apply pwp_i32Const; apply pwp_i32Ne; apply pwp_i32Or
-          apply pwp_localGet; apply pwp_i32Eqz; apply pwp_localGet; apply pwp_localGet; simp only [setAt, show (0 == 11) = false from rfl, show (1 == 11) = false from rfl, hk0, hk1]
-          refine C.hCtxFor2 ADec hIDec fun mW gW AW _ hEW => ?_
-          have hE0W := defEqStateExt_trans hEDec hEW; have ⟨ha0VC, ha0DC⟩ := hECore.2.2 a0 ha0VK; have ⟨ha1VC, ha1DC⟩ := hECore.2.2 a1 ha1VK
+          apply pwp_localGet; apply pwp_i32Eqz; apply pwp_localGet; apply pwp_localGet; rw [hc0, hc1]
+          refine C.hCtxFor2 AC hEC.1 fun mW gW AW _ hEW => ?_
+          have hE0W := defEqStateExt_trans hE0C hEW; have ⟨ha0VC, ha0DC⟩ := hEC.2.2 a0 ha0VK; have ⟨ha1VC, ha1DC⟩ := hEC.2.2 a1 ha1VK
           have ⟨ha0VW, ha0DW0⟩ := hEW.2.2 a0 ha0VC; have ⟨ha1VW, ha1DW0⟩ := hEW.2.2 a1 ha1VC
           have ha0DW : AW.denoteExpr a0 = AK.denoteExpr a0 := ha0DW0.trans ha0DC; have ha1DW : AW.denoteExpr a1 = AK.denoteExpr a1 := ha1DW0.trans ha1DC
           apply pwp_localGet; apply pwp_i32Eq; apply pwp_i32Or; apply pwp_i32And; apply pwp_ifElse
-          · intro _; apply pwp_localGet; apply pwp_localGet; simp only [setAt, show (0 == 11) = false from rfl, show (1 == 11) = false from rfl, hk0, hk1]
+          · intro _; apply pwp_localGet; apply pwp_localGet; rw [hc0, hc1]
             refine call_cache_epoch_for B ?_
             apply pwp_localSet; apply pwp_localGet; apply pwp_i32Const; apply pwp_i32Shl; apply pwp_localGet; apply pwp_i32Const; apply pwp_i32Add; apply pwp_i32Or; apply pwp_localSet
             let ep := cacheEpochFor gW a0 a1; let pk := (ep <<< 2) ||| (res + 1)
@@ -463,34 +439,60 @@ theorem r2_is_def_eq_cached_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
               have h4e : ea4 = defEqSlotAddr setIdx way + 4 := effAddr_eq hea4; have h8e : ea8 = defEqSlotAddr setIdx way + 8 := effAddr_eq hea8; have h12e : ea12 = defEqSlotAddr setIdx way + 12 := effAddr_eq hea12
               subst h0e h4e h8e h12e; have ⟨_, ha0DT⟩ := hET.2.2 a0 ha0VW; have ⟨_, ha1DT⟩ := hET.2.2 a1 ha1VW
               have hSoundPk : (pk &&& 3) ≠ 0 → (pk &&& 3) - 1 ≠ 0 → AT.exprValid a0 → AT.exprValid a1 → Spec.IsDefEq env lctx (AT.denoteExpr a0) (AT.denoteExpr a1) := fun _ hpk _ _ => by
-                have h := hresSound (packed_ne0_implies_res_ne0 ep res hpk); change Spec.IsDefEq env lctx (AK.denoteExpr a0) (AK.denoteExpr a1) at h; rw [ha0DT, ha1DT, ha0DW, ha1DW]; exact h
+                have h := hresSound (packed_ne0_implies_res_ne0 ep res hpk); rw [ha0DT, ha1DT, ha0DW, ha1DW]; exact h
               obtain ⟨hsz4, hdisj4, hC4⟩ := defEqCache_write_slot_preserves AT hET.1.1 hsetLt hw hmS1 hmS2 hmS3 hmS4 hSoundPk
               let AS4 := ArenaValid.of_whnf_scratch_mod AT hsz4 (fun x hx => hdisj4 x (fun hc => hx (defEqCacheRegion_sub_scratch hc))) (fun _ _ _ _ _ => rfl)
               have hB4 : Budget56Disjoint AS4 := budget56Disjoint_of_core_agree hET.1.2 AS4 rfl rfl (fun a _ h2 => (hdisj4 a (by unfold DefEqCacheRegion; omega)).symm)
               apply pwp_nil; apply pwp_localGet; apply pwp_nil; rw [ht11]; exact ⟨Or.inl rfl, AS4, res, defEqStateExt_trans hE0W (defEqStateExt_trans hET ⟨⟨hC4 AS4 rfl rfl, hB4⟩, rfl, fun _ h => ⟨h, rfl⟩⟩), rfl, hresEq⟩
             apply pwp_localGet; apply pwp_i32Load; intro _ _ _; apply pwp_i32Const; apply pwp_i32ShrU; refine call_cache_epoch_valid B ?_; apply pwp_i32Eqz; apply pwp_ifElse
-            · intro _; apply pwp_localGet; apply pwp_localSet; apply pwp_nil; exact hWrite4 AW (defEqStateExt_refl AW hEW.1) 0 (by decide) _ (by simp [setAt, hk0]) (by simp [setAt, hk1]) (by simp [setAt, pk, ep]) (by simp [setAt, hk5]) (by simp [setAt])
+            · intro _; apply pwp_localGet; apply pwp_localSet; apply pwp_nil; exact hWrite4 AW (defEqStateExt_refl AW hEW.1) 0 (by decide) _ (by simp [setAt, hc0]) (by simp [setAt, hc1]) (by simp [setAt, hc11, pk, ep]) (by simp [setAt, hc5]) (by simp [setAt, hc11])
             · intro _; apply pwp_localGet; apply pwp_i32Load; intro _ _ _; apply pwp_i32Const; apply pwp_i32ShrU; refine call_cache_epoch_valid B ?_; apply pwp_i32Eqz; apply pwp_ifElse
-              · intro _; apply pwp_localGet; apply pwp_localSet; apply pwp_nil; apply pwp_nil; exact hWrite4 AW (defEqStateExt_refl AW hEW.1) 1 (by decide) _ (by simp [setAt, hk0]) (by simp [setAt, hk1]) (by simp [setAt, pk, ep]) (by simp [setAt, hk6]) (by simp [setAt])
+              · intro _; apply pwp_localGet; apply pwp_localSet; apply pwp_nil; apply pwp_nil; exact hWrite4 AW (defEqStateExt_refl AW hEW.1) 1 (by decide) _ (by simp [setAt, hc0]) (by simp [setAt, hc1]) (by simp [setAt, hc11, pk, ep]) (by simp [setAt, hc6]) (by simp [setAt, hc11])
               · intro _; apply pwp_localGet; apply pwp_localGet; apply pwp_i64Load; intro eaL0 heaL0 _; apply pwp_i64Store; intro eaS0 heaS0 _ mC1 hmC1
                 apply pwp_localGet; apply pwp_localGet; apply pwp_i64Load; intro eaL8 heaL8 _; apply pwp_i64Store; intro eaS8 heaS8 _ mC2 hmC2; apply pwp_localGet; apply pwp_localSet; apply pwp_nil; apply pwp_nil
-                simp only [setAt, show (5 == 9) = false from rfl, show (5 == 7) = false from rfl, show (5 == 11) = false from rfl, show (6 == 9) = false from rfl, show (6 == 7) = false from rfl, show (6 == 11) = false from rfl, hk5, hk6] at heaL0 heaS0 heaL8 heaS8
+                simp only [setAt, show (5 == 9) = false from rfl, show (5 == 7) = false from rfl, show (6 == 9) = false from rfl, show (6 == 7) = false from rfl, hc5, hc6] at heaL0 heaS0 heaL8 heaS8
                 have hL0 : eaL0 = defEqSlotAddr setIdx 0 := (effAddr_eq heaL0).trans (UInt32.add_zero _); have hS0 : eaS0 = defEqSlotAddr setIdx 1 := (effAddr_eq heaS0).trans (UInt32.add_zero _)
                 have hL8 : eaL8 = defEqSlotAddr setIdx 0 + 8 := effAddr_eq heaL8; have hS8 : eaS8 = defEqSlotAddr setIdx 1 + 8 := effAddr_eq heaS8; subst hL0 hS0 hL8 hS8
                 obtain ⟨hszC, hdisjC, hCC⟩ := defEqCache_copy_slot_preserves AW hEW.1.1 hsetLt hmC1 hmC2
                 let AC2 := ArenaValid.of_whnf_scratch_mod AW hszC (fun x hx => hdisjC x (fun hc => hx (defEqCacheRegion_sub_scratch hc))) (fun _ _ _ _ _ => rfl)
                 have hBC : Budget56Disjoint AC2 := budget56Disjoint_of_core_agree hEW.1.2 AC2 rfl rfl (fun a _ h2 => (hdisjC a (by unfold DefEqCacheRegion; omega)).symm)
-                exact hWrite4 AC2 ⟨⟨hCC AC2 rfl rfl, hBC⟩, rfl, fun _ h => ⟨h, rfl⟩⟩ 0 (by decide) _ (by simp [setAt, hk0]) (by simp [setAt, hk1]) (by simp [setAt, pk, ep]) (by simp [setAt, hk5]) (by simp [setAt])
-          · intro _; apply pwp_nil; apply pwp_localGet; apply pwp_nil; simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact ⟨Or.inl rfl, AW, res, hE0W, rfl, hresEq⟩
-        · intro hltF; simp only [hk11] at hltF; exfalso; revert hltF; decide
+                exact hWrite4 AC2 ⟨⟨hCC AC2 rfl rfl, hBC⟩, rfl, fun _ h => ⟨h, rfl⟩⟩ 0 (by decide) _ (by simp [setAt, hc0]) (by simp [setAt, hc1]) (by simp [setAt, hc11, pk, ep]) (by simp [setAt, hc5]) (by simp [setAt, hc11])
+          · intro _; apply pwp_nil; apply pwp_localGet; apply pwp_nil; rw [hc11]; exact ⟨Or.inl rfl, AW, res, hE0W, rfl, hresEq⟩
+        apply pwp_localGet; apply pwp_i32Const; apply pwp_i32LtS; apply pwp_ifElse
+        · intro _; apply pwp_globalGet; apply pwp_i32Const; apply pwp_i32Add; apply pwp_globalSet
+          let gInc := setAt gK 37 (gK 37 + 1)
+          let AInc := ArenaValid.of_budget56_g37_mod (g' := gInc) AK hEK.1.2 rfl (fun _ _ => rfl) (fun i hi => by dsimp only [gInc, setAt]; rw [beq_false_of_ne hi]; rfl)
+          have hIInc : DefEqCacheInv AInc := ⟨defEqCacheValid_of_disjoint_mod hEK.1.1 AInc rfl rfl rfl rfl (fun _ _ => rfl), budget56Disjoint_of_core_agree hEK.1.2 AInc rfl rfl (fun _ _ _ => rfl)⟩
+          apply pwp_localGet; apply pwp_localGet; apply pwp_localGet; rw [hk0, hk1, hk2]
+          refine pwp_call_of_decode_elim B.h202 (fun _ => decode_r2_is_def_eq_core) rfl (r2_is_def_eq_core_pwp B.toRealDefEqCoreBytecodeEnv C.hCore AInc hIInc ha0VK ha1VK) ?_
+          rintro stCore ⟨ACore, res, hECore, hstkC, hresSound⟩ rv hrv; rw [hstkC, show spec_202.numResults = 1 from rfl] at hrv; simp only [takeResults, Option.some.injEq] at hrv; subst hrv
+          apply pwp_localSet; apply pwp_globalGet; apply pwp_i32Const; apply pwp_i32Sub; apply pwp_globalSet; apply pwp_nil
+          let gDec := setAt stCore.globals 37 (stCore.globals 37 - 1)
+          have hgDec37 : gDec 37 = gK 37 := by
+            have h37 : stCore.globals 37 = gK 37 + 1 := hECore.2.1.trans rfl
+            change (if (37 == 37) = true then stCore.globals 37 - 1 else stCore.globals 37) = gK 37; simp only [beq_self_eq_true, ↓reduceIte, h37]; exact UInt32.eq_of_toBitVec_eq (by simp)
+          let ADec := ArenaValid.of_budget56_g37_mod (g' := gDec) ACore hECore.1.2 rfl (fun _ _ => rfl) (fun i hi => by dsimp only [gDec, setAt]; rw [beq_false_of_ne hi]; rfl)
+          have hIDec : DefEqCacheInv ADec := ⟨defEqCacheValid_of_disjoint_mod hECore.1.1 ADec rfl rfl rfl rfl (fun _ _ => rfl), budget56Disjoint_of_core_agree hECore.1.2 ADec rfl rfl (fun _ _ _ => rfl)⟩
+          exact hAfterCore ADec ⟨hIDec, hgDec37, hECore.2.2⟩ _ res (by simp [setAt, hk0]) (by simp [setAt, hk1]) (by simp [setAt, hk5]) (by simp [setAt, hk6]) (by simp [setAt]) hresSound
+        · intro hltF; apply pwp_nil; rw [hk11] at hltF
+          have hge0 : toInt32 r0 ≥ 0 := by
+            have h0 : toInt32 0 = 0 := rfl
+            have hnot : ¬ (toInt32 r0 < toInt32 0) := fun h => by have hd : decide (toInt32 r0 < toInt32 0) = true := decide_eq_true h; simp [hd, boolToU32] at hltF
+            omega
+          exact hAfterCore AK (defEqStateExt_refl AK hEK.1) lK r0 hk0 hk1 hk5 hk6 hk11 (hr0 hge0)
       apply pwp_i32Const; apply pwp_localSet; apply pwp_localGet; apply pwp_i32Eqz; apply pwp_globalGet; apply pwp_i32Eqz; apply pwp_i32And; apply pwp_ifElse
       · intro _; apply pwp_localGet; refine C.hRedexRoot A2 hE2.1 fun mR1 gR1 AR1 _ hER1 => ?_
         apply pwp_localGet; refine C.hRedexRoot AR1 hER1.1 fun mR2 gR2 AR2 _ hER2 => ?_; apply pwp_i32Or; apply pwp_ifElse
-        · intro _; apply pwp_localGet; apply pwp_localGet; apply pwp_i32Const; exact pwp_callIndirect_none B.hTab0
+        · intro _; apply pwp_localGet; apply pwp_localGet; apply pwp_i32Const
+          have hER12 := defEqStateExt_trans hER1 hER2; have ⟨ha0VR, _⟩ := hER12.2.2 a0 ha0V2; have ⟨ha1VR, _⟩ := hER12.2.2 a1 ha1V2
+          simp only [setAt, hs0, hs1, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+          refine C.hCore.hNbeTryDefEq AR2 hER2.1 ha0VR ha1VR fun mN gN AN rN hEN hrN => ?_
+          apply pwp_localSet; apply pwp_nil; apply pwp_nil
+          exact hAfterHook AN (defEqStateExt_trans hER12 hEN) _ rN (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt, hs2]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) (by simp [setAt, hs0, hs1]; exact hsl1Eq) (by simp [setAt]) (fun hge hnz => by rw [(hEN.2.2 a0 ha0VR).2, (hEN.2.2 a1 ha1VR).2]; exact hrN hge hnz)
         · intro _; apply pwp_nil; apply pwp_nil
-          exact hAfterHook AR2 (defEqStateExt_trans hER1 hER2) _ (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt, hs2]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) (by simp [setAt, hs0, hs1]; exact hsl1Eq) (by simp [setAt])
+          exact hAfterHook AR2 (defEqStateExt_trans hER1 hER2) _ 0xFFFFFFFF (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt, hs2]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) (by simp [setAt, hs0, hs1]; exact hsl1Eq) (by simp [setAt]) (fun hge => absurd hge (by decide))
       · intro _; apply pwp_nil
-        exact hAfterHook A2 (defEqStateExt_refl A2 hE2.1) _ (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt, hs2]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) (by simp [setAt, hs0, hs1]; exact hsl1Eq) (by simp [setAt])
+        exact hAfterHook A2 (defEqStateExt_refl A2 hE2.1) _ 0xFFFFFFFF (by simp [setAt, hs0]) (by simp [setAt, hs1]) (by simp [setAt, hs2]) (by simp [setAt, hs0, hs1]; exact hsl0Eq) (by simp [setAt, hs0, hs1]; exact hsl1Eq) (by simp [setAt]) (fun hge => absurd hge (by decide))
     dsimp only [body_r2_is_def_eq_cached, List.drop]; pwp_vcg
     · rename_i heq; rw [hl0, hl1] at heq; exact ⟨Or.inr rfl, AB, 1, hEB, rfl, fun _ => by rw [beq_iff_eq.mp heq]; exact Spec.IsDefEq.refl _⟩
     · exact ⟨Or.inr rfl, AB, 0, hEB, rfl, fun h => absurd rfl h⟩
@@ -507,7 +509,6 @@ theorem r2_is_def_eq_cached_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
         budget56Disjoint_of_core_agree hE1.1.2 AB rfl rfl (fun a h1 _ => (hdisj56 a (by omega)).symm)⟩
       apply pwp_nil; exact hAfterBudget AB (defEqStateExt_trans hE1 ⟨hIB, rfl, fun _ h => ⟨h, rfl⟩⟩) _ (by simp [setAt, initLocals]) (by simp [setAt, initLocals]) (by simp [setAt, initLocals])
   · intro _; apply pwp_nil; exact hAfterBudget A1 hE1 _ (by simp [setAt, initLocals]) (by simp [setAt, initLocals]) (by simp [setAt, initLocals])
-
 -- 5. Top-Level Contracts: `defEqCachedContract_of_bytecode`, `is_def_eq_sound`, `is_def_eq_types_sound`
 def RealDefEqCachedContract (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop :=
   (∀ spec, envM FuncId.r2_is_def_eq_cached = some spec → spec.numParams = 3 ∧ spec.numResults = 1) ∧

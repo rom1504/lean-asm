@@ -120,7 +120,7 @@ theorem isDefEq_delta_app_spine {env : VEnv} {lctx : VLctx}
 -- 3. Real-Bytecode `$whnf_eval` Inline Delta Unfolding (Step 6c)
 -- =============================================================================
 
-/-- Exact step 6c Wasm32 AST of `$whnf_eval` (`wat/02_reduce.wat`, lines 2232–2255):
+/-- Exact step 6c Wasm32 AST of `$whnf_eval` (`spec_183`, bytes `1267..1350`):
     inline delta unfolding for `Const` (`allow_delta ≠ 0 ∧ kind == 2 ∧ hints ≠ 0`). -/
 def whnfDeltaStepInstrs : List Instr := [
   .localGet 1,
@@ -134,7 +134,7 @@ def whnfDeltaStepInstrs : List Instr := [
       .localGet 10, .call FuncId.r2_expr_a,
       .call FuncId.red_match_nat_op,
       .call FuncId.r2_is_nat_ret_op,
-      .ifElse .empty [.i32Const 1, .globalSet 33, .br 4] []
+      .ifElse .empty [.i32Const 1, .globalSet 33, .br 5] []
     ] [],
     .localGet 16, .call FuncId.r2_decl_value,
     .localGet 16, .call FuncId.r2_decl_lparams_off,
@@ -143,9 +143,16 @@ def whnfDeltaStepInstrs : List Instr := [
     .call FuncId.r2_subst_levels, .localSet 10,
     .i32Const 1, .localSet 13,
     .i32Const 0x18, .call FuncId.stat_inc,
-    .br 1
+    .br 2
   ] []
 ]
+
+set_option maxRecDepth 16384 in
+/-- **100% Exact `rfl` Bytecode Slice Link**: `whnfDeltaStepInstrs` is verbatim
+    bytes `1267..1350` of `spec_183` (`$whnf_eval`). -/
+theorem decode_whnf_delta_step_slice :
+    Decode.decodePrefix (spec_183.rawBytes.drop 1267) 11 40 =
+      some (whnfDeltaStepInstrs, spec_183.rawBytes.drop 1350) := rfl
 
 /-- Environment & callee bundle for `$whnf_eval` step 6c delta unfolding. -/
 structure WhnfDeltaEnv (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop where
@@ -192,7 +199,7 @@ theorem whnf_delta_unfold_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     (hLen : ls.length = lp.length) :
     Wasm.Hoare.PWP envM whnfDeltaStepInstrs ⟨loc, g, m, []⟩
       (fun ctrl st' =>
-        ctrl = .br 0 ∧
+        ctrl = .br 1 ∧
         st'.locals 13 = 1 ∧
         ∃ (A' : ArenaValid st'.mem st'.globals env lctx),
           A'.exprValid (st'.locals 10) ∧
