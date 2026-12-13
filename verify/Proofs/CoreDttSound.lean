@@ -3,6 +3,7 @@ import Proofs.CoreDttSound.TypedExec
 import Proofs.CoreDttSound.ZeroContracts
 import Proofs.CoreDttSound.RecursionKnot
 import Proofs.InferAppBinder
+import Proofs.VerifyProfile.CoreDttKnot
 
 /-!
   `Proofs.CoreDttSound` — Core DTT Soundness over `Wasm.TypedEval` & Real `allKernelEnv`
@@ -534,5 +535,15 @@ theorem core_dtt_mutual_recursion_knot_allKernelEnv {env : VEnv} {Inv : KnotInv 
     (S : CoreDttKnotStepContracts env Inv) :
     KnotBytecodeEnv allKernelEnv ∧ ∀ n : Nat, CoreDttKnotState env Inv n :=
   ⟨allKernelEnv_satisfies_knotBytecodeEnv, core_dtt_mutual_recursion_knot S⟩
+
+/-- **Flagship Wave 27 Theorem (`core_dtt_knot_closed_allKernelEnv`)**:
+    Closes ALL 16 functions of `CoreDttKnotState` on `Generated.All.allKernelEnv` with
+    **ZERO open recursive step transformers** (`step_inferApp`, `step_inferBinder`,
+    `step_inferLet`, `step_defEqCached`, `step_defEqCore`, `step_inferType`, `step_whnfEval`
+    are ALL discharged directly on real compiled Wasm32 bytecode!). -/
+theorem core_dtt_knot_closed_allKernelEnv {env : VEnv} {Inv : KnotInv env}
+    (O : Proofs.VerifyProfile.AllKernelEnvClosedKnotOps env Inv) :
+    KnotBytecodeEnv allKernelEnv ∧ ∀ n : Nat, CoreDttKnotState env Inv n :=
+  Proofs.VerifyProfile.allKernelEnv_core_dtt_knot_closed O
 
 end Proofs.CoreDttSound

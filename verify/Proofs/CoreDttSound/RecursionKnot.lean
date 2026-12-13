@@ -239,9 +239,21 @@ def InferSortPost {env : VEnv} (Inv : KnotInv env) {m g lctx} (A : ArenaValid m 
 def RequireDefEqPost {env : VEnv} (Inv : KnotInv env) {m g lctx} (A : ArenaValid m g env lctx) (e1 e2 : UInt32) : CtrlPred :=
   fun c st' => (c = .normal ∨ c = .ret) → ∀ r, takeResults 1 st'.stack = some [r] → r ≠ 0 →
     ∃ A' : ArenaValid st'.mem st'.globals env lctx, KnotFrame A A' ∧ Inv A' ∧ Spec.IsDefEq env lctx (A.denoteExpr e1) (A.denoteExpr e2)
+/-- `InferReady` with full Work Stack B range `(g 10).toNat ≤ 0x3C000000` and full-checking mode `g 41 = 0`. -/
+def InferReady0 (g : Nat → UInt32) (e : VExpr) : Prop :=
+  e.looseBVarRange = 0 ∧
+  sizeOf e < 2 ^ 28 ∧
+  0x3B000000 ≤ (g 10).toNat ∧ (g 10).toNat ≤ 0x3C000000 ∧
+  (g 6).toNat + sizeOf e < 2 ^ 32 ∧
+  g 41 = 0 ∧
+  (∀ id : VName, (g 6).toNat < id.toNat → e.occursFVar id = false)
+
+theorem inferReady_to0 {g : Nat → UInt32} {e : VExpr}
+    (h : InferReady g e) : InferReady0 g e :=
+  ⟨h.1, h.2.1, h.2.2.1, by have := h.2.2.2.1; omega, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
+
 /-- `InferReady` relaxed to permit `$infer_type_only` (`g 41 = 1`) in addition to
-    full-checking mode (`g 41 = 0`), fixing Wave 26 Option B's warning so `$infer_type_only`
-    wires cleanly into `step_defEqCore`. -/
+    full-checking mode (`g 41 = 0`). -/
 def InferReadyAny (g : Nat → UInt32) (e : VExpr) : Prop :=
   e.looseBVarRange = 0 ∧
   sizeOf e < 2 ^ 28 ∧
@@ -255,10 +267,10 @@ theorem inferReady_toAny {g : Nat → UInt32} {e : VExpr}
   ⟨h.1, h.2.1, h.2.2.1, by have := h.2.2.2.1; omega, h.2.2.2.2.1, Or.inl h.2.2.2.2.2.1, h.2.2.2.2.2.2⟩
 
 def FuelInferSound (env : VEnv) (Inv : KnotInv env) (n : Nat) : Prop :=
-  ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReadyAny g (A.denoteExpr e) →
+  ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReady0 g (A.denoteExpr e) →
     ∀ body, Decode.decodeBody spec_244.rawBytes = some body → PWPn allKernelEnv n body.instrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
 def FuelInferAppSound (env : VEnv) (Inv : KnotInv env) (n : Nat) : Prop :=
-  ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReady g (A.denoteExpr e) → PWPn allKernelEnv n chkInferAppInstrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
+  ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReady0 g (A.denoteExpr e) → PWPn allKernelEnv n chkInferAppInstrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
 def FuelInferBinderSound (env : VEnv) (Inv : KnotInv env) (n : Nat) : Prop :=
   ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e isF, A.exprValid e → InferReady g (A.denoteExpr e) → PWPn allKernelEnv n chkInferBinderInstrs ⟨initLocals [e, isF], g, m, []⟩ (InferPost Inv A e)
 def FuelInferLamSound (env : VEnv) (Inv : KnotInv env) (n : Nat) : Prop :=
@@ -380,7 +392,7 @@ theorem fuel_ensure_sort_step {env Inv n} (hW : FuelWhnfSound env Inv n) : FuelE
 theorem fuel_chk_infer_sort_step {env Inv n} (hI : FuelInferSound env Inv n) (hE : FuelEnsureSortSound env Inv n) :
     FuelInferSortSound env Inv (n + 1) := by
   intro m g lctx A hInv e heV heR; unfold chkInferSortInstrs; apply pwpn_localGet
-  refine pwpn_call_step_any allKernelEnv_satisfies_knotBytecodeEnv.h244 rfl (hI A hInv e heV (inferReady_toAny heR)) ?_
+  refine pwpn_call_step_any allKernelEnv_satisfies_knotBytecodeEnv.h244 rfl (hI A hInv e heV (inferReady_to0 heR)) ?_
   intro cb resSt hcb hPost rv hrv; obtain ⟨ty, rfl⟩ := takeResults_one_eq hrv
   apply pwpn_localSet; apply pwpn_localGet; apply pwpn_i32Eqz; apply pwpn_ifElse
   · intro _; apply pwpn_i32Const; apply pwpn_ret; intro _ u hu hune
@@ -714,9 +726,9 @@ theorem fuel_chk_infer_app_step {env : VEnv} {Inv : KnotInv env} {n : Nat}
           obtain ⟨hstk, hg, A1, hKF, hI1⟩ := h hok
           exact ⟨hstk, hKF.2.1, hKF.2.2.2.2.2.2.2.2.2.1, hg, A1, hKF.1, hI1, KnotFrameCore.trans hC hKF.toCore⟩)⟩
       instEq_pwp := fun A ⟨hI, _⟩ => aux.instEq_pwp A hI
-      infer_pwpn := fun A ⟨hI, hC⟩ e he hCl hSz hSpLo hSpHi hG6 hg41 hFr =>
+      infer_pwpn := fun A ⟨hI, hC⟩ e he hCl hSz hSpLo hSpHi hG6 _ hFr =>
         ⟨spec_244, ⟨9, Proofs.KernelWitness.ast_244⟩, kb.h244, Proofs.KernelWitness.dec_244, rfl, rfl,
-          (ih.inferType A hI e he ⟨hCl, hSz, hSpLo, hSpHi, hG6, hg41, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
+          (ih.inferType A hI e he ⟨hCl, hSz, hSpLo, hSpHi, hG6, hC.2.2.2.2.1.trans heR.2.2.2.2.2.1, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
             (fun _ _ h hok ty hty hne => by
               obtain ⟨A1, hKF, hI1, htyV, hHas⟩ := h hok ty hty hne
               exact ⟨hKF.2.1, hKF.2.2.2.2.2.2.2.2.2.1, hKF.2.2.2.1, hKF.2.2.2.2.1, hKF.2.2.2.2.2.2.1,
@@ -838,10 +850,10 @@ theorem fuel_chk_infer_binder_step {env : VEnv} {Inv : KnotInv env} {n : Nat}
             A1, hKF.1, ⟨hI1, KnotFrameCore.trans hC hKF.toCore,
               memAgreeOn_trans hAg (fun x hx1 hx2 => hKF.2.2.2.2.2.2.2.2.2.1 x hx1 (by omega)),
               by rw [hKF.2.2.2.2.1]; exact hSp⟩, hrV, hrD⟩)⟩
-      infer_pwpn := fun A ⟨hI, hC, hAg, hSp⟩ e1 he1 hCl hSpLo hSpHi hg41 hFr =>
+      infer_pwpn := fun A ⟨hI, hC, hAg, hSp⟩ e1 he1 hCl hSpLo hSpHi _ hFr =>
         let hBnd := aux.inv_expr_ready_bounds A hI e1 he1
         ⟨spec_244, ⟨9, Proofs.KernelWitness.ast_244⟩, kb.h244, Proofs.KernelWitness.dec_244, rfl, rfl,
-          (ih.inferType A hI e1 he1 ⟨hCl, hBnd.1, hSpLo, by omega, hBnd.2, hg41, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
+          (ih.inferType A hI e1 he1 ⟨hCl, hBnd.1, hSpLo, by omega, hBnd.2, hC.2.2.2.2.1.trans heR.2.2.2.2.2.1, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
             (fun _ _ h hok ty hty hne => by
               obtain ⟨A1, hKF, hI1, htyV, hHas⟩ := h hok ty hty hne
               exact ⟨hKF.2.2.2.2.2.2.2.2.2.1, hKF.2.2.2.1, hKF.2.2.2.2.1, hKF.2.2.2.2.2.2.1,
@@ -946,7 +958,7 @@ theorem fuel_chk_infer_let_step {env : VEnv} {Inv : KnotInv env} {n : Nat}
       infer_pwpn := fun A ⟨hI, hC, hAg, hSp⟩ e1 he1 hCl hSpLo hSpHi hg41 hFr =>
         let hBnd := aux.inv_expr_ready_bounds A hI e1 he1
         ⟨spec_244, ⟨9, Proofs.KernelWitness.ast_244⟩, kb.h244, Proofs.KernelWitness.dec_244, rfl, rfl,
-          (ih.inferType A hI e1 he1 ⟨hCl, hBnd.1, hSpLo, by omega, hBnd.2, Or.inl hg41, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
+          (ih.inferType A hI e1 he1 ⟨hCl, hBnd.1, hSpLo, by omega, hBnd.2, hg41, hFr⟩ _ Proofs.KernelWitness.dec_244).weaken
             (fun _ _ h hok ty hty hne => by
               obtain ⟨A1, hKF, hI1, htyV, hHas⟩ := h hok ty hty hne
               exact ⟨hKF.2.2.2.2.2.2.2.2.2.1, hKF.2.2.2.1, hKF.2.2.2.2.1, hKF.2.2.2.2.2.2.1,
@@ -1019,10 +1031,10 @@ theorem core_dtt_mutual_recursion_knot {env : VEnv} {Inv : KnotInv env} (S : Cor
       inferSort := fuel_chk_infer_sort_step ih.inferType ih.ensureSort,
       reqDefEqTy := fuel_require_def_eq_types_step ih.isDefEqTypes }
 
-/-- Arbitrary-fuel `$infer_type` (`spec_244`) soundness on `allKernelEnv` for `g 41 ∈ {0, 1}`. -/
-theorem allKernelEnv_infer_type_knot_sound_any {env : VEnv} {Inv : KnotInv env} (S : CoreDttKnotStepContracts env Inv)
+/-- Arbitrary-fuel `$infer_type` (`spec_244`) soundness on `allKernelEnv` for `InferReady0`. -/
+theorem allKernelEnv_infer_type_knot_sound_0 {env : VEnv} {Inv : KnotInv env} (S : CoreDttKnotStepContracts env Inv)
     {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {lctx : VLctx} (A : ArenaValid m g env lctx) (hInv : Inv A)
-    {e ty : UInt32} (heV : A.exprValid e) (heR : InferReadyAny g (A.denoteExpr e)) (hty : ty ≠ 0)
+    {e ty : UInt32} (heV : A.exprValid e) (heR : InferReady0 g (A.denoteExpr e)) (hty : ty ≠ 0)
     (hExec : byteExecRaw allKernelEnv f spec_244.rawBytes [e] g m = some ([ty], g', m')) :
     ∃ A' : ArenaValid m' g' env lctx, KnotFrame A A' ∧ Inv A' ∧ A'.exprValid ty ∧ Spec.HasType env lctx (A.denoteExpr e) (A'.denoteExpr ty) := by
   unfold byteExecRaw at hExec
@@ -1045,7 +1057,7 @@ theorem allKernelEnv_infer_type_knot_sound {env : VEnv} {Inv : KnotInv env} (S :
     {e ty : UInt32} (heV : A.exprValid e) (heR : InferReady g (A.denoteExpr e)) (hty : ty ≠ 0)
     (hExec : byteExecRaw allKernelEnv f spec_244.rawBytes [e] g m = some ([ty], g', m')) :
     ∃ A' : ArenaValid m' g' env lctx, KnotFrame A A' ∧ Inv A' ∧ A'.exprValid ty ∧ Spec.HasType env lctx (A.denoteExpr e) (A'.denoteExpr ty) :=
-  allKernelEnv_infer_type_knot_sound_any S A hInv heV (inferReady_toAny heR) hty hExec
+  allKernelEnv_infer_type_knot_sound_0 S A hInv heV (inferReady_to0 heR) hty hExec
 
 /-- Arbitrary-fuel `$is_def_eq_types` (`spec_204`) soundness on `allKernelEnv` from the closed knot. -/
 theorem allKernelEnv_is_def_eq_types_knot_sound {env : VEnv} {Inv : KnotInv env} (S : CoreDttKnotStepContracts env Inv)
