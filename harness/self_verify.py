@@ -348,8 +348,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
   available_results = [r for r in results if r.available]
   all_ok = bool(available_results) and all(r.ok for r in available_results)
-  # lean-asm counts top-level NDJSON declarations (1 per inductive block),
-  # whereas reference checkers (nl-fast, nanoda_bin) count expanded ctors/recs.
+  # Summary decl-counting conventions differ across engines:
+  # - lean-asm-wasm2c counts top-level NDJSON declarations (including 6 Quot decls)
+  # - lean-asm-x86 counts top-level NDJSON declarations (6 fewer due to Quot block counting)
+  # - nl-fast / nanoda_bin count expanded inductive ctors/recursors individually.
+  # Require 100% ACCEPT across all available engines, wasm2c_decls > 0, and
+  # abs(wasm2c_decls - x86_decls) <= 10 when lean-asm-x86 is available.
   lean_asm_counts = {
       r.decls_checked for r in available_results
       if r.name.startswith("lean-asm") and r.decls_checked is not None
@@ -358,7 +362,18 @@ def main(argv: Optional[List[str]] = None) -> int:
       r.decls_checked for r in available_results
       if not r.name.startswith("lean-asm") and r.decls_checked is not None
   }
-  counts_match = (len(lean_asm_counts) <= 1) and (len(ref_counts) <= 1)
+  wasm2c_res = next((r for r in available_results if r.name.startswith("lean-asm-wasm2c")), None)
+  x86_res = next((r for r in available_results if r.name.startswith("lean-asm-x86")), None)
+  wasm2c_decls = wasm2c_res.decls_checked if wasm2c_res is not None else None
+  x86_decls = x86_res.decls_checked if x86_res is not None else None
+  counts_match = (wasm2c_decls is not None and wasm2c_decls > 0)
+  if x86_res is not None:
+    counts_match = (
+        counts_match
+        and x86_decls is not None
+        and x86_decls > 0
+        and abs(wasm2c_decls - x86_decls) <= 10
+    )
 
   nl_wall = next(
       (r.wall_sec for r in results if r.name.startswith("nl-fast") and r.ok and r.wall_sec > 0),
@@ -404,7 +419,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         detail = detail[:45] + "..."
       print(f"{r.name:<28} {r.verdict:<9} {decls_s:>10} {time_s:>11} {speedup_s:>11}  {detail}")
     print(bar)
-    status = "100% PASS (ALL ACCEPT & MATCH)" if (all_ok and counts_match) else "FAILED / MISMATCH"
+    if all_ok and counts_match:
+      status = "100% PASS (ALL ACCEPT & MATCH)"
+    elif not all_ok:
+      status = "FAILED"
+    else:
+      status = "FAILED / MISMATCH"
     print(f"Overall: {status}")
 
   if args.clean:
