@@ -1,22 +1,45 @@
 import Proofs.Completeness.DeclComplete
+import Proofs.Completeness.LetComplete
+import Proofs.Completeness.AppComplete
+import Proofs.Completeness.BinderComplete
 import Proofs.KernelWitness.WitnessAsts
 import Generated.AllKernelBytes
 
 /-!
-  `Proofs.Completeness.AuditDischarge` — Wave 26 Real-Bytecode Discharges on
+  `Proofs.Completeness.AuditDischarge` — Wave 26–27 Real-Bytecode Discharges on
   `Generated.All.allKernelEnv` & Candid `C1` Audit.
 
-  **Wave 26 Status of `C1` (`TypingCompletenessContractsMono` over size-indexed `VExpr → Nat`)**:
+  **Wave 27 Status of `C1` (`TypingCompletenessContractsMono` over size-indexed `VExpr → Nat`)**:
   1. **Size-Indexed Budgets**: `TypingCompletenessContractsMono envM (lStep eStep : VExpr → Nat)`
      eliminates Option B's constant-budget vacuity warning while keeping legacy wrappers 100% green.
   2. **`declAllocSpec`**: DISCHARGED on `allKernelEnv` & `verticalEnv`.
   3. **`ensureSortComplete`**: DISCHARGED for `$ensure_sort` over `ArenaMono` + `ArenaBudget`,
      and ZERO-CONTRACT DISCHARGED on syntactic `.sort u` (`ensureSortComplete_sort_mono_allKernelEnv`).
      Open: `$whnf` completeness on non-syntactic Core DTT terms def-eq to `.sort u`.
-  4. **`inferTypeComplete`**: DISCHARGED on `allKernelEnv` for cache-hit (`tag ≥ 2`), `FVar` (`tag = 1`),
-     cache-miss `Sort` (`tag = 2`, L1 hit), cache-miss `Const` (`tag = 3`, mono & no-lp poly),
-     `MData` (`tag = 11` structural step), and `App`/`Lam`/`ForallE` dispatch+epilogue (in `Proofs.Completeness`).
-     Open: `$chk_infer_app`/`$chk_infer_binder` bodies, `$expr_mk_sort` L1 miss, poly `Const` with lp, `LetE`.
+  4. **`inferTypeComplete`**: DISCHARGED on `allKernelEnv` (real Wasm32 bytecode, zero synthetic stubs):
+     - Cache-hit (`tag ≥ 2`, `inferTypeComplete_cache_hit_mono_allKernelEnv`) & `FVar` (`tag = 1`).
+     - Cache-miss `Sort` (`tag = 2`): L1 hit (`inferTypeComplete_sort_miss_mono_allKernelEnv`) AND
+       **`$expr_mk_sort` (`spec_66`) L1-miss allocation** (`expr_mk_sort_miss_complete_allKernelEnv`
+       in `SortMissComplete.lean`, consuming 1 expr from `ArenaBudget` and extending `CompleteState`).
+     - Cache-miss `Const` (`tag = 3`): mono & no-lp poly (`inferTypeComplete_const_miss_mono_allKernelEnv`)
+       AND **polymorphic `Const` with level params** (`$r2_subst_levels` `r2_subst_levels_poly_triple`
+       + `$expr_subst_levels` `Sort` branch `expr_subst_levels_sort_complete_allKernelEnv` in `PolyConstComplete.lean`).
+     - `MData` (`tag = 11` structural step).
+     - **`App` (`tag = 4`)**: `$infer_type` dispatch+epilogue AND full 847-byte **`$chk_infer_app` (`spec_234`)
+       body completeness** (`chk_infer_app_body_complete_allKernelEnv` in `AppComplete.lean`, covering
+       both syntactic `ForallE` and `$whnf` paths).
+     - **`Lam` (`tag = 5`) & `ForallE` (`tag = 6`)**: `$infer_type` dispatch+epilogue AND full 479-byte
+       **`$chk_infer_binder` (`spec_240`) body completeness** (`chk_infer_binder_body_complete_allKernelEnv`
+       in `BinderComplete.lean`, covering both `Lam` and `ForallE` down/up loops).
+     - **`LetE` (`tag = 7`)**: full 403-byte **`$chk_infer_let` (`spec_243`) body completeness**
+       (`chk_infer_let_body_complete_allKernelEnv` in `LetComplete.lean`, covering both no-fvar early exit
+       and `expr_abstract1` + `expr_instantiate1` up-loop).
+     Open:
+     - General non-`Sort` branches of `$expr_subst_levels` (`Const`/`App`/`Lam`/`ForallE`/`LetE`) and `$level_subst`.
+     - Multi-arg `App` spines (`n > 1`), nested `Lam`/`ForallE`/`LetE` spines (`n > 1`), and `App`/`Lam` arg fast paths.
+     - Recursive `$whnf`, `$is_def_eq_types`, `$r2_inst_rev_closed`/`$r2_abstract_range`/`$expr_mk_*` completeness
+       discharges (currently taken as structured recursive callee contracts over `ArenaBudget` + `ArenaMono`).
+     - `LitNat`/`LitStr`/`Proj` branches of `$infer_type`.
   5. **`verifyPairComplete`**: PARTIALLY DISCHARGED on non-`(Lam, ForallE)` pairs on `allKernelEnv`.
      Open: fused `(Lam, ForallE)` loop, `$is_def_eq_types`, general `$infer_type`/`$whnf`.
 -/
