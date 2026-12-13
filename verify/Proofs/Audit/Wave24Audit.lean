@@ -309,17 +309,14 @@ set_option maxRecDepth 8192 in
 private theorem decode_spec_205_real :
     Decode.decodeBody spec_205.rawBytes = some body_r2_is_def_eq_cached := rfl
 
-set_option maxRecDepth 8192 in
-/-- **FINDING 3 (CRITICAL — SYNTHETIC STUB IN `CheckAxioms.lean:167–168`)**:
-    `DefEqCachedBytecodeEnv allKernelEnv` is **UNSATISFIABLE**: `h205` demands that
-    `spec_205` decode to the synthetic 17-instruction `r2IsDefEqCachedStructInstrs`,
-    which does NOT match the real extracted `body_r2_is_def_eq_cached`! -/
-theorem not_defEqCachedBytecodeEnv_allKernelEnv : ¬ DefEqCachedBytecodeEnv allKernelEnv := by
-  intro H
-  have h205 : allKernelEnv FuncId.r2_is_def_eq_cached = some spec_205 := rfl
-  have ⟨_, _, hEq⟩ := H.h205 spec_205 body_r2_is_def_eq_cached h205 decode_spec_205_real
-  have hLen := congrArg List.length hEq
-  exact absurd hLen (by decide)
+/-- **FINDING 3 (RESOLVED IN WAVE 25 TRACK 2)**:
+    The synthetic `DefEqCachedBytecodeEnv` stubs (`r2IsDefEqCoreStructInstrs` /
+    `r2IsDefEqCachedStructInstrs`) were deleted in Wave 25 Track 2 and replaced by
+    `RealDefEqCoreBytecodeEnv` / `RealDefEqCachedBytecodeEnv`, which are mechanically
+    satisfied on `Generated.All.allKernelEnv` with zero axioms! -/
+theorem realDefEqCachedBytecodeEnv_satisfiable_allKernelEnv :
+    RealDefEqCachedBytecodeEnv allKernelEnv :=
+  allKernelEnv_satisfies_realDefEqCachedBytecodeEnv
 
 set_option maxRecDepth 8192 in
 /-- **FINDING 4 (CRITICAL — UNSATISFIABLE `AppOps` IN `CheckAxioms.lean:161`)**:

@@ -46,6 +46,7 @@ import Proofs.Completeness
 import Proofs.E4InductQuot
 import Proofs.NdjsonEntry
 import Proofs.VCGDemo
+import Proofs.Audit.Wave24Audit
 
 /-!
   `Verify` — Top-level entry point for the `lean-asm` Formal Verification Suite.
