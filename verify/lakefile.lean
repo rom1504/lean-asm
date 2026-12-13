@@ -34,3 +34,6 @@ lean_lib VerticalSoundnessF3 where
 
 lean_lib Proofs where
   globs := #[.submodules `Proofs]
+
+lean_lib WasmToX86 where
+  globs := #[.andSubmodules `WasmToX86]
