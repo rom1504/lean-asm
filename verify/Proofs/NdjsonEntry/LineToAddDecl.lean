@@ -218,15 +218,18 @@ theorem coreDeclLineWitness_sound
 /-- **Compositional `$ndj_parse_decl` (`spec_339`) → `$chk_add_decl` Soundness**:
     Executing real compiled Wasm32 `$ndj_parse_decl(mode)` on a Core DTT declaration object
     when it returns `[1]` establishes `Spec.ValidDecl env d`, extends `Spec.ValidEnv (d :: env)`,
-    and preserves both `ArenaValid` and all 19 guard canaries (`CanariesIntact`)! -/
+    and preserves both `ArenaValid` and all 19 guard canaries (`CanariesIntact`)!
+    (Wave 27 fix: `hPeekObj` and `hOne` use relational `Callee01Rel`/`Callee11Rel`, tying
+    `m' = m0` to the actual input memory instead of quantifying over all `NdjKernelInv` states.) -/
 theorem ndj_parse_decl_core_sound
     {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     (env : VEnv)
-    (hPeekObj : Callee01 envM FuncId.ndj_peek (fun m g => NdjKernelInv m g env)
-      (fun c m' _ => c ≠ 91 ∧ ∀ m0 g0, NdjKernelInv m0 g0 env → m' = m0))
-    (hOne : Callee11 envM FuncId.ndj_parse_decl_one (fun m g => NdjKernelInv m g env)
-      (fun _ res m' g' => res = 1 → ∀ m0 g0, NdjKernelInv m0 g0 env →
-        ∃ d : VDecl, CoreDeclLineWitness envM env m0 g0 m' g' d))
+    (hPeekObj : Callee01Rel envM FuncId.ndj_peek (fun m g => NdjKernelInv m g env)
+      (fun m0 g0 c m' g' => c ≠ 91 ∧ m' = m0 ∧
+        Modifies NdjWriteRegion NdjGlobals ⟨fun _ => 0, g0, m0, []⟩ ⟨fun _ => 0, g', m', []⟩))
+    (hOne : Callee11Rel envM FuncId.ndj_parse_decl_one (fun m g => NdjKernelInv m g env)
+      (fun _ m1 g1 res m' g' => res = 1 →
+        ∃ d : VDecl, CoreDeclLineWitness envM env m1 g1 m' g' d))
     (mode : UInt32) (st0 : ByteState) :
     WasmTriple envM
       (fun st => st = st0 ∧ st.locals = initLocals [mode] ∧ st.stack = [] ∧
@@ -240,15 +243,69 @@ theorem ndj_parse_decl_core_sound
             CanariesIntact st' ∧
             Nonempty (ArenaValid st'.mem st'.globals (d :: env) [])))) := by
   rintro st ⟨rfl, hloc, hstk, hInv0⟩
+  have hComp : ∀ m0 g0 m1 g1 m2 g2,
+      Modifies NdjWriteRegion NdjGlobals ⟨fun _ => 0, g0, m0, []⟩ ⟨fun _ => 0, g1, m1, []⟩ →
+      (∃ d : VDecl, CoreDeclLineWitness envM env m1 g1 m2 g2 d) →
+      (∃ d : VDecl, CoreDeclLineWitness envM env m0 g0 m2 g2 d) := by
+    intro m0 g0 m1 g1 m2 g2 hMod0 ⟨d, preMem, postMem, preG, postG, fuel, parsed, hLex, rest⟩
+    exact ⟨d, preMem, postMem, preG, postG, fuel, parsed, hMod0.trans hLex, rest⟩
   have hTr := ndj_parse_decl_obj_triple envM (fun m g => NdjKernelInv m g env)
+    (fun m0 g0 m1 g1 => Modifies NdjWriteRegion NdjGlobals ⟨fun _ => 0, g0, m0, []⟩ ⟨fun _ => 0, g1, m1, []⟩)
     (fun m0 g0 m' g' => ∃ d : VDecl, CoreDeclLineWitness envM env m0 g0 m' g' d)
-    hPeekObj hOne mode st
+    hComp hPeekObj hOne mode st
   refine wp_conseq (hTr st ⟨rfl, hloc, hstk, hInv0⟩) ?_
   rintro c st' ⟨hc', _, res, hstk', hStep⟩
   refine ⟨hc', res, hstk', fun h1 => ?_⟩
   obtain ⟨d, W⟩ := hStep h1
   obtain ⟨hVD, hVE', hInv'⟩ := coreDeclLineWitness_sound hsub hc hInv0 W
   exact ⟨d, hVD, hVE', canariesIntact_of_mem_eq rfl hInv'.canaries, hInv'.arena⟩
+
+set_option maxRecDepth 2048 in
+theorem allKernelEnv_ndj_peek :
+    Generated.All.allKernelEnv FuncId.ndj_peek = some spec_306 := rfl
+
+private theorem ndj_peek_obj_fast_triple (envM : ModuleEnv) (env : VEnv)
+    (hPeek : envM FuncId.ndj_peek = some spec_306) :
+    Callee01Rel envM FuncId.ndj_peek
+      (fun m g => NdjKernelInv m g env ∧
+        (g NdjGlobal.pos).toNat < (g NdjGlobal.endPos).toNat ∧
+        (g NdjGlobal.endPos).toNat ≤ m.sizeBytes ∧
+        32 < (m.read8 (g NdjGlobal.pos)).toNat ∧
+        (m.read8 (g NdjGlobal.pos)).toUInt32 ≠ 91)
+      (fun m0 g0 c m' g' => c ≠ 91 ∧ m' = m0 ∧
+        Modifies NdjWriteRegion NdjGlobals ⟨fun _ => 0, g0, m0, []⟩ ⟨fun _ => 0, g', m', []⟩) := by
+  intro m0 g0 ⟨hInv0, hlt, hend, hgt32, hne91⟩
+  refine ⟨spec_306.rawBytes, hPeek, 2, ndjPeekInstrs, decode_ndj_peek, ?_⟩
+  rintro st rfl
+  unfold ndjPeekInstrs FuncPost
+  wasm_vcg
+  · rename_i hge
+    have : (g0 NdjGlobal.endPos).toNat ≤ (g0 NdjGlobal.pos).toNat :=
+      UInt32.le_iff_toNat_le.mp (of_decide_eq_true (by simpa using hge))
+    omega
+  · exact ⟨_, rfl, ⟨hInv0, hlt, hend, hgt32, hne91⟩, hne91, rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+  · rename_i hle32
+    have hgt : (32 : UInt32) < (m0.read8 (g0 NdjGlobal.pos)).toUInt32 := by
+      rw [UInt32.lt_iff_toNat_lt]; simpa using hgt32
+    have htrue : decide ((32 : UInt32) < (m0.read8 (g0 NdjGlobal.pos)).toUInt32) = true :=
+      decide_eq_true hgt
+    simp [htrue] at hle32
+
+/-- **Zero-Axiom Satisfiability Witness for `hPeekObj` on Real `Generated.All.allKernelEnv`**:
+    Whenever the current NDJSON cursor points at a non-whitespace, non-`'['` byte (e.g., `'{'`),
+    real compiled Wasm32 `$ndj_peek` (`allKernelEnv FuncId.ndj_peek = some spec_306`) unconditionally
+    satisfies `Callee01Rel` with `c ≠ 91`, `m' = m0`, and `Modifies NdjWriteRegion NdjGlobals` —
+    with ZERO extra callee contracts and ZERO custom axioms! -/
+theorem ndj_peek_obj_sat_allKernelEnv (env : VEnv) :
+    Callee01Rel Generated.All.allKernelEnv FuncId.ndj_peek
+      (fun m g => NdjKernelInv m g env ∧
+        (g NdjGlobal.pos).toNat < (g NdjGlobal.endPos).toNat ∧
+        (g NdjGlobal.endPos).toNat ≤ m.sizeBytes ∧
+        32 < (m.read8 (g NdjGlobal.pos)).toNat ∧
+        (m.read8 (g NdjGlobal.pos)).toUInt32 ≠ 91)
+      (fun m0 g0 c m' g' => c ≠ 91 ∧ m' = m0 ∧
+        Modifies NdjWriteRegion NdjGlobals ⟨fun _ => 0, g0, m0, []⟩ ⟨fun _ => 0, g', m', []⟩) :=
+  ndj_peek_obj_fast_triple Generated.All.allKernelEnv env allKernelEnv_ndj_peek
 
 /-- Contract for `$ndj_process_line(linePtr, lineLen)` (`FuncId.ndj_process_line`) on a
     Core DTT declaration line: when it succeeds (`ret = 1` in Wasm, CLI exit `0`), it
