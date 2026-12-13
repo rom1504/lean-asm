@@ -1936,16 +1936,20 @@
     (local $eoff i32)
     (i32.store (i32.const 0x14) (i32.add (i32.load (i32.const 0x14)) (i32.const 1)))
     (local.set $res (global.get $g_expr_cnt))
-    (if (i32.eq (local.get $res) (i32.const 0x015FFFF0))
-      (then (local.set $res (i32.const 0x02140000)))
-      (else
-        (if (i32.eq (local.get $res) (i32.const 0x026BFFF0))
-          (then (local.set $res (i32.const 0x02E00000)))
+    (if (i32.ge_u (local.get $res) (i32.const 0x015FFFF0))
+      (then
+        (if (i32.eq (local.get $res) (i32.const 0x015FFFF0))
+          (then (local.set $res (i32.const 0x02140000)))
           (else
-            (if (i32.ge_u (local.get $res) (i32.const 0x03CBFFF0))
-              (then
-                (call $set_error (i32.const 1) (local.get $res) (i32.const 4))
-                (return (i32.const 0))
+            (if (i32.eq (local.get $res) (i32.const 0x026BFFF0))
+              (then (local.set $res (i32.const 0x02E00000)))
+              (else
+                (if (i32.ge_u (local.get $res) (i32.const 0x03CBFFF0))
+                  (then
+                    (call $set_error (i32.const 1) (local.get $res) (i32.const 4))
+                    (return (i32.const 0))
+                  )
+                )
               )
             )
           )
@@ -2122,10 +2126,11 @@
         (if (i32.eqz (local.get $res)) (then (return (i32.const 0))))
         (local.set $o1 (i32.sub (global.get $g_expr_cnt) (local.get $mark)))
         (if (i32.and
-              (i32.ge_u (i32.shl (local.get $o1) (i32.const 1)) (local.get $mask))
+              (i32.ge_u (i32.add (local.get $o1) (i32.shr_u (local.get $o1) (i32.const 1))) (local.get $mask))
               (i32.lt_u (local.get $mask) (i32.const 0x1FFFFF)))
           (then
-            (if (i32.ge_u (i32.shl (call $expr_span_count (local.get $mark) (global.get $g_expr_cnt)) (i32.const 1)) (local.get $mask))
+            (local.set $o2 (call $expr_span_count (local.get $mark) (global.get $g_expr_cnt)))
+            (if (i32.ge_u (i32.add (local.get $o2) (i32.shr_u (local.get $o2) (i32.const 1))) (local.get $mask))
               (then (call $rehash_trans_ht))
               (else (i32.store offset=0x35400000 (local.get $ht_off) (i32.or (local.get $htag) (local.get $res))))
             )

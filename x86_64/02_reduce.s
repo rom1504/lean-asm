@@ -994,6 +994,78 @@ whnf_impl:
     add     rsp, 256
     jmp     .Lw_loop
 .Lw_lam_call_inst:
+    # Spine-Fused Beta Reduction: if body is App(...), peel outer App spine directly onto WORK_STACK_A
+    # without allocating dead intermediate App nodes in EXPR_ARENA / TRANS_APP_HT!
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    jne     .Lw_lam_call_inst_plain
+    mov     ebx, edx                            # ebx = k (1..64)
+    mov     r13d, [rip + g_sp_a]                # r13d = sp_a
+    mov     eax, [rip + g_sl_epoch]
+    inc     eax
+    cmp     eax, 2
+    jae     .Lw_lam_ep_ok
+    mov     eax, 2
+.Lw_lam_ep_ok:
+    mov     [rip + g_sl_epoch], eax
+.Lw_lam_spine_lp:
+    cmp     r13d, WORK_STACK_A_MAX
+    jae     .Lw_lam_stack_oom
+    mov     edi, [r15 + r8 + EXPR_ARENA + 8]    # arg
+    mov     r12d, [r15 + r8 + EXPR_ARENA + 4]   # fn
+    mov     r9d, edi
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA + 2], 0
+    je      .Lw_lam_sp_push
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lw_lam_sp_inst
+    mov     eax, [r15 + r9 + EXPR_ARENA + 4]
+    cmp     eax, ebx
+    jae     .Lw_lam_sp_inst
+    mov     ecx, ebx
+    dec     ecx
+    sub     ecx, eax
+    mov     edi, [rsp + rcx * 4]
+    jmp     .Lw_lam_sp_push
+.Lw_lam_sp_inst:
+    mov     rsi, rsp
+    mov     edx, ebx
+    xor     ecx, ecx
+    call    expr_inst_rev_rec
+    mov     edi, eax
+.Lw_lam_sp_push:
+    mov     [r15 + r13], edi
+    add     r13d, 4
+    mov     r8, r12
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_APP
+    je      .Lw_lam_spine_lp
+    mov     [rip + g_sp_a], r13d
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA + 2], 0
+    je      .Lw_lam_done_fast
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_BVAR
+    jne     .Lw_lam_sp_head_inst
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    cmp     eax, ebx
+    jae     .Lw_lam_sp_head_inst
+    mov     ecx, ebx
+    dec     ecx
+    sub     ecx, eax
+    mov     r12d, [rsp + rcx * 4]
+    jmp     .Lw_lam_done_fast
+.Lw_lam_sp_head_inst:
+    mov     edi, r12d
+    mov     rsi, rsp
+    mov     edx, ebx
+    xor     ecx, ecx
+    call    expr_inst_rev_rec
+    add     rsp, 256
+    mov     r12d, eax
+    jmp     .Lw_loop
+.Lw_lam_stack_oom:
+    mov     [rip + g_sp_a], r13d
+    add     rsp, 256
+    jmp     .Lw_stack_oom
+.Lw_lam_call_inst_plain:
     mov     edi, r12d
     mov     rsi, rsp
     # edx = k >= 1
@@ -1004,11 +1076,13 @@ whnf_impl:
 
 .Lw_let:
     mov     rdi, [rip + g_expr_cold]
-    mov     edi, [rdi + r8]                     # body
-    mov     esi, [r15 + r8 + EXPR_ARENA + 12]   # val
-    call    expr_instantiate1
-    mov     r12d, eax
-    jmp     .Lw_loop
+    mov     r12d, [rdi + r8]                    # body
+    mov     eax, [r15 + r8 + EXPR_ARENA + 12]   # val
+    sub     rsp, 256
+    mov     [rsp], eax                          # args[0] = val
+    mov     edx, 1                              # k = 1
+    mov     ecx, [rip + g_sp_a]
+    jmp     .Lw_lam_inst
 
 .Lw_fvar:
     mov     ecx, [r15 + r8 + EXPR_ARENA + 4]    # fvar_id

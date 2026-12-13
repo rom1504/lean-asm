@@ -571,7 +571,7 @@
       (then
         (local.set $reclaim_lim
           (i32.add (local.get $base)
-            (select (i32.const 1048576) (i32.const 12288)
+            (select (i32.const 524288) (i32.const 12288)
               (i32.and
                 (i32.lt_u (local.get $base) (i32.const 0x02E00000))
                 (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF))))))
@@ -598,7 +598,7 @@
         )
         (local.set $aux_lim
           (i32.add (local.get $base_aux)
-            (select (i32.const 0x01000000) (i32.const 0x00200000)
+            (select (i32.const 0x00800000) (i32.const 0x00200000)
               (i32.gt_u (global.get $g_trans_ht_mask) (i32.const 0x7FFF)))))
         (if (i32.gt_u (local.get $aux_lim) (i32.const 0x61E00000))
           (then (local.set $aux_lim (i32.const 0x61E00000)))
