@@ -1317,8 +1317,17 @@ trans_app_ht_grow:
     push    r14
     mov     eax, [rip + g_trans_app_mask]
     cmp     eax, 0x7FFFFF
-    jae     .Ltahg_done
-    lea     ebx, [eax * 2 + 1]          # new_mask
+    jb      .Ltahg_grow
+    # At max 8M capacity: O(1) epoch bump clears table so linear probe can never hang!
+    inc     dword ptr [rip + g_trans_app_epoch]
+    mov     dword ptr [rip + g_trans_app_cnt], 0
+    jmp     .Ltahg_done
+.Ltahg_grow:
+    lea     ebx, [eax * 4 + 3]          # 4x growth (halves rehashes!), clamped to 0x7FFFFF
+    cmp     ebx, 0x7FFFFF
+    jbe     .Ltahg_mask_ok
+    mov     ebx, 0x7FFFFF
+.Ltahg_mask_ok:
     mov     [rip + g_trans_app_mask], ebx
     dec     dword ptr [rip + g_trans_app_shift]
     mov     r12d, [rip + g_trans_app_epoch]
@@ -1372,8 +1381,17 @@ trans_expr_ht_grow:
     push    r14
     mov     eax, [rip + g_trans_expr_mask]
     cmp     eax, 0x7FFFFF
-    jae     .Ltehg_done
-    lea     ebx, [eax * 2 + 1]          # new_mask
+    jb      .Ltehg_grow
+    # At max 8M capacity: O(1) epoch bump clears table so linear probe can never hang!
+    inc     dword ptr [rip + g_trans_expr_epoch]
+    mov     dword ptr [rip + g_trans_expr_cnt], 0
+    jmp     .Ltehg_done
+.Ltehg_grow:
+    lea     ebx, [eax * 4 + 3]          # 4x growth, clamped to 0x7FFFFF
+    cmp     ebx, 0x7FFFFF
+    jbe     .Ltehg_mask_ok
+    mov     ebx, 0x7FFFFF
+.Ltehg_mask_ok:
     mov     [rip + g_trans_expr_mask], ebx
     mov     r12d, [rip + g_trans_expr_epoch]
     inc     r12d
@@ -1841,6 +1859,8 @@ expr_intern_core:
     mov     [r10 + r13], rcx
     mov     ecx, [rbp + 24]             # flags (max_fvar in bits 2..31)
     mov     [r10 + r13 + 8], ecx
+    mov     ecx, [rbp + 16]             # full 32-bit lbr
+    mov     [r10 + r13 + 12], ecx
     lea     r10, [rbx * 8]
     mov     ecx, r14d
     and     ecx, 0xFC000000
@@ -1869,6 +1889,8 @@ expr_intern_core:
     mov     [r10 + r13], rcx
     mov     ecx, [rbp + 24]             # flags (max_fvar in bits 2..31)
     mov     [r10 + r13 + 8], ecx
+    mov     ecx, [rbp + 16]             # full 32-bit lbr
+    mov     [r10 + r13 + 12], ecx
     cmp     dword ptr [rip + g_p1_direct], 0
     jne     .Leic_p1_direct
     lea     r10, [rbx * 4]
@@ -2184,27 +2206,47 @@ expr_mk_app:
     shl     r10, 4
     mov     r11d, esi
     shl     r11, 4
-    movzx   edi, byte ptr [r15 + r10 + EXPR_ARENA + 2]
-    movzx   esi, byte ptr [r15 + r11 + EXPR_ARENA + 2]
-    cmp     edi, esi
-    cmovb   edi, esi
-    shl     edi, 16
-    movzx   esi, byte ptr [r15 + r10 + EXPR_ARENA + 1]
-    or      sil, byte ptr [r15 + r11 + EXPR_ARENA + 1]
-    and     esi, 3
-    shl     esi, 8
+    # Packed 32-bit header merge via SSE2 pmaxub (2 loads instead of 6!)
+    mov     edi, [r15 + r10 + EXPR_ARENA]
+    mov     esi, [r15 + r11 + EXPR_ARENA]
+    movd    xmm0, edi
+    movd    xmm1, esi
+    pmaxub  xmm0, xmm1
+    or      edi, esi
+    and     edi, 0x00000300                             # (fn.flags | arg.flags) & 3 in byte 1
+    movd    esi, xmm0                                   # (max_mfv<<24) | (max_lbr<<16) | ...
+    and     esi, 0xFFFF0000
     or      edi, esi
     or      edi, EXPR_APP
-    movzx   esi, byte ptr [r15 + r10 + EXPR_ARENA + 3]  # fn.small_max_fvar
-    movzx   r10d, byte ptr [r15 + r11 + EXPR_ARENA + 3] # arg.small_max_fvar
-    cmp     esi, r10d
-    cmovb   esi, r10d
-    mov     r10d, esi
-    shl     r10d, 24
-    or      edi, r10d
     mov     [r15 + r9 + EXPR_ARENA], edi
-    cmp     esi, 255
-    jne     .Lema_tcache
+    shr     esi, 16                                     # sil = max_lbr, esi>>8 = max_mfv
+    cmp     sil, 255
+    je      .Lema_tlbr_ovf
+    cmp     esi, 0xFF00
+    jae     .Lema_tfv_ovf
+    jmp     .Lema_tcache
+
+.Lema_tlbr_ovf:
+    push    rbx
+    mov     rbx, [rip + g_expr_cold]
+    movzx   edi, byte ptr [r15 + r10 + EXPR_ARENA + 2]
+    cmp     edi, 255
+    jne     .Lema_tlbr1
+    mov     edi, [rbx + r10 + 12]
+.Lema_tlbr1:
+    movzx   r10d, byte ptr [r15 + r11 + EXPR_ARENA + 2]
+    cmp     r10d, 255
+    jne     .Lema_tlbr2
+    mov     r10d, [rbx + r11 + 12]
+.Lema_tlbr2:
+    cmp     edi, r10d
+    cmovb   edi, r10d
+    mov     [rbx + r9 + 12], edi
+    pop     rbx
+    cmp     esi, 0xFF00
+    jb      .Lema_tcache
+
+.Lema_tfv_ovf:
     # Rare overflow (max_fvar >= 255): merge full max_fvar in Cold +8
     push    rbx
     mov     rbx, [rip + g_expr_cold]
@@ -2363,6 +2405,24 @@ expr_mk_app:
     movzx   esi, byte ptr [r15 + r11 + EXPR_ARENA + 2]
     cmp     ecx, esi
     cmovb   ecx, esi
+    cmp     ecx, 255
+    jne     .Lema_plbr_ok
+    mov     rdi, [rip + g_expr_cold]
+    movzx   ecx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     ecx, 255
+    jne     .Lema_plbr1
+    mov     ecx, [rdi + r9 + 12]
+.Lema_plbr1:
+    movzx   esi, byte ptr [r15 + r11 + EXPR_ARENA + 2]
+    cmp     esi, 255
+    jne     .Lema_plbr2
+    mov     esi, [rdi + r11 + 12]
+.Lema_plbr2:
+    cmp     ecx, esi
+    cmovb   ecx, esi
+    mov     [rdi + r8 + 12], ecx
+    mov     ecx, 255
+.Lema_plbr_ok:
     shl     ecx, 16
     movzx   esi, byte ptr [r15 + r9 + EXPR_ARENA + 1]
     or      sil, byte ptr [r15 + r11 + EXPR_ARENA + 1]
@@ -2439,11 +2499,21 @@ expr_mk_binder:
     shl     r9, 4
     # lbr = max(dom.lbr, max(0, body.lbr - 1))
     movzx   ecx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     ecx, 255
+    jne     .Lemb_lbr_b_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     ecx, [rax + r9 + 12]
+.Lemb_lbr_b_ok:
     test    ecx, ecx
     jz      .Lemb_lbr1
     dec     ecx
 .Lemb_lbr1:
     movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     edx, 255
+    jne     .Lemb_lbr_d_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     edx, [rax + r8 + 12]
+.Lemb_lbr_d_ok:
     cmp     ecx, edx
     cmovb   ecx, edx
     # flags = max_fvar(dom, body) | ((dom.flags | body.flags) & 3)
@@ -2535,14 +2605,29 @@ expr_mk_let:
     shl     r10, 4
     # lbr = max(ty.lbr, val.lbr, max(0, body.lbr - 1))
     movzx   ecx, byte ptr [r15 + r10 + EXPR_ARENA + 2]
+    cmp     ecx, 255
+    jne     .Leml_lbr_b_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     ecx, [rax + r10 + 12]
+.Leml_lbr_b_ok:
     test    ecx, ecx
     jz      .Leml_lbr1
     dec     ecx
 .Leml_lbr1:
     movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     edx, 255
+    jne     .Leml_lbr_t_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     edx, [rax + r8 + 12]
+.Leml_lbr_t_ok:
     cmp     ecx, edx
     cmovb   ecx, edx
     movzx   edx, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     edx, 255
+    jne     .Leml_lbr_v_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     edx, [rax + r9 + 12]
+.Leml_lbr_v_ok:
     cmp     ecx, edx
     cmovb   ecx, edx
     # flags = max_fvar(ty, val, body) | ((ty.flags | val.flags | body.flags) & 3)
@@ -2733,6 +2818,11 @@ expr_mk_proj:
     mov     r8, r13
     shl     r8, 4
     movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     ecx, 255
+    jne     .Lemp_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     ecx, [rax + r8 + 12]
+.Lemp_lbr_ok:
     movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
     and     edx, 3
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]
@@ -2777,6 +2867,11 @@ expr_mk_mdata:
     mov     r8, rbx
     shl     r8, 4
     movzx   ecx, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     ecx, 255
+    jne     .Lemm_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     ecx, [rax + r8 + 12]
+.Lemm_lbr_ok:
     movzx   edx, byte ptr [r15 + r8 + EXPR_ARENA + 1]
     and     edx, 3
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 3]
@@ -2820,6 +2915,11 @@ expr_lift_bvars:
     mov     r8d, edi
     shl     r8, 4
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    jne     .Lelb_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 12]
+.Lelb_lbr_ok:
     cmp     eax, esi
     jbe     .Lelb_self                  # lbr <= start => no bvars >= start
 
@@ -2970,6 +3070,11 @@ expr_inst_rev_rec:
     mov     r8d, edi
     shl     r8, 4
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    jne     .Leir_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 12]
+.Leir_lbr_ok:
     cmp     eax, ecx
     jbe     .Leir_self                  # lbr <= offset => unchanged
 
@@ -3445,6 +3550,11 @@ expr_abs1_rec:
 .Leab_no_fvar:
     # No fvar: if lbr <= depth, return e immediately; else lift loose bvars >= depth by 1
     movzx   eax, byte ptr [r15 + r8 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    jne     .Leab_nf_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r8 + 12]
+.Leab_nf_lbr_ok:
     cmp     eax, edx
     jbe     .Leab_no_fvar_self
     mov     esi, edx
@@ -4317,10 +4427,10 @@ nat_is_zero:
 nat_succ:
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail
+    jz      nat_succ_big
     add     rax, 1
     adc     rdx, 0
-    jc      .Lnat_fail
+    jc      nat_succ_big
     mov     rdi, rax
     mov     rsi, rdx
     jmp     u128_to_lit_nat
@@ -4329,7 +4439,7 @@ nat_succ:
 nat_pred:
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail
+    jz      nat_pred_big
     mov     rcx, rax
     or      rcx, rdx
     jz      .Lnp_z
@@ -4344,40 +4454,50 @@ nat_pred:
 nat_add:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnadd_big
     mov     rbx, rax
     mov     r12, rdx
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnadd_big
     add     rax, rbx
     adc     rdx, r12
-    jc      .Lnat_fail_p2
+    jc      .Lnadd_big
+    add     rsp, 16
     mov     rdi, rax
     mov     rsi, rdx
     call    u128_to_lit_nat
     pop     r12
     pop     rbx
     ret
+.Lnadd_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_add_big
 
 .globl nat_sub
 nat_sub:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnsub_big
     mov     rbx, rax
     mov     r12, rdx
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnsub_big
+    add     rsp, 16
     sub     rbx, rax
     sbb     r12, rdx
     jnc     .Lns_ok
@@ -4390,6 +4510,12 @@ nat_sub:
     pop     r12
     pop     rbx
     ret
+.Lnsub_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_sub_big
 
 # Helper: u128_divmod(rdi=n_lo, rsi=n_hi, rdx=d_lo, rcx=d_hi)
 #   Assumes d != 0. Returns rax=q_lo, rdx=q_hi, r8=r_lo, r9=r_hi.
@@ -4444,16 +4570,17 @@ u128_divmod:
 nat_mul:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnmul_big
     mov     rbx, rax                    # a_lo
     mov     r12, rdx                    # a_hi
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnmul_big
     # a = r12:rbx, b = rdx:rax
     mov     r8, rax                     # b_lo
     mov     r9, rdx                     # b_hi
@@ -4461,7 +4588,7 @@ nat_mul:
     test    r12, r12
     jz      .Lnmul_chk2
     test    r9, r9
-    jnz     .Lnat_fail_p2
+    jnz     .Lnmul_big
 .Lnmul_chk2:
     # lo:hi = a_lo * b_lo
     mov     rax, rbx
@@ -4474,9 +4601,9 @@ nat_mul:
     mov     rax, r12
     mul     r8
     test    rdx, rdx
-    jnz     .Lnat_fail_p2
+    jnz     .Lnmul_big
     add     r11, rax
-    jc      .Lnat_fail_p2
+    jc      .Lnmul_big
 .Lnmul_c2:
     # += a_lo * b_hi << 64
     test    r9, r9
@@ -4484,31 +4611,40 @@ nat_mul:
     mov     rax, rbx
     mul     r9
     test    rdx, rdx
-    jnz     .Lnat_fail_p2
+    jnz     .Lnmul_big
     add     r11, rax
-    jc      .Lnat_fail_p2
+    jc      .Lnmul_big
 .Lnmul_done:
+    add     rsp, 16
     mov     rdi, r10
     mov     rsi, r11
     call    u128_to_lit_nat
     pop     r12
     pop     rbx
     ret
+.Lnmul_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_mul_big
 
 .globl nat_div
 nat_div:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lndiv_big
     mov     rbx, rax                    # n_lo
     mov     r12, rdx                    # n_hi
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lndiv_big
+    add     rsp, 16
     mov     rcx, rax
     or      rcx, rdx
     jz      .Lnd_zero
@@ -4530,21 +4666,29 @@ nat_div:
     pop     r12
     pop     rbx
     ret
+.Lndiv_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_div_big
 
 .globl nat_mod
 nat_mod:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnmod_big
     mov     rbx, rax                    # n_lo
     mov     r12, rdx                    # n_hi
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnmod_big
+    add     rsp, 16
     mov     rcx, rax
     or      rcx, rdx
     jz      .Lnm_z
@@ -4566,6 +4710,12 @@ nat_mod:
     pop     r12
     pop     rbx
     ret
+.Lnmod_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_mod_big
 
 .globl nat_beq
 nat_beq:
@@ -4600,16 +4750,18 @@ nat_beq:
 nat_ble:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u128
-    pop     rdi
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnble_big
     mov     rbx, rax
     mov     r12, rdx
+    mov     rdi, [rsp]
     call    lit_nat_u128
     test    ecx, ecx
-    jz      .Lnat_fail_p2
+    jz      .Lnble_big
+    add     rsp, 16
     cmp     r12, rdx
     jb      .Lnble_yes
     ja      .Lnble_no
@@ -4629,6 +4781,12 @@ nat_ble:
     pop     r12
     pop     rbx
     ret
+.Lnble_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_ble_big
 
 .globl nat_land
 nat_land:
@@ -4809,21 +4967,23 @@ nat_shift_right:
 nat_pow:
     push    rbx
     push    r12
+    push    rdi
     push    rsi
     call    lit_nat_u64
-    pop     rdi
     test    edx, edx
-    jz      .Lnat_fail_p2
+    jz      .Lnpow_big
     mov     rbx, rax                    # base
+    mov     rdi, [rsp]
     call    lit_nat_u64
     test    edx, edx
-    jz      .Lnat_fail_p2
+    jz      .Lnpow_big
     mov     r12, rax                    # exp
     # Fast path for 2^exp (exp < 128), e.g., UInt64.size = 2^64!
     cmp     rbx, 2
     jne     .Lnpow_gen
     cmp     r12, 128
-    jae     .Lnat_fail_p2
+    jae     .Lnpow_big
+    add     rsp, 16
     cmp     r12, 64
     jae     .Lnpow_2hi
     mov     rdi, 1
@@ -4852,36 +5012,45 @@ nat_pow:
     test    r12, 1
     jz      .Lnpow_sq
     mul     rbx
-    jc      .Lnat_fail_p2
+    jc      .Lnpow_big
 .Lnpow_sq:
     shr     r12, 1
     jz      .Lnpow_done
     mov     rcx, rax
     mov     rax, rbx
     mul     rbx
-    jc      .Lnat_fail_p2
+    jc      .Lnpow_big
     mov     rbx, rax
     mov     rax, rcx
     jmp     .Lnpow_loop
 .Lnpow_done:
+    add     rsp, 16
     mov     rdi, rax
     call    u64_to_lit_nat
     pop     r12
     pop     rbx
     ret
+.Lnpow_big:
+    pop     rsi
+    pop     rdi
+    pop     r12
+    pop     rbx
+    jmp     nat_pow_big
 
 .globl nat_gcd
 nat_gcd:
     push    rbx
+    push    rdi
     push    rsi
     call    lit_nat_u64
-    pop     rdi
     test    edx, edx
-    jz      .Lnat_fail_p
+    jz      .Lngcd_big
     mov     rbx, rax
+    mov     rdi, [rsp]
     call    lit_nat_u64
     test    edx, edx
-    jz      .Lnat_fail_p
+    jz      .Lngcd_big
+    add     rsp, 16
     mov     rcx, rax
     mov     rax, rbx
 .Lngcd_loop:
@@ -4897,6 +5066,11 @@ nat_gcd:
     call    u64_to_lit_nat
     pop     rbx
     ret
+.Lngcd_big:
+    pop     rsi
+    pop     rdi
+    pop     rbx
+    jmp     nat_gcd_big
 
 .Lnat_fail_p2:
     pop     r12
@@ -4904,4 +5078,814 @@ nat_gcd:
     pop     rbx
 .Lnat_fail:
     xor     eax, eax
+    ret
+
+# =============================================================================
+# ARBITRARY-PRECISION BIGNUM FALLBACK (up to 64 u32 limbs = 2048 bits)
+# Keeps u128 fast paths 100% untouched; prevents Peano Nat.mul/add explosion
+# on >128-bit omega/BitVec arithmetic!
+# =============================================================================
+.equ BN_MAX_LIMBS, 64
+
+# bn_load(edi=e, rsi=buf, edx=max_limbs) -> eax=nlimbs (-1 if overflow)
+bn_load:
+    mov     r8d, edi
+    shl     r8, 4
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 12]
+    test    ecx, ecx
+    jz      .Lbnl_64
+    cmp     ecx, edx
+    ja      .Lbnl_ovf
+    mov     r9d, [r15 + r8 + EXPR_ARENA + 4]
+    add     r9, r15
+    xor     eax, eax
+.Lbnl_cp:
+    cmp     eax, ecx
+    jae     .Lbnl_trim
+    mov     r10d, [r9 + rax * 4]
+    mov     [rsi + rax * 4], r10d
+    inc     eax
+    jmp     .Lbnl_cp
+.Lbnl_64:
+    mov     r9d, [r15 + r8 + EXPR_ARENA + 4]
+    mov     r10d, [r15 + r8 + EXPR_ARENA + 8]
+    test    r10d, r10d
+    jnz     .Lbnl_2
+    test    r9d, r9d
+    jnz     .Lbnl_1
+    xor     eax, eax
+    ret
+.Lbnl_1:
+    mov     [rsi], r9d
+    mov     eax, 1
+    ret
+.Lbnl_2:
+    mov     [rsi], r9d
+    mov     [rsi + 4], r10d
+    mov     eax, 2
+    ret
+.Lbnl_trim:
+    test    eax, eax
+    jz      .Lbnl_ret
+    cmp     dword ptr [rsi + rax * 4 - 4], 0
+    jne     .Lbnl_ret
+    dec     eax
+    jmp     .Lbnl_trim
+.Lbnl_ret:
+    ret
+.Lbnl_ovf:
+    mov     eax, -1
+    ret
+
+# bn_store(rdi=buf, esi=nlimbs) -> eax=ExprId
+bn_store:
+.Lbns_trim:
+    test    esi, esi
+    jz      .Lbns_z
+    cmp     dword ptr [rdi + rsi * 4 - 4], 0
+    jne     .Lbns_chk2
+    dec     esi
+    jmp     .Lbns_trim
+.Lbns_z:
+    xor     edi, edi
+    xor     esi, esi
+    jmp     expr_mk_lit_nat
+.Lbns_chk2:
+    cmp     esi, 1
+    je      .Lbns_1
+    cmp     esi, 2
+    je      .Lbns_2
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12d, esi
+    mov     edi, r12d
+    call    aux_alloc
+    test    eax, eax
+    jz      .Lbns_oom
+    lea     r8, [r15 + rax]
+    xor     ecx, ecx
+.Lbns_cp:
+    cmp     ecx, r12d
+    jae     .Lbns_mk
+    mov     edx, [rbx + rcx * 4]
+    mov     [r8 + rcx * 4], edx
+    inc     ecx
+    jmp     .Lbns_cp
+.Lbns_mk:
+    mov     edi, eax
+    mov     esi, r12d
+    call    expr_mk_lit_nat_big
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+.Lbns_oom:
+    xor     eax, eax
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+.Lbns_1:
+    mov     edi, [rdi]
+    xor     esi, esi
+    jmp     expr_mk_lit_nat
+.Lbns_2:
+    mov     esi, [rdi + 4]
+    mov     edi, [rdi]
+    jmp     expr_mk_lit_nat
+
+# bn_cmp(rdi=a, esi=na, rdx=b, ecx=nb) -> eax (-1, 0, 1)
+bn_cmp:
+    cmp     esi, ecx
+    jb      .Lbnc_lt
+    ja      .Lbnc_gt
+    mov     eax, esi
+.Lbnc_lp:
+    test    eax, eax
+    jz      .Lbnc_eq
+    dec     eax
+    mov     r8d, [rdi + rax * 4]
+    cmp     r8d, [rdx + rax * 4]
+    jb      .Lbnc_lt
+    ja      .Lbnc_gt
+    jmp     .Lbnc_lp
+.Lbnc_eq:
+    xor     eax, eax
+    ret
+.Lbnc_lt:
+    mov     eax, -1
+    ret
+.Lbnc_gt:
+    mov     eax, 1
+    ret
+
+# bn_add_limbs(rdi=a, esi=na, rdx=b, ecx=nb, r8=out) -> eax=nout
+bn_add_limbs:
+    mov     r9d, esi
+    cmp     r9d, ecx
+    cmovb   r9d, ecx                    # n = max(na, nb)
+    xor     r10d, r10d                  # i = 0
+    xor     r11d, r11d                  # carry = 0
+.Lbna_lp:
+    cmp     r10d, r9d
+    jae     .Lbna_tail
+    xor     eax, eax
+    cmp     r10d, esi
+    jae     .Lbna_noa
+    mov     eax, [rdi + r10 * 4]
+.Lbna_noa:
+    add     rax, r11
+    cmp     r10d, ecx
+    jae     .Lbna_nob
+    mov     r11d, [rdx + r10 * 4]
+    add     rax, r11
+.Lbna_nob:
+    mov     [r8 + r10 * 4], eax
+    shr     rax, 32
+    mov     r11d, eax
+    inc     r10d
+    jmp     .Lbna_lp
+.Lbna_tail:
+    test    r11d, r11d
+    jz      .Lbna_ret
+    mov     [r8 + r10 * 4], r11d
+    inc     r10d
+.Lbna_ret:
+    mov     eax, r10d
+    ret
+
+# bn_sub_limbs(rdi=a, esi=na, rdx=b, ecx=nb, r8=out) -> eax=nout (assumes a >= b)
+bn_sub_limbs:
+    xor     r10d, r10d                  # i = 0
+    xor     r11d, r11d                  # borrow = 0
+.Lbnsb_lp:
+    cmp     r10d, esi
+    jae     .Lbnsb_trim
+    mov     eax, [rdi + r10 * 4]
+    sub     rax, r11
+    cmp     r10d, ecx
+    jae     .Lbnsb_nob
+    mov     r9d, [rdx + r10 * 4]
+    sub     rax, r9
+.Lbnsb_nob:
+    mov     [r8 + r10 * 4], eax
+    mov     r11d, 0
+    test    rax, rax
+    jns     .Lbnsb_nc
+    mov     r11d, 1
+.Lbnsb_nc:
+    inc     r10d
+    jmp     .Lbnsb_lp
+.Lbnsb_trim:
+    mov     eax, esi
+.Lbnsb_tr:
+    test    eax, eax
+    jz      .Lbnsb_ret
+    cmp     dword ptr [r8 + rax * 4 - 4], 0
+    jne     .Lbnsb_ret
+    dec     eax
+    jmp     .Lbnsb_tr
+.Lbnsb_ret:
+    ret
+
+# bn_mul_limbs(rdi=a, esi=na, rdx=b, ecx=nb, r8=out) -> eax=nout
+bn_mul_limbs:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    mov     r12, rdx                    # b
+    mov     r13d, ecx                   # nb
+    lea     r14d, [esi + ecx]           # nout = na + nb
+    # Zero out[0..nout-1]
+    xor     eax, eax
+.Lbnm_z:
+    cmp     eax, r14d
+    jae     .Lbnm_outer
+    mov     dword ptr [r8 + rax * 4], 0
+    inc     eax
+    jmp     .Lbnm_z
+.Lbnm_outer:
+    xor     r9d, r9d                    # i = 0
+.Lbnm_i:
+    cmp     r9d, esi
+    jae     .Lbnm_trim
+    mov     ebx, [rdi + r9 * 4]         # a[i]
+    test    ebx, ebx
+    jz      .Lbnm_next_i
+    xor     r10d, r10d                  # j = 0
+    xor     r11d, r11d                  # carry = 0
+.Lbnm_j:
+    cmp     r10d, r13d
+    jae     .Lbnm_ic
+    mov     eax, [r12 + r10 * 4]        # b[j]
+    imul    rax, rbx                    # u64(a[i]) * u64(b[j])
+    lea     ecx, [r9d + r10d]
+    mov     edx, [r8 + rcx * 4]
+    add     rax, rdx
+    add     rax, r11
+    mov     [r8 + rcx * 4], eax
+    shr     rax, 32
+    mov     r11d, eax
+    inc     r10d
+    jmp     .Lbnm_j
+.Lbnm_ic:
+    lea     ecx, [r9d + r13d]
+    add     [r8 + rcx * 4], r11d
+.Lbnm_next_i:
+    inc     r9d
+    jmp     .Lbnm_i
+.Lbnm_trim:
+    mov     eax, r14d
+.Lbnm_tr:
+    test    eax, eax
+    jz      .Lbnm_ret
+    cmp     dword ptr [r8 + rax * 4 - 4], 0
+    jne     .Lbnm_ret
+    dec     eax
+    jmp     .Lbnm_tr
+.Lbnm_ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+# bn_divmod_limbs(rdi=a, esi=na, rdx=b, ecx=nb, r8=q, r9=r) -> eax=nq, edx=nr (assumes nb > 0)
+bn_divmod_limbs:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    mov     [rbp - 40], rdi             # a
+    mov     [rbp - 44], esi             # na
+    mov     [rbp - 56], rdx             # b
+    mov     [rbp - 60], ecx             # nb
+    mov     [rbp - 72], r8              # q
+    mov     [rbp - 80], r9              # r
+    # Zero q[0..na-1] and r[0..nb]
+    xor     eax, eax
+.Lbnd_zq:
+    cmp     eax, esi
+    jae     .Lbnd_zr_init
+    mov     dword ptr [r8 + rax * 4], 0
+    inc     eax
+    jmp     .Lbnd_zq
+.Lbnd_zr_init:
+    xor     eax, eax
+.Lbnd_zr:
+    cmp     eax, ecx
+    ja      .Lbnd_go
+    mov     dword ptr [r9 + rax * 4], 0
+    inc     eax
+    jmp     .Lbnd_zr
+.Lbnd_go:
+    xor     r12d, r12d                  # nr = 0
+    mov     r13d, esi
+    shl     r13d, 5                     # bit = na * 32
+.Lbnd_bit:
+    test    r13d, r13d
+    jz      .Lbnd_done
+    dec     r13d
+    # Extract bit r13d of a
+    mov     eax, r13d
+    shr     eax, 5
+    mov     ecx, r13d
+    and     ecx, 31
+    mov     rdi, [rbp - 40]
+    mov     edx, [rdi + rax * 4]
+    shr     edx, cl
+    and     edx, 1                      # carry_in = bit
+    # Shift r left by 1 with carry_in
+    mov     r9, [rbp - 80]
+    xor     eax, eax
+.Lbnd_shl:
+    cmp     eax, r12d
+    jae     .Lbnd_shl_end
+    mov     ecx, [r9 + rax * 4]
+    mov     ebx, ecx
+    shl     ecx, 1
+    or      ecx, edx
+    mov     [r9 + rax * 4], ecx
+    shr     ebx, 31
+    mov     edx, ebx
+    inc     eax
+    jmp     .Lbnd_shl
+.Lbnd_shl_end:
+    test    edx, edx
+    jz      .Lbnd_chk
+    mov     [r9 + r12 * 4], edx
+    inc     r12d
+.Lbnd_chk:
+    # Compare r (nr=r12d) >= b (nb=[rbp-60])
+    mov     rdi, r9
+    mov     esi, r12d
+    mov     rdx, [rbp - 56]
+    mov     ecx, [rbp - 60]
+    call    bn_cmp
+    cmp     eax, 0
+    jl      .Lbnd_bit
+    # r -= b
+    mov     rdi, [rbp - 80]
+    mov     esi, r12d
+    mov     rdx, [rbp - 56]
+    mov     ecx, [rbp - 60]
+    mov     r8, rdi
+    call    bn_sub_limbs
+    mov     r12d, eax
+    # Set bit r13d of q
+    mov     eax, r13d
+    shr     eax, 5
+    mov     ecx, r13d
+    and     ecx, 31
+    mov     edx, 1
+    shl     edx, cl
+    mov     r8, [rbp - 72]
+    or      [r8 + rax * 4], edx
+    jmp     .Lbnd_bit
+.Lbnd_done:
+    mov     eax, [rbp - 44]             # na
+    mov     r8, [rbp - 72]
+.Lbnd_trq:
+    test    eax, eax
+    jz      .Lbnd_ret
+    cmp     dword ptr [r8 + rax * 4 - 4], 0
+    jne     .Lbnd_ret
+    dec     eax
+    jmp     .Lbnd_trq
+.Lbnd_ret:
+    mov     edx, r12d                   # nr
+    add     rsp, 48
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+# --- Big Nat entry points ---
+nat_succ_big:
+    sub     rsp, 520                    # [rsp]=a(256B), [rsp+256]=out(260B)
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnbig_fail520
+    mov     dword ptr [rsp + 516], 1
+    mov     rdi, rsp
+    mov     esi, eax
+    lea     rdx, [rsp + 516]
+    mov     ecx, 1
+    lea     r8, [rsp + 256]
+    call    bn_add_limbs
+    lea     rdi, [rsp + 256]
+    mov     esi, eax
+    call    bn_store
+    add     rsp, 520
+    ret
+.Lnbig_fail520:
+    xor     eax, eax
+    add     rsp, 520
+    ret
+
+nat_pred_big:
+    sub     rsp, 520
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnbig_fail520
+    test    eax, eax
+    jz      .Lnpb_z
+    mov     dword ptr [rsp + 516], 1
+    mov     rdi, rsp
+    mov     esi, eax
+    lea     rdx, [rsp + 516]
+    mov     ecx, 1
+    lea     r8, [rsp + 256]
+    call    bn_sub_limbs
+    lea     rdi, [rsp + 256]
+    mov     esi, eax
+    call    bn_store
+    add     rsp, 520
+    ret
+.Lnpb_z:
+    xor     edi, edi
+    xor     esi, esi
+    call    expr_mk_lit_nat
+    add     rsp, 520
+    ret
+
+nat_add_big:
+    push    rbx
+    push    r12
+    sub     rsp, 792                    # [rsp]=a(256), [rsp+256]=b(256), [rsp+512]=out(260)
+    mov     r12d, esi
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnab_fail
+    mov     ebx, eax                    # na
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnab_fail
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, eax
+    lea     r8, [rsp + 512]
+    call    bn_add_limbs
+    lea     rdi, [rsp + 512]
+    mov     esi, eax
+    call    bn_store
+    add     rsp, 792
+    pop     r12
+    pop     rbx
+    ret
+.Lnab_fail:
+    xor     eax, eax
+    add     rsp, 792
+    pop     r12
+    pop     rbx
+    ret
+
+nat_sub_big:
+    push    rbx
+    push    r12
+    sub     rsp, 792
+    mov     r12d, esi
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnab_fail
+    mov     ebx, eax
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnab_fail
+    mov     r12d, eax                   # nb
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, r12d
+    call    bn_cmp
+    cmp     eax, 0
+    jl      .Lnsb_z
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, r12d
+    lea     r8, [rsp + 512]
+    call    bn_sub_limbs
+    lea     rdi, [rsp + 512]
+    mov     esi, eax
+    call    bn_store
+    add     rsp, 792
+    pop     r12
+    pop     rbx
+    ret
+.Lnsb_z:
+    xor     edi, edi
+    xor     esi, esi
+    call    expr_mk_lit_nat
+    add     rsp, 792
+    pop     r12
+    pop     rbx
+    ret
+
+nat_mul_big:
+    push    rbx
+    push    r12
+    sub     rsp, 1032                   # [rsp]=a(256), [rsp+256]=b(256), [rsp+512]=out(512)
+    mov     r12d, esi
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnmb_fail
+    mov     ebx, eax
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnmb_fail
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, eax
+    lea     r8, [rsp + 512]
+    call    bn_mul_limbs
+    lea     rdi, [rsp + 512]
+    mov     esi, eax
+    call    bn_store
+    add     rsp, 1032
+    pop     r12
+    pop     rbx
+    ret
+.Lnmb_fail:
+    xor     eax, eax
+    add     rsp, 1032
+    pop     r12
+    pop     rbx
+    ret
+
+nat_div_big:
+    xor     edx, edx                    # want_mod = 0
+    jmp     nat_divmod_big
+nat_mod_big:
+    mov     edx, 1                      # want_mod = 1
+nat_divmod_big:
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, 1040                   # [rsp]=a(256), [rsp+256]=b(256), [rsp+512]=q(256), [rsp+768]=r(264)
+    mov     r12d, esi
+    mov     r13d, edx                   # want_mod
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lndmb_fail
+    mov     ebx, eax                    # na
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lndmb_fail
+    test    eax, eax
+    jz      .Lndmb_zero_div
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, eax
+    lea     r8, [rsp + 512]
+    lea     r9, [rsp + 768]
+    call    bn_divmod_limbs
+    test    r13d, r13d
+    jnz     .Lndmb_ret_r
+    lea     rdi, [rsp + 512]
+    mov     esi, eax
+    call    bn_store
+    jmp     .Lndmb_done
+.Lndmb_ret_r:
+    lea     rdi, [rsp + 768]
+    mov     esi, edx
+    call    bn_store
+    jmp     .Lndmb_done
+.Lndmb_zero_div:
+    test    r13d, r13d
+    jnz     .Lndmb_zd_mod
+    xor     edi, edi
+    xor     esi, esi
+    call    expr_mk_lit_nat
+    jmp     .Lndmb_done
+.Lndmb_zd_mod:
+    mov     rdi, rsp
+    mov     esi, ebx
+    call    bn_store
+.Lndmb_done:
+    add     rsp, 1040
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Lndmb_fail:
+    xor     eax, eax
+    add     rsp, 1040
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+nat_ble_big:
+    push    rbx
+    push    r12
+    sub     rsp, 520                    # [rsp]=a(256), [rsp+256]=b(256)
+    mov     r12d, esi
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnbleb_fail
+    mov     ebx, eax
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnbleb_fail
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, eax
+    call    bn_cmp
+    cmp     eax, 0
+    setle   al
+    movzx   eax, al
+    add     rsp, 520
+    pop     r12
+    pop     rbx
+    ret
+.Lnbleb_fail:
+    xor     eax, eax
+    add     rsp, 520
+    pop     r12
+    pop     rbx
+    ret
+
+nat_pow_big:
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, 1040                   # [rsp]=base(256), [rsp+256]=acc(256), [rsp+512]=tmp(512)
+    mov     r12d, esi                   # exp expr
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lnpb_fail
+    mov     ebx, eax                    # nbase
+    mov     edi, r12d
+    call    lit_nat_u64
+    test    edx, edx
+    jz      .Lnpb_fail
+    mov     r12, rax                    # exp
+    mov     dword ptr [rsp + 256], 1    # acc = 1
+    mov     r13d, 1                     # nacc = 1
+.Lnpb_lp:
+    test    r12, r12
+    jz      .Lnpb_done
+    test    r12, 1
+    jz      .Lnpb_sq
+    lea     eax, [r13d + ebx]
+    cmp     eax, BN_MAX_LIMBS
+    ja      .Lnpb_fail
+    lea     rdi, [rsp + 256]
+    mov     esi, r13d
+    mov     rdx, rsp
+    mov     ecx, ebx
+    lea     r8, [rsp + 512]
+    call    bn_mul_limbs
+    mov     r13d, eax
+    xor     ecx, ecx
+.Lnpb_c1:
+    cmp     ecx, r13d
+    jae     .Lnpb_sq
+    mov     edx, [rsp + 512 + rcx * 4]
+    mov     [rsp + 256 + rcx * 4], edx
+    inc     ecx
+    jmp     .Lnpb_c1
+.Lnpb_sq:
+    shr     r12, 1
+    jz      .Lnpb_done
+    lea     eax, [ebx + ebx]
+    cmp     eax, BN_MAX_LIMBS
+    ja      .Lnpb_fail
+    mov     rdi, rsp
+    mov     esi, ebx
+    mov     rdx, rsp
+    mov     ecx, ebx
+    lea     r8, [rsp + 512]
+    call    bn_mul_limbs
+    mov     ebx, eax
+    xor     ecx, ecx
+.Lnpb_c2:
+    cmp     ecx, ebx
+    jae     .Lnpb_lp
+    mov     edx, [rsp + 512 + rcx * 4]
+    mov     [rsp + rcx * 4], edx
+    inc     ecx
+    jmp     .Lnpb_c2
+.Lnpb_done:
+    lea     rdi, [rsp + 256]
+    mov     esi, r13d
+    call    bn_store
+    add     rsp, 1040
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.Lnpb_fail:
+    xor     eax, eax
+    add     rsp, 1040
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+nat_gcd_big:
+    push    rbx
+    push    r12
+    sub     rsp, 1032                   # [rsp]=a(256), [rsp+256]=b(256), [rsp+512]=q(256), [rsp+768]=r(264)
+    mov     r12d, esi
+    mov     rsi, rsp
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lngb_fail
+    mov     ebx, eax                    # na
+    mov     edi, r12d
+    lea     rsi, [rsp + 256]
+    mov     edx, BN_MAX_LIMBS
+    call    bn_load
+    cmp     eax, 0
+    jl      .Lngb_fail
+    mov     r12d, eax                   # nb
+.Lngb_lp:
+    test    r12d, r12d
+    jz      .Lngb_done
+    mov     rdi, rsp
+    mov     esi, ebx
+    lea     rdx, [rsp + 256]
+    mov     ecx, r12d
+    lea     r8, [rsp + 512]
+    lea     r9, [rsp + 768]
+    call    bn_divmod_limbs
+    # a = b (r12d limbs), b = r (edx limbs)
+    xor     ecx, ecx
+.Lngb_c1:
+    cmp     ecx, r12d
+    jae     .Lngb_c2_init
+    mov     eax, [rsp + 256 + rcx * 4]
+    mov     [rsp + rcx * 4], eax
+    inc     ecx
+    jmp     .Lngb_c1
+.Lngb_c2_init:
+    mov     ebx, r12d
+    mov     r12d, edx
+    xor     ecx, ecx
+.Lngb_c2:
+    cmp     ecx, r12d
+    jae     .Lngb_lp
+    mov     eax, [rsp + 768 + rcx * 4]
+    mov     [rsp + 256 + rcx * 4], eax
+    inc     ecx
+    jmp     .Lngb_c2
+.Lngb_done:
+    mov     rdi, rsp
+    mov     esi, ebx
+    call    bn_store
+    add     rsp, 1032
+    pop     r12
+    pop     rbx
+    ret
+.Lngb_fail:
+    xor     eax, eax
+    add     rsp, 1032
+    pop     r12
+    pop     rbx
     ret

@@ -3475,6 +3475,11 @@ inst_eq_closed_rec:
     mov     r9d, edi
     shl     r9, 4
     movzx   eax, byte ptr [r15 + r9 + EXPR_ARENA + 2]
+    cmp     eax, 255
+    jne     .Lieq_lbr_ok
+    mov     rax, [rip + g_expr_cold]
+    mov     eax, [rax + r9 + 12]
+.Lieq_lbr_ok:
     cmp     eax, ecx
     jbe     .Lieq_eq_direct
     movzx     eax, byte ptr [r15 + r9 + EXPR_ARENA]
