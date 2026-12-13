@@ -257,12 +257,33 @@ def _decode_memarg(bs: bytes, pos: int):
 _SIMPLE_OPS = {
     0x00, 0x01, 0x0F, 0x1A, 0x1B,
     0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
-    0x51, 0x52,
-    0x6A, 0x6B, 0x6C, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76,
-    0x84, 0x86, 0xAD,
+    0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
+    0x67, 0x68,
+    0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
+    0x7C, 0x7D, 0x7E, 0x7F, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+    0xA7, 0xAC, 0xAD,
 }
 _ULEB_OPS = {0x0C, 0x0D, 0x10, 0x20, 0x21, 0x22, 0x23, 0x24}
-_MEM_OPS = {0x28, 0x29, 0x2D, 0x36, 0x37, 0x3A}
+_MEM_OPS = {0x28, 0x29, 0x2C, 0x2D, 0x2E, 0x2F, 0x36, 0x37, 0x3A, 0x3B}
+
+
+def _decode_typed_locals(bs: bytes):
+    r = _decode_uleb(bs, 0)
+    if r is None:
+        return None
+    ng, pos = r
+    ltypes = []
+    for _ in range(ng):
+        r = _decode_uleb(bs, pos)
+        if r is None:
+            return None
+        cnt, pos = r
+        if pos >= len(bs) or bs[pos] not in (0x7F, 0x7E):
+            return None
+        vt = ".i32" if bs[pos] == 0x7F else ".i64"
+        pos += 1
+        ltypes.extend([vt] * cnt)
+    return ltypes, pos
 
 
 def _decode_sleb64(bs: bytes, pos: int):
@@ -293,7 +314,7 @@ def _decode_instrs(bs: bytes, pos: int):
         if op in _SIMPLE_OPS:
             continue
         if op in (0x02, 0x03):
-            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F):
+            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F, 0x7E):
                 return None
             pos += 1
             r = _decode_instrs(bs, pos)
@@ -301,7 +322,7 @@ def _decode_instrs(bs: bytes, pos: int):
                 return None
             pos = r[1]
         elif op == 0x04:
-            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F):
+            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F, 0x7E):
                 return None
             pos += 1
             r = _decode_instrs(bs, pos)
@@ -316,6 +337,16 @@ def _decode_instrs(bs: bytes, pos: int):
                 pos = r2[1]
             else:
                 return None
+        elif op == 0x0E:
+            r = _decode_uleb(bs, pos)
+            if r is None:
+                return None
+            cnt, pos = r
+            for _ in range(cnt + 1):
+                r = _decode_uleb(bs, pos)
+                if r is None:
+                    return None
+                pos = r[1]
         elif op in _ULEB_OPS:
             r = _decode_uleb(bs, pos)
             if r is None:
@@ -356,7 +387,7 @@ def _decode_instrs(bs: bytes, pos: int):
 
 
 def is_decodable(bs: bytes) -> bool:
-    loc = _decode_locals(bs)
+    loc = _decode_typed_locals(bs)
     if loc is None:
         return False
     r = _decode_instrs(bs, loc[1])
@@ -971,19 +1002,49 @@ _SIMPLE_AST_MAP = {
     0x4D: ".i32LeU",
     0x4E: ".i32GeS",
     0x4F: ".i32GeU",
+    0x50: ".i64Eqz",
     0x51: ".i64Eq",
     0x52: ".i64Ne",
+    0x53: ".i64LtS",
+    0x54: ".i64LtU",
+    0x55: ".i64GtS",
+    0x56: ".i64GtU",
+    0x57: ".i64LeS",
+    0x58: ".i64LeU",
+    0x59: ".i64GeS",
+    0x5A: ".i64GeU",
+    0x67: ".i32Clz",
+    0x68: ".i32Ctz",
     0x6A: ".i32Add",
     0x6B: ".i32Sub",
     0x6C: ".i32Mul",
+    0x6D: ".i32DivS",
+    0x6E: ".i32DivU",
+    0x6F: ".i32RemS",
+    0x70: ".i32RemU",
     0x71: ".i32And",
     0x72: ".i32Or",
     0x73: ".i32Xor",
     0x74: ".i32Shl",
     0x75: ".i32ShrS",
     0x76: ".i32ShrU",
+    0x77: ".i32Rotl",
+    0x78: ".i32Rotr",
+    0x7C: ".i64Add",
+    0x7D: ".i64Sub",
+    0x7E: ".i64Mul",
+    0x7F: ".i64DivS",
+    0x80: ".i64DivU",
+    0x81: ".i64RemS",
+    0x82: ".i64RemU",
+    0x83: ".i64And",
     0x84: ".i64Or",
+    0x85: ".i64Xor",
     0x86: ".i64Shl",
+    0x87: ".i64ShrS",
+    0x88: ".i64ShrU",
+    0xA7: ".i32WrapI64",
+    0xAC: ".i64ExtendI32S",
     0xAD: ".i64ExtendI32U",
 }
 
@@ -1000,10 +1061,14 @@ _ULEB_AST_MAP = {
 _MEM_AST_MAP = {
     0x28: ".i32Load",
     0x29: ".i64Load",
+    0x2C: ".i32Load8S",
     0x2D: ".i32Load8U",
+    0x2E: ".i32Load16S",
+    0x2F: ".i32Load16U",
     0x36: ".i32Store",
     0x37: ".i64Store",
     0x3A: ".i32Store8",
+    0x3B: ".i32Store16",
 }
 
 DECODED_GROUPS = {
@@ -1028,6 +1093,19 @@ DECODED_GROUPS = {
     ],
 }
 
+TYPED_DECODED_GROUPS = {
+    "TypedCore": [
+        "nat_mk_u64",
+        "nat_is_zero",
+        "nat_ble",
+        "nbe_vnat_from_u64",
+        "nbe_vnat_succ",
+        "nbe_vnat_pred",
+        "chk_mk_rec_n_name",
+        "wasi_fmt_u32",
+    ],
+}
+
 
 def _decode_instrs_ast(bs: bytes, pos: int, idx_to_name: dict):
     instrs = []
@@ -1041,9 +1119,9 @@ def _decode_instrs_ast(bs: bytes, pos: int, idx_to_name: dict):
         if op in _SIMPLE_AST_MAP:
             instrs.append(("atom", _SIMPLE_AST_MAP[op]))
         elif op in (0x02, 0x03):
-            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F):
+            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F, 0x7E):
                 return None
-            bt = ".empty" if bs[pos] == 0x40 else ".i32"
+            bt = ".empty" if bs[pos] == 0x40 else (".i32" if bs[pos] == 0x7F else ".i64")
             pos += 1
             r = _decode_instrs_ast(bs, pos, idx_to_name)
             if r is None or r[1] != 0x0B:
@@ -1052,9 +1130,9 @@ def _decode_instrs_ast(bs: bytes, pos: int, idx_to_name: dict):
             tag = ".block" if op == 0x02 else ".loop"
             instrs.append(("block", tag, bt, body))
         elif op == 0x04:
-            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F):
+            if pos >= len(bs) or bs[pos] not in (0x40, 0x7F, 0x7E):
                 return None
-            bt = ".empty" if bs[pos] == 0x40 else ".i32"
+            bt = ".empty" if bs[pos] == 0x40 else (".i32" if bs[pos] == 0x7F else ".i64")
             pos += 1
             r = _decode_instrs_ast(bs, pos, idx_to_name)
             if r is None:
@@ -1070,6 +1148,23 @@ def _decode_instrs_ast(bs: bytes, pos: int, idx_to_name: dict):
             else:
                 return None
             instrs.append(("ifElse", bt, tb, eb))
+        elif op == 0x0E:
+            r = _decode_uleb(bs, pos)
+            if r is None:
+                return None
+            cnt, pos = r
+            lbls = []
+            for _ in range(cnt):
+                r = _decode_uleb(bs, pos)
+                if r is None:
+                    return None
+                lbls.append(str(r[0]))
+                pos = r[1]
+            r = _decode_uleb(bs, pos)
+            if r is None:
+                return None
+            dflt, pos = r
+            instrs.append(("atom", f".brTable [{', '.join(lbls)}] {dflt}"))
         elif op == 0x10:
             r = _decode_uleb(bs, pos)
             if r is None:
@@ -1136,6 +1231,17 @@ def decode_body_ast(bs: bytes, idx_to_name: dict):
     if r is None or r[1] != 0x0B or r[2] != len(bs):
         return None
     return num_locals, r[0]
+
+
+def decode_typed_body_ast(bs: bytes, idx_to_name: dict):
+    loc = _decode_typed_locals(bs)
+    if loc is None:
+        return None
+    local_types, pos = loc
+    r = _decode_instrs_ast(bs, pos, idx_to_name)
+    if r is None or r[1] != 0x0B or r[2] != len(bs):
+        return None
+    return local_types, r[0]
 
 
 def _format_instr_inline(node) -> str:
@@ -1254,6 +1360,54 @@ def generate_decoded_modules(info: dict, wasm_path: str) -> dict:
                 out.append(f"/-- Exact kernel-verified decode theorem for `${name}` (func idx {idx}). -/")
                 out.append(f"theorem decode_{name} :")
                 out.append(f"    Wasm.Decode.decodeBody rawBody_{name} = some body_{name} := rfl")
+                out.append("")
+        out.append("end Generated.Decoded")
+        out.append("")
+        files[rel_path] = "\n".join(out)
+
+    for grp, fnames in TYPED_DECODED_GROUPS.items():
+        rel_path = f"Decoded/{grp}.lean"
+        group_imports.append(f"import Generated.Decoded.{grp}")
+        out = [
+            "import Wasm.TypedDecode",
+            "import Generated.AllKernelBytes",
+            "import Generated.VerticalBytes",
+            "",
+            "/-!",
+            "  AUTO-GENERATED by `verify/extract_all.py` — DO NOT EDIT BY HAND.",
+            f"  Auto-decoded typed Wasm32 ASTs (`Generated.Decoded.{grp}`), verified by `Wasm.TypedDecode.decodeTypedBody`.",
+            f"  Source binary: `{wasm_path}`",
+            f"  SHA-256: `{info['sha256']}`",
+            "-/",
+            "",
+            "namespace Generated.Decoded",
+            "",
+            "open Wasm Generated.All Generated.Vertical",
+            "",
+            f'private def WASM_SHA256 : String := "{info["sha256"]}"',
+            "",
+        ]
+        for name in fnames:
+            if name not in func_names:
+                raise KeyError(f"Function ${name} not found in Wasm name section")
+            idx = func_names[name]
+            body_bytes = bodies[idx - imp]
+            ast = decode_typed_body_ast(body_bytes, idx_to_name)
+            if ast is None:
+                raise ValueError(f"Function ${name} (idx {idx}) failed typed auto-decode")
+            local_types, instrs = ast
+            lt_str = "[" + ", ".join(local_types) + "]"
+            out.append(f"/-- Auto-decoded typed Wasm32 AST of `${name}` (func idx {idx}, {len(body_bytes)} bytes). -/")
+            out.append(f"def tbody_{name} : Wasm.TFuncBody :=")
+            out.append(f"  {{ localTypes := {lt_str},")
+            out.append(f"    instrs := {_format_instr_list(instrs, 6, 100)} }}")
+            out.append("")
+            if len(body_bytes) <= 250:
+                if len(body_bytes) > 60:
+                    out.append("set_option maxRecDepth 16384 in")
+                out.append(f"/-- Exact kernel-verified typed decode theorem for `${name}` (func idx {idx}). -/")
+                out.append(f"theorem decode_typed_{name}_isSome :")
+                out.append(f"    (Wasm.TypedDecode.decodeTypedBody spec_{idx}.rawBytes).isSome = true := rfl")
                 out.append("")
         out.append("end Generated.Decoded")
         out.append("")
