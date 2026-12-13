@@ -467,7 +467,10 @@ theorem par_expr_decls_lt_arenaValid_sound {env : ModuleEnv}
     (hsp_le : (gls Deep.GlobalId.g_sp_b).toNat ≤ 0x3BFFFFF0)
     (hsp_al : (gls Deep.GlobalId.g_sp_b).toNat % 4 = 0)
     (hrootValid : av.exprValid root)
-    (hallValid : ∀ x, x.toNat < 0x015FFFF0 → x ≠ 0 → av.exprValid x)
+    (hallValid : ∀ x, x.toNat < Proofs.VerticalCore.exprMaxEntries → x ≠ 0 →
+      (exprGraphOfMem mem gls natName strName).tag x ≠ 0 → av.exprValid x)
+    (hunalloc : ∀ x, Proofs.VerticalCore.exprMaxEntries ≤ x.toNat → x.toNat < 0x015FFFF0 →
+      (exprGraphOfMem mem gls natName strName).tag x = 0)
     (hcache : CacheValid (exprGraphOfMem mem gls natName strName) mem)
     (hExec : byteExecRaw env fuel rawBody_par_expr_decls_lt [root, maxDecl] gls mem = some ([1], gls', mem')) :
     AllDeclsLt (exprGraphOfMem mem gls natName strName) maxDecl root ∧
@@ -477,7 +480,12 @@ theorem par_expr_decls_lt_arenaValid_sound {env : ModuleEnv}
   have hseg0 : ∀ x y, x.toNat < 0x015FFFF0 →
       ExprChild (exprGraphOfMem mem gls natName strName) x y → y.toNat < 0x015FFFF0 := by
     intro x y hx hch
-    exact (seg0_closed_of_arenaValid av _ hm x y (hallValid x hx hch.1) hch).2
+    have htagNe0 : (exprGraphOfMem mem gls natName strName).tag x ≠ 0 := by
+      rcases hch.2 with ⟨h, _⟩ | ⟨h | h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ <;>
+        (rw [h]; decide)
+    by_cases hlt : x.toNat < Proofs.VerticalCore.exprMaxEntries
+    · exact (seg0_closed_of_arenaValid av _ hm x y (hallValid x hlt hch.1 htagNe0) hch).2
+    · exact absurd (hunalloc x (Nat.le_of_not_lt hlt) hx) htagNe0
   exact par_expr_decls_lt_full_sound H hsp_ge hsp_le hsp_al hm
     (Nat.lt_trans (av.expr_valid_lt root hrootValid) (by decide)) hseg0 hcache hExec
 

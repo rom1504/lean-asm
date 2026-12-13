@@ -1,5 +1,5 @@
 import Proofs.NdjsonEntry.ParseDecl
-import Proofs.VerticalF3Split.Entrypoints
+import Proofs.VerticalF3Split.MonoAddDecl
 
 /-!
   `Proofs.NdjsonEntry.LineToAddDecl` — Wave 24 (`E5`): End-to-End NDJSON → `$chk_add_decl`
@@ -65,22 +65,20 @@ theorem ndjKernelInv_of_modifies_ndj {st0 st1 : ByteState} {env : VEnv}
 -- 2. Resolved `ParsedCoreDecl` → Real Wasm32 `$chk_add_decl` Soundness
 -- =============================================================================
 
-/-- Side conditions required by `VerticalSoundnessF3.chk_add_decl_f3_sound` for a
-    resolved Core DTT declaration `(p, name, ty, val)` in state `(m, g, env)`. -/
+/-- Side conditions required by `VerticalSoundnessF3.chk_add_decl_f3_mono_sound_universal`
+    for a resolved Core DTT declaration `(p, name, ty, val)` in state `(m, g, env)`. -/
 structure CoreDeclF3Side {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
     (A : ArenaValid m g env []) (p : ParsedCoreDecl) (ty val : UInt32) : Prop where
   hgInit       : 1 < (g 5).toNat ∨ g 40 = 65535
   hclean60     : m.read32 60 = 0
-  htF3         : FragmentF3 A ty
-  htTyWhnf     : ∀ t, Spec.HasType env [] (A.denoteExpr ty) (A.denoteExpr t) →
-                   A.exprValid t → Proofs.DeclAlloc.WhnfFastPath (A.denoteExpr t)
+  htF3         : IsMonoF3Expr (A.denoteExpr ty)
+  htReady      : InferReady g (A.denoteExpr ty)
   htNoLp       : exprHasLpBit m ty = false
   hvF3         : p.chkKind ≠ 1 →
-                   FragmentF3 A val ∧ exprHasLpBit m val = false ∧
+                   IsMonoF3Expr (A.denoteExpr val) ∧ InferReady g (A.denoteExpr val) ∧
+                   exprHasLpBit m val = false ∧
                    ((A.denoteExpr val).tag ≠ 5 ∨ (A.denoteExpr ty).tag ≠ 6)
-  hAuxDisjExpr : ∀ e : UInt32, A.exprValid e → ∀ n ls, A.denoteExpr e = .const n ls →
-                   (m.read32 (exprAddr e + 12)).toNat = 0 ∨
-                   (m.read32 (exprAddr e + 8)).toNat + (m.read32 (exprAddr e + 12)).toNat * 4 ≤ 0x32800000
+  hAuxDisjExpr : AuxDisjExpr A
   hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
                    let did' := m.read32 (envHtAddr slot)
                    did' ≠ 0 →
@@ -92,16 +90,16 @@ structure CoreDeclF3Side {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
   hnoGrow      : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1)
 
 /-- **NDJSON-Parsed Core DTT Declaration → Real Wasm32 `$chk_add_decl` Soundness**:
-    Given a `ParsedCoreDecl` resolved from `NdjIdMapsValid A`, if executing real compiled
-    Wasm32 `$chk_add_decl` (`rawBody_chk_add_decl`) returns `[1]`, then the decoded
-    declaration `d = mkDeclOfKind p.chkKind name [] (A.denoteExpr ty) (A.denoteExpr val) p.hints`
+    Given a `ParsedCoreDecl` resolved from `NdjIdMapsValid A`, in ANY `envM` satisfying
+    `SubEnv verticalEnvCore envM` (including `Generated.All.allKernelEnv`!), if executing
+    real compiled Wasm32 `$chk_add_decl` (`rawBody_chk_add_decl`) returns `[1]`, then the
+    decoded declaration `d = mkDeclOfKind p.chkKind name [] (A.denoteExpr ty) (A.denoteExpr val) p.hints`
     satisfies:
     1. `Spec.ValidDecl env d`,
     2. `Spec.ValidEnv (d :: env)` (extending `Spec.ValidEnv env`),
-    3. `ArenaValid m' g' (d :: env) []` preserved with identical `lvlValid`/`denoteLevel`/
-       `exprValid`/`denoteExpr`! -/
+    3. `ArenaValid m' g' (d :: env) []` extending `A` monotonically (`ArenaMono`)! -/
 theorem ndj_parsed_decl_chk_add_decl_sound
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (hc : F3Contracts envM)
+    {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv}
     (A : ArenaValid m g env []) (hVE : Spec.ValidEnv env)
     (hMaps : NdjIdMapsValid A) (p : ParsedCoreDecl)
@@ -120,27 +118,29 @@ theorem ndj_parsed_decl_chk_add_decl_sound
     let d    := mkDeclOfKind p.chkKind name [] (A.denoteExpr ty) (A.denoteExpr val) p.hints
     Spec.ValidDecl env d ∧
     Spec.ValidEnv (d :: env) ∧
-    g' = setAt g 5 (g 5 + 1) ∧
+    g' 5 = g 5 + 1 ∧
+    g' 40 = g 40 ∧
     ∃ A' : ArenaValid m' g' (d :: env) [],
-      A'.lvlValid = A.lvlValid ∧ A'.denoteLevel = A.denoteLevel ∧
-      A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr := by
+      (∀ e, A.exprValid e → A'.exprValid e ∧ A'.denoteExpr e = A.denoteExpr e) ∧
+      (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) := by
   obtain ⟨hKind, hNameLt, htV, hvV⟩ := parsedCoreDecl_args_valid A hMaps p hNameOk hTypeOk hValOk
   have hvInfo : p.chkKind ≠ 1 →
       A.exprValid (m.read32 (ndjExprSlotAddr p.valIdx)) ∧
-      FragmentF3 A (m.read32 (ndjExprSlotAddr p.valIdx)) ∧
+      IsMonoF3Expr (A.denoteExpr (m.read32 (ndjExprSlotAddr p.valIdx))) ∧
+      InferReady g (A.denoteExpr (m.read32 (ndjExprSlotAddr p.valIdx))) ∧
       exprHasLpBit m (m.read32 (ndjExprSlotAddr p.valIdx)) = false ∧
       ((A.denoteExpr (m.read32 (ndjExprSlotAddr p.valIdx))).tag ≠ 5 ∨
        (A.denoteExpr (m.read32 (ndjExprSlotAddr p.typeIdx))).tag ≠ 6) := fun hk1 =>
     ⟨hvV hk1, hSide.hvF3 hk1⟩
-  have hRes := chk_add_decl_f3_sound hext hc A hKind hNameLt hSide.hgInit hSide.hclean60
-    htV hSide.htF3 hSide.htTyWhnf hSide.htNoLp hvInfo (Or.inl rfl)
+  have hRes := chk_add_decl_f3_mono_sound_universal hsub hc A hKind hNameLt hSide.hgInit hSide.hclean60
+    htV hSide.htF3 hSide.htReady hSide.htNoLp hvInfo (Or.inl rfl)
     hSide.hAuxDisjExpr hSide.hAuxDisjDecl hSide.hdidFresh
     hSide.hgCntGt1 hSide.hgCntBound hSide.hnoGrow hExec
   have hnil : readU32ListFrom m 0 0 (0 : UInt32).toNat = [] := by simp [readU32ListFrom]
   dsimp only at hRes
   rw [hnil] at hRes
-  obtain ⟨hVD, hVE', hg', _, _, _, _, _, hA'⟩ := hRes
-  exact ⟨hVD, hVE' hVE, hg', hA'⟩
+  obtain ⟨hVD, hVE', hg5', hg40', hA'⟩ := hRes
+  exact ⟨hVD, hVE' hVE, hg5', hg40', hA'⟩
 
 -- =============================================================================
 -- 3. Semantic Relation: Core DTT Declaration Line → `$chk_add_decl` Acceptance
@@ -186,7 +186,7 @@ def CoreDeclLineWitness (envM : ModuleEnv) (env : VEnv)
     yields `Spec.ValidDecl env d`, extends `Spec.ValidEnv (d :: env)`, and preserves
     `NdjKernelInv m' g' (d :: env)` (all 19 guard canaries + `ArenaValid`)! -/
 theorem coreDeclLineWitness_sound
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (hc : F3Contracts envM)
+    {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     {m0 m' : ByteMem} {g0 g' : Nat → UInt32} {env : VEnv} {d : VDecl}
     (hInv0 : NdjKernelInv m0 g0 env)
     (W : CoreDeclLineWitness envM env m0 g0 m' g' d) :
@@ -200,8 +200,8 @@ theorem coreDeclLineWitness_sound
     canariesIntact_of_modifies_ndj hLexMod hInv0.canaries
   let A1 : ArenaValid preMem preG env [] := arenaValid_of_modifies_ndj hLexMod A0
   have hdEq := hDeclEq A1
-  obtain ⟨hVD, hVE', _, A2, _, _, _, _⟩ :=
-    ndj_parsed_decl_chk_add_decl_sound hext hc A1 hInv0.validEnv
+  obtain ⟨hVD, hVE', _, _, A2, _, _⟩ :=
+    ndj_parsed_decl_chk_add_decl_sound hsub hc A1 hInv0.validEnv
       (hMaps1 A1) parsed hNameOk hTypeOk hValOk (hSide1 A1) hExec
   rw [← hdEq] at hVD hVE' A2
   have hCan2 : CanariesIntact ⟨fun _ => 0, postG, postMem, []⟩ :=
@@ -220,7 +220,7 @@ theorem coreDeclLineWitness_sound
     when it returns `[1]` establishes `Spec.ValidDecl env d`, extends `Spec.ValidEnv (d :: env)`,
     and preserves both `ArenaValid` and all 19 guard canaries (`CanariesIntact`)! -/
 theorem ndj_parse_decl_core_sound
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (hc : F3Contracts envM)
+    {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     (env : VEnv)
     (hPeekObj : Callee01 envM FuncId.ndj_peek (fun m g => NdjKernelInv m g env)
       (fun c m' _ => c ≠ 91 ∧ ∀ m0 g0, NdjKernelInv m0 g0 env → m' = m0))
@@ -247,7 +247,7 @@ theorem ndj_parse_decl_core_sound
   rintro c st' ⟨hc', _, res, hstk', hStep⟩
   refine ⟨hc', res, hstk', fun h1 => ?_⟩
   obtain ⟨d, W⟩ := hStep h1
-  obtain ⟨hVD, hVE', hInv'⟩ := coreDeclLineWitness_sound hext hc hInv0 W
+  obtain ⟨hVD, hVE', hInv'⟩ := coreDeclLineWitness_sound hsub hc hInv0 W
   exact ⟨d, hVD, hVE', canariesIntact_of_mem_eq rfl hInv'.canaries, hInv'.arena⟩
 
 /-- Contract for `$ndj_process_line(linePtr, lineLen)` (`FuncId.ndj_process_line`) on a
@@ -274,7 +274,7 @@ def NdjProcessLineCoreContract (envM : ModuleEnv) (env : VEnv) : Prop :=
     2. `Spec.ValidDecl env d` and `Spec.ValidEnv (d :: env)` hold,
     3. All 19 guard canaries (`CanariesIntact`) and `ArenaValid` are preserved! -/
 theorem ndj_process_line_core_decl_sound
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (hc : F3Contracts envM)
+    {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     {env : VEnv} (hProc : NdjProcessLineCoreContract envM env)
     (bufPtr byteLen : UInt32) {m0 : ByteMem} {g0 : Nat → UInt32}
     (hInv0 : NdjKernelInv m0 g0 env) :
@@ -298,7 +298,7 @@ theorem ndj_process_line_core_decl_sound
   rintro c st' ⟨hc', res, hstk', hW⟩
   refine ⟨hc', res, hstk', fun h1 => ?_⟩
   obtain ⟨d, W⟩ := hW h1
-  obtain ⟨hVD, hVE', hInv'⟩ := coreDeclLineWitness_sound hext hc hInv0 W
+  obtain ⟨hVD, hVE', hInv'⟩ := coreDeclLineWitness_sound hsub hc hInv0 W
   exact ⟨d, hVD, hVE', canariesIntact_of_mem_eq rfl hInv'.canaries, hInv'.arena⟩
 
 /-- **Flagship Exported Entry-Point Theorem (`check_ndjson_core_decl_sound`)**:
@@ -307,7 +307,7 @@ theorem ndj_process_line_core_decl_sound
     CLI exit `0`), then the decoded declaration `d` is accepted by `$chk_add_decl`, extends
     `Spec.ValidEnv (d :: env)`, and preserves `ArenaValid` + all 19 guard canaries! -/
 theorem check_ndjson_core_decl_sound
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (hc : F3Contracts envM)
+    {envM : ModuleEnv} (hsub : SubEnv verticalEnvCore envM) (hc : F3MonoContracts envM)
     {env : VEnv}
     (hInit : StreamInitContract envM (fun m g => NdjKernelInv m g env))
     (hProc : NdjProcessLineCoreContract envM env)
@@ -334,7 +334,7 @@ theorem check_ndjson_core_decl_sound
     refine ⟨[], by rw [hstk1]; rfl, ?_⟩
     wasm_vcg
     obtain ⟨r2raw, _, b2, hE2, hD2, hT2⟩ :=
-      ndj_process_line_core_decl_sound hext hc hProc bufPtr byteLen hInv1
+      ndj_process_line_core_decl_sound hsub hc hProc bufPtr byteLen hInv1
     wasm_call hE2 hD2 hT2
     · rfl
     · intro r2 ⟨res, hstk2, hSound⟩

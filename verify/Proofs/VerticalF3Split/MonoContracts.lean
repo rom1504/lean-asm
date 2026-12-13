@@ -41,14 +41,15 @@ def DeclMonoInv (m0 : ByteMem) (g0 : Nat → UInt32)
     (A : ArenaValid m g env lctx) : Prop :=
   g 5 = g0 5 ∧
   g 40 = g0 40 ∧
-  memAgreeOn m0 m 0x2C 0x05000000 ∧
+  memAgreeOn m0 m 0x2C 0x38 ∧
+  memAgreeOn m0 m 0x3C 0x05000000 ∧
   memAgreeOn m0 m 0x32800000 0x35000000 ∧
   AuxDisjExpr A
 
 theorem DeclMonoInv.init {m0 : ByteMem} {g0 : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A0 : ArenaValid m0 g0 env lctx) (hAux : AuxDisjExpr A0) :
     DeclMonoInv m0 g0 A0 :=
-  ⟨rfl, rfl, memAgreeOn_refl m0 _ _, memAgreeOn_refl m0 _ _, hAux⟩
+  ⟨rfl, rfl, memAgreeOn_refl m0 _ _, memAgreeOn_refl m0 _ _, memAgreeOn_refl m0 _ _, hAux⟩
 
 /-- `DeclMonoInv` is preserved across any non-allocating step that preserves `g`,
     `[0x2C, 0x35000000)`, and `exprValid`/`denoteExpr`. -/
@@ -61,7 +62,8 @@ theorem DeclMonoInv.of_coreFrame {m0 m1 m2 : ByteMem} {g0 g : Nat → UInt32}
     DeclMonoInv m0 g0 A2 := by
   refine ⟨hInv1.1, hInv1.2.1,
     memAgreeOn_trans hInv1.2.2.1 (fun a h1 h2 => hmag a h1 (by omega)),
-    memAgreeOn_trans hInv1.2.2.2.1 (fun a h1 h2 => hmag a (by omega) h2),
+    memAgreeOn_trans hInv1.2.2.2.1 (fun a h1 h2 => hmag a (by omega) (by omega)),
+    memAgreeOn_trans hInv1.2.2.2.2.1 (fun a h1 h2 => hmag a (by omega) h2),
     fun e he n ls hde => ?_⟩
   rw [heV] at he; rw [heD] at hde
   have hlt := A1.expr_valid_lt e he
@@ -79,20 +81,21 @@ theorem DeclMonoInv.of_coreFrame {m0 m1 m2 : ByteMem} {g0 g : Nat → UInt32}
     (read32_eq_of_memAgreeOn hmag (c := exprAddr e + 12) (by omega)
       (by unfold exprMaxEntries at hlt; omega) (by unfold exprMaxEntries at hlt; omega)).symm
   rw [hr8, hr12]
-  exact hInv1.2.2.2.2 e he n ls hde
+  exact hInv1.2.2.2.2.2 e he n ls hde
 
 /-- Relational monotone frame between two `ArenaValid` states (independent of anchor). -/
 def MonoFrame {m1 m2 : ByteMem} {g1 g2 : Nat → UInt32} {env : VEnv} {lctx : VLctx}
     (A1 : ArenaValid m1 g1 env lctx) (A2 : ArenaValid m2 g2 env lctx) : Prop :=
   ArenaMono A1 A2 ∧
   g2 5 = g1 5 ∧ g2 6 = g1 6 ∧ g2 10 = g1 10 ∧ g2 40 = g1 40 ∧ g2 41 = g1 41 ∧
-  memAgreeOn m1 m2 0x2C 0x05000000 ∧
+  memAgreeOn m1 m2 0x2C 0x38 ∧
+  memAgreeOn m1 m2 0x3C 0x05000000 ∧
   memAgreeOn m1 m2 0x32800000 0x35000000 ∧
   (AuxDisjExpr A1 → AuxDisjExpr A2)
 
 theorem MonoFrame.refl {m g env lctx} (A : ArenaValid m g env lctx) : MonoFrame A A :=
   ⟨ArenaMono.refl A, rfl, rfl, rfl, rfl, rfl,
-   memAgreeOn_refl m _ _, memAgreeOn_refl m _ _, id⟩
+   memAgreeOn_refl m _ _, memAgreeOn_refl m _ _, memAgreeOn_refl m _ _, id⟩
 
 theorem MonoFrame.trans {m1 m2 m3 g1 g2 g3 env lctx}
     {A1 : ArenaValid m1 g1 env lctx} {A2 : ArenaValid m2 g2 env lctx}
@@ -104,7 +107,8 @@ theorem MonoFrame.trans {m1 m2 m3 g1 g2 g3 env lctx}
    h23.2.2.2.2.2.1.trans h12.2.2.2.2.2.1,
    memAgreeOn_trans h12.2.2.2.2.2.2.1 h23.2.2.2.2.2.2.1,
    memAgreeOn_trans h12.2.2.2.2.2.2.2.1 h23.2.2.2.2.2.2.2.1,
-   fun h => h23.2.2.2.2.2.2.2.2 (h12.2.2.2.2.2.2.2.2 h)⟩
+   memAgreeOn_trans h12.2.2.2.2.2.2.2.2.1 h23.2.2.2.2.2.2.2.2.1,
+   fun h => h23.2.2.2.2.2.2.2.2.2 (h12.2.2.2.2.2.2.2.2.2 h)⟩
 
 theorem DeclMonoInv.of_monoFrame {m0 m1 m2 : ByteMem} {g0 g1 g2 : Nat → UInt32}
     {env : VEnv} {lctx : VLctx}
@@ -115,7 +119,8 @@ theorem DeclMonoInv.of_monoFrame {m0 m1 m2 : ByteMem} {g0 g1 g2 : Nat → UInt32
    hF.2.2.2.2.1.trans hInv1.2.1,
    memAgreeOn_trans hInv1.2.2.1 hF.2.2.2.2.2.2.1,
    memAgreeOn_trans hInv1.2.2.2.1 hF.2.2.2.2.2.2.2.1,
-   hF.2.2.2.2.2.2.2.2 hInv1.2.2.2.2⟩
+   memAgreeOn_trans hInv1.2.2.2.2.1 hF.2.2.2.2.2.2.2.2.1,
+   hF.2.2.2.2.2.2.2.2.2 hInv1.2.2.2.2.2⟩
 
 -- =============================================================================
 -- 2. Expression Side Conditions for Allocating Real-Bytecode Type Inference

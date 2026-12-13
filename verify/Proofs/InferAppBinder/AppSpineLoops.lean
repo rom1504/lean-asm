@@ -353,20 +353,41 @@ theorem chk_infer_app_spine_loop_pwp {env : ModuleEnv} {envV : VEnv} {lctx : VLc
           simp only [setAt, beq_self_eq_true, ↓reduceIte] at hHitNe
           exact fun h => by simp [h] at hHitNe
         apply pwp_i32Const
-        obtain ⟨spS, bS, hspS, hbS, hpS, hrS, hPwpS⟩ := O.statInc_pwp mem globals 40
+        obtain ⟨spS, bS, hspS, hbS, hpS, hrS, hPwpS⟩ := O.statInc_pwp A hInv 40 (by decide)
         refine pwp_call (args := [40]) (rest := []) hspS hbS (by simp [popArgs, hpS]) ?_
         refine hPwpS.weaken (fun c3 st3 h3 hcc3 res3 hres3 => ?_)
-        obtain ⟨_, hMemS, hGlobS⟩ := h3 hcc3
+        obtain ⟨_, hGlobS, _, hMemOutS, A1, hMono1, hInv1⟩ := h3 hcc3
         simp only [hrS, takeResults] at hres3; cases hres3
-        rw [hMemS, hGlobS]
+        have hWsBS : memSliceAgree mem st3.mem 0x3B000000 0x3C000000 :=
+          fun x hx1 _ => hMemOutS x (Or.inr (by have h40 : (40 : UInt32).toNat = 40 := rfl; omega))
+        have hFr1 : FramesValid A1 origRoot spBase frames spArgs curRoot :=
+          hFr.of_mono_wsB hMono1 hWsBS
+        have hArgs1 : ArgsValid A1 spArgs (locals 4).toNat argsRev := by
+          refine ⟨hArgs.1, hArgs.2.1, hArgs.2.2.1, fun k hk => ?_⟩
+          have hkLt : k < (locals 4).toNat := by rw [← hArgs.1]; exact hk
+          have hSlot : (spArgs + UInt32.ofNat (k * 4)).toNat = spArgs.toNat + k * 4 := by
+            rw [UInt32.toNat_add, ofNat_toNat_lt (by omega)]; omega
+          rw [read32_eq_of_memSliceAgree hWsBS (by omega) (by omega) (by omega)]
+          have ⟨hv, hd⟩ := hArgs.2.2.2 k hk
+          exact ⟨(hMono1.1 _ hv).1, (hMono1.1 _ hv).2.trans hd⟩
+        have hHit1 := hHit hNe0
         apply pwp_br
-        exact hCont _ ⟨rfl, by simp [setAt, hL0], by simp [setAt, hL1], by simp [setAt, hL2],
-          hG6, hG41, hSpLo, hSpHi, hG10,
-          A, argsRev, hMono, hInv, hFr, hRtV, by simp [setAt]; exact hCurV,
-          by simp [setAt]; exact hCurCl, by simp [setAt]; exact hCurSz,
-          by simp [setAt]; exact hSpine, by simp [setAt]; exact hArgs, hArgsCl,
-          fun _ => by simp only [setAt, beq_self_eq_true, ↓reduceIte, show (3 == 10) = false by decide,
-            show (3 == 14) = false by decide]; exact hHit hNe0⟩
+        refine hCont _ ⟨rfl, by simp [setAt, hL0], by simp [setAt, hL1], by simp [setAt, hL2],
+          by rw [hGlobS]; exact hG6, by rw [hGlobS]; exact hG41, hSpLo, hSpHi,
+          by rw [hGlobS]; exact hG10,
+          A1, argsRev, ArenaMono.trans hMono hMono1, hInv1, hFr1,
+          (hMono1.1 _ hRtV).1,
+          by simp [setAt]; exact (hMono1.1 _ hCurV).1,
+          by simp [setAt]; rw [(hMono1.1 _ hCurV).2]; exact hCurCl,
+          by simp [setAt]; rw [(hMono1.1 _ hCurV).2]; exact hCurSz,
+          by simp [setAt]; rw [(hMono1.1 _ hRtV).2, (hMono1.1 _ hCurV).2]; exact hSpine,
+          by simp [setAt]; exact hArgs1, hArgsCl,
+          fun _ => by
+            simp only [setAt, beq_self_eq_true, show (3 == 10) = false by decide,
+              show (3 == 14) = false by decide, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨(hMono1.1 _ hHit1.1).1,
+              by rw [(hMono1.1 _ hHit1.1).2]; exact hHit1.2.1,
+              by rw [(hMono1.1 _ hCurV).2, (hMono1.1 _ hHit1.1).2]; exact hHit1.2.2⟩⟩
       · -- Cache miss (`tyHit == 0`): continue to `hAfterCache`
         intro hHitEq
         have hEq0 : tyHit = 0 := by
