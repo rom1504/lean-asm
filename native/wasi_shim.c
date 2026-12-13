@@ -1986,6 +1986,15 @@ static u32 run_worker(
         }
         if (!ok) {
           u32 code = wasm_get_err_code(inst);
+          if (prof) {
+            u32 a1 = 0, a2 = 0;
+            memcpy(&a1, inst->w2c_memory.data + 4, 4);
+            memcpy(&a2, inst->w2c_memory.data + 8, 4);
+            fprintf(stderr, "  worker[%d] FAIL did=%u code=%u arg1=0x%x arg2=0x%x exprs=0x%x aux=0x%x\n",
+                    rank, did, code, a1, a2,
+                    w2c_lean__kernel__wasi_expr_mark(inst),
+                    w2c_lean__kernel__wasi_aux_mark(inst));
+          }
           u32 expected = 0u;
           __atomic_compare_exchange_n(
               &shared->err_code, &expected, code, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);

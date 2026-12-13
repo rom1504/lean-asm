@@ -280,3 +280,36 @@ import Verify
 #print axioms Proofs.Completeness.inferTypeComplete_mdata_miss_mono_allKernelEnv
 #print axioms Proofs.Completeness.inferTypeComplete_app_miss_mono_allKernelEnv
 #print axioms Proofs.Completeness.inferTypeComplete_binder_miss_mono_allKernelEnv
+
+-- Wave 27 Flagship Theorems (Phase A + Phase B)
+#print axioms Wasm.SymExecPost.symPost_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_100pct_decoded
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_no_callIndirect
+#print axioms Proofs.WhnfDefEqSound.step_defEqCached_of_pwpn
+#print axioms Proofs.WhnfDefEqSound.step_defEqCore_of_pwpn
+#print axioms Proofs.CoreDttSound.core_dtt_knot_closed_allKernelEnv
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_core_dtt_knot_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_infer_type_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_is_def_eq_types_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_whnf_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_chk_add_decl_sound
+#print axioms Proofs.E4InductQuot.add_mutual_inductive_pwp
+#print axioms Proofs.E4InductQuot.add_mutual_inductive_validEnvStrict_sound
+#print axioms Proofs.E4InductQuot.add_inductive_validEnvStrict_sound
+#print axioms Proofs.E4InductQuot.add_quot_validEnvStrict_sound
+#print axioms Proofs.NdjsonEntry.verify_ndj_skip_ws_typedExecRaw_sound
+#print axioms Proofs.NdjsonEntry.verify_ndj_read_string_pwp
+#print axioms Proofs.NdjsonEntry.verify_ndj_skip_value_pwp
+#print axioms Proofs.NdjsonEntry.verify_check_ndjson_end_to_end
+#print axioms Proofs.NdjsonEntry.wasi_start_stream_acceptance
+#print axioms Proofs.Completeness.expr_mk_sort_miss_complete_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_let_body_complete_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_app_body_complete_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_binder_body_complete_allKernelEnv
+#print axioms Proofs.Completeness.verifyPairComplete_fused_lam_forall_allKernelEnv
+#print axioms Proofs.Completeness.r2_is_def_eq_core_struct_allKernelEnv
+#print axioms Proofs.Completeness.whnf_core_beta_complete_allKernelEnv
+#print axioms WasmToX86.compileInstr_sound
+#print axioms WasmToX86.compileInstrs_sound
+#print axioms WasmToX86.compileFunc_sound
+#print axioms WasmToX86.verifyKernelEnv_x86_sound
