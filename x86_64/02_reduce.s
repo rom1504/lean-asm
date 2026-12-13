@@ -15,6 +15,8 @@
 .equ WHNF_SET_MASK,     0x1FFF      # 8,192 sets * 2 ways * 16B = 256 KiB (L2/L3-resident!)
 .equ WHNF_CONST_CACHE,  0x35040000  # Dedicated closed-Const 2-way WHNF cache (2,048 sets * 32B = 64 KiB)
 .equ WHNF_CONST_MASK,   0x7FF       # 2,048 sets (never evicted by App/Proj traffic!)
+.equ WHNF_L2_CACHE,     0x35080000  # Adaptive L2 2-way victim WHNF cache (262,144 sets * 32B = 8 MiB)
+.equ WHNF_L2_MASK,      0x3FFFF     # Active only when g_trans_app_mask > 0x3FFF (heavy rfl decls)
 .equ DEFEQ_SET_MASK,    0xFFF       # 4,096 sets * 2 ways * 16B = 128 KiB (L2/L3-resident!)
 
 .equ EXPR_BVAR,         0
@@ -811,6 +813,7 @@ whnf_impl:
     mov     ecx, eax
     shr     ecx, 16
     xor     eax, ecx
+    mov     r11d, eax                   # save unmasked hash for L2 victim cache probe
     test    edx, edx
     jnz     .Lw_lu_main
     mov     r8, r12
@@ -864,9 +867,13 @@ whnf_impl:
     and     edi, esi
     cmovnz  r8d, [r15 + rax + 24]
     test    r8d, r8d
-    jz      .Lw_init_sp
+    jz      .Lw_l1_miss
     mov     eax, r8d
     jmp     .Lw_ret
+.Lw_l1_miss:
+    # Adaptive L2 victim cache probe (cold out-of-line; ONLY active when g_trans_app_mask > 0xFFFF)
+    cmp     dword ptr [rip + g_trans_app_mask], 0xFFFF
+    ja      .Lw_lu_l2
 
 .Lw_init_sp:
     mov     eax, [rip + g_sp_a]
@@ -1729,6 +1736,10 @@ whnf_impl:
     mov     r8d, [rip + g_trans_epoch]
     lea     r8d, [r8d * 2 + 1]
 .Lw_ep_ok:
+    # Adaptive L2 victim spill (cold out-of-line; ONLY active when g_trans_app_mask > 0xFFFF)
+    cmp     dword ptr [rip + g_trans_app_mask], 0xFFFF
+    ja      .Lw_st_l2_spill
+.Lw_st_l1_only:
     # Shift way0 -> way1, write way0
     mov     r9,  [r15 + rcx]
     mov     r10, [r15 + rcx + 8]
@@ -1952,6 +1963,83 @@ whnf:
 whnf_core:
     xor     esi, esi
     jmp     whnf_impl
+
+# Cold out-of-line Adaptive L2 WHNF victim cache handlers (never fetched into I-cache on Mathlib!)
+.Lw_lu_l2:
+    mov     eax, r11d
+    and     eax, WHNF_L2_MASK
+    shl     eax, 5
+    add     eax, WHNF_L2_CACHE
+    # L2 Way 0
+    xor     edi, edi
+    xor     esi, esi
+    mov     r10d, [r15 + rax]
+    cmp     r10d, ecx
+    sete    dil
+    cmp     r10d, r9d
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + 4], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + 12], edx
+    sete    sil
+    and     edi, esi
+    cmovnz  r8d, [r15 + rax + 8]
+    # L2 Way 1
+    xor     edi, edi
+    xor     esi, esi
+    mov     r10d, [r15 + rax + 16]
+    cmp     r10d, ecx
+    sete    dil
+    cmp     r10d, r9d
+    sete    sil
+    or      edi, esi
+    cmp     [r15 + rax + 20], r12d
+    sete    sil
+    and     edi, esi
+    cmp     [r15 + rax + 28], edx
+    sete    sil
+    and     edi, esi
+    cmovnz  r8d, [r15 + rax + 24]
+    test    r8d, r8d
+    jz      .Lw_init_sp
+    mov     eax, r8d
+    jmp     .Lw_ret
+
+.Lw_st_l2_spill:
+    cmp     ecx, WHNF_CONST_CACHE
+    jae     .Lw_st_l1_only
+    mov     edi, [r15 + rcx + 16]                       # old_way1.epoch
+    mov     esi, [rip + g_cache_epoch]
+    shl     esi, 1
+    cmp     edi, esi
+    je      .Lw_st_spill
+    mov     esi, [rip + g_trans_epoch]
+    lea     esi, [rsi * 2 + 1]
+    cmp     edi, esi
+    jne     .Lw_st_l1_only
+.Lw_st_spill:
+    mov     edi, [r15 + rcx + 20]                       # old_way1.key
+    mov     esi, [r15 + rcx + 28]                       # old_way1.gen
+    imul    edi, edi, 0x9E3779B9
+    imul    esi, esi, 0x85EBCA6B
+    xor     edi, esi
+    mov     esi, edi
+    shr     esi, 16
+    xor     edi, esi
+    and     edi, WHNF_L2_MASK
+    shl     edi, 5
+    add     edi, WHNF_L2_CACHE
+    mov     r9,  [r15 + rdi]
+    mov     r10, [r15 + rdi + 8]
+    mov     [r15 + rdi + 16], r9
+    mov     [r15 + rdi + 24], r10
+    mov     r9,  [r15 + rcx + 16]
+    mov     r10, [r15 + rcx + 24]
+    mov     [r15 + rdi],      r9
+    mov     [r15 + rdi + 8],  r10
+    jmp     .Lw_st_l1_only
 
 # -----------------------------------------------------------------------------
 # whnf_register_hot_decl(edi=name (<64), esi=decl_id)

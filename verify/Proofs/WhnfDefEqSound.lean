@@ -5,6 +5,7 @@ import Proofs.WhnfDefEqSound.WhnfZeta
 import Proofs.WhnfDefEqSound.WhnfBeta
 import Proofs.WhnfDefEqSound.DefEqLeaf
 import Proofs.WhnfDefEqSound.DefEqStruct
+import Proofs.WhnfDefEqSound.RealDefEqCore
 import Proofs.WhnfDefEqSound.DefEqCached
 import Proofs.WhnfDefEqSound.WhnfDelta
 import Proofs.WhnfDefEqSound.WhnfProjIota
@@ -27,8 +28,13 @@ import Proofs.WhnfDefEqSound.DefEqEtaProofIrrel
     `$r2_levels_equiv` (178), and `$r2_def_eq_leaf` (193, `Sort` & `BVar`).
   - `DefEqStruct`: Real-bytecode proofs of `$r2_is_def_eq_spine` (192, `App` congruence)
     and `$r2_is_def_eq_binding` (200, `Lam` / `ForallE` congruence).
-  - `DefEqCached`: DefEq cache soundness & preservation (`DefEqCacheValid`,
-    `defEqCache_write_slot_preserves`), WHNF-assisted conversion (`whnf_def_eq_sound`),
-    zero-contract `defEqCachedContract_of_bytecode` constructing `DefEqCachedContract`,
-    and top-level `is_def_eq_sound` / `is_def_eq_types_sound`.
+  - `RealDefEqCore`: Real-bytecode `PWP` soundness of the 1,098-byte `$r2_is_def_eq_core`
+    (`spec_202`, `Generated.Decoded.body_r2_is_def_eq_core`) with zero-axiom `allKernelEnv`
+    satisfiability (`allKernelEnv_satisfies_realDefEqCoreBytecodeEnv`).
+  - `DefEqCached`: Real-bytecode `PWP` soundness of the 506-byte `$r2_is_def_eq_cached`
+    (`spec_205`, `Generated.Decoded.body_r2_is_def_eq_cached`), 2-way DefEq cache write &
+    LRU-copy preservation (`DefEqCacheValid`, `defEqCache_write_slot_preserves`,
+    `defEqCache_copy_slot_preserves`), `0x38` budget guard & `g 37` framing, WHNF-assisted
+    conversion (`whnf_def_eq_sound`), `defEqCachedContract_of_bytecode`, and top-level
+    `is_def_eq_sound` / `is_def_eq_types_sound` with zero synthetic stubs.
 -/

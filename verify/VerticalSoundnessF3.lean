@@ -10,3 +10,11 @@ import Proofs.VerticalF3Split.AddDeclInsert
 import Proofs.VerticalF3Split.AddDecl
 import Proofs.VerticalF3Split.Entrypoints
 import Proofs.VerticalF3Split.KernelInit
+import Proofs.VerticalF3Split.SubEnv
+import Proofs.VerticalF3Split.MonoContracts
+import Proofs.VerticalF3Split.MonoInferHelpers
+import Proofs.VerticalF3Split.MonoInferType
+import Proofs.VerticalF3Split.MonoSortDefEq
+import Proofs.VerticalF3Split.MonoDeclCheck
+import Proofs.VerticalF3Split.MonoAddDeclPhases
+import Proofs.VerticalF3Split.MonoAddDecl
