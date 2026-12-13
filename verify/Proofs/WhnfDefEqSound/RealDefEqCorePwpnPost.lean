@@ -120,8 +120,7 @@ theorem pwpn_call_whnf_core_knot {env Inv n} (ih : CoreDttKnotState env Inv n) (
   | nil => rw [hstk] at hrv; cases hrv
   | cons w _ =>
     rw [hstk, show spec_184.numResults = 1 from rfl] at hrv; simp only [takeResults, Option.some.injEq] at hrv; subst hrv
-    have hw : w ≠ 0 := hNz hcb w (by simp [hstk, takeResults])
-    obtain ⟨A', hF, hI', hwV, hDeq⟩ := hPost hcb w (by simp [hstk, takeResults]) hw
+    obtain ⟨A', hF, hI', hwV, hDeq⟩ := hPost hcb w (by simp [hstk, takeResults])
     exact hk resSt.mem resSt.globals A' w hF hI' hwV hDeq
 
 theorem pwpn_call_is_def_eq_knot {env Inv n} (ih : CoreDttKnotState env Inv n)

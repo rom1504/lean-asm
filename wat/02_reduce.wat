@@ -797,36 +797,25 @@
 
   ;; Unwind App/MData spine onto Work Stack A; returns head ExprId, or -1 on stack overflow.
   (func $r2_unwind_app_spa (param $cur i32) (result i32)
-    (local $sp i32)
-    (local $eoff i32)
     (local $tag i32)
-    (local.set $sp (global.get $g_sp_a))
     (block $done
       (loop $lp
-        (local.set $eoff (i32.shl (local.get $cur) (i32.const 5)))
-        (local.set $tag (i32.load offset=0x06800000 (local.get $eoff)))
-        (if (i32.eq (local.get $tag) (i32.const 4)) ;; App (hot path first!)
+        (local.set $tag (call $r2_expr_tag (local.get $cur)))
+        (if (i32.eq (local.get $tag) (i32.const 11)) ;; MData
+          (then (local.set $cur (call $r2_expr_a (local.get $cur))) (br $lp))
+        )
+        (if (i32.eq (local.get $tag) (i32.const 4)) ;; App
           (then
-            (if (i32.ge_u (local.get $sp) (i32.const 0x3AFFFFF0))
-              (then
-                (global.set $g_sp_a (local.get $sp))
-                (call $set_error (i32.const 13) (local.get $sp) (i32.const 0))
-                (return (i32.const -1))
-              )
+            (if (i32.eqz (call $r2_spa_push (call $r2_expr_b (local.get $cur))))
+              (then (return (i32.const -1)))
             )
-            (i32.store (local.get $sp) (i32.load offset=0x06800008 (local.get $eoff)))
-            (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
-            (local.set $cur (i32.load offset=0x06800004 (local.get $eoff)))
+            (local.set $cur (call $r2_expr_a (local.get $cur)))
             (br $lp)
           )
-        )
-        (if (i32.eq (local.get $tag) (i32.const 11)) ;; MData
-          (then (local.set $cur (i32.load offset=0x06800004 (local.get $eoff))) (br $lp))
         )
         (br $done)
       )
     )
-    (global.set $g_sp_a (local.get $sp))
     (local.get $cur)
   )
 

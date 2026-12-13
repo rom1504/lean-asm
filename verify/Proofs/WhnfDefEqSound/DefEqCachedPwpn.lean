@@ -66,7 +66,7 @@ theorem defEqCacheKnotInv_ops (env : VEnv) : DefEqCachedInvOps env (DefEqCacheKn
     have hF : KnotFrame A A' := by
       refine ⟨ArenaMono.refl A, hsz, hglob 5 (by decide), hglob 6 (by decide), hglob 10 (by decide),
         hglob 40 (by decide), hglob 41 (by decide), fun x hx _ => (hmem x (by omega)).symm,
-        fun x hx _ => (hmem x (by omega)).symm, fun hAux e he nm ls hde => ?_⟩
+        fun x hx _ => (hmem x (by omega)).symm, fun x hx _ => (hmem x (by omega)).symm, fun hAux e he nm ls hde => ?_⟩
       have hlt := A.expr_valid_lt e he; have hea := exprAddr_toNat e hlt
       have hr32 : ∀ c : UInt32, 60 ≤ c.toNat → c.toNat + 4 ≤ 2 ^ 32 → _ = _ := fun c hc hnw =>
         ByteMem.read32_eq_of_read8_eq (hmem c (by omega))

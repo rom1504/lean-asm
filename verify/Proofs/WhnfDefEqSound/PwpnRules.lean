@@ -599,7 +599,7 @@ theorem pwpn_call_stat_inc_knotFrame {n : Nat} {m : ByteMem} {g : Nat → UInt32
   let A' := ArenaValid.of_whnf_scratch_mod A hsz (fun x hx => hdisj x (by unfold WhnfScratchRegion at hx; omega)) (fun _ _ _ _ _ => rfl)
   have hF : KnotFrame A A' := by
     refine ⟨ArenaMono.refl A, hsz, rfl, rfl, rfl, rfl, rfl, fun x hx _ => (hge x (by omega)).symm,
-      fun x hx _ => (hge x (by omega)).symm, fun hAux e he nm ls hde => ?_⟩
+      fun x hx _ => (hge x (by omega)).symm, fun x hx _ => (hge x (by omega)).symm, fun hAux e he nm ls hde => ?_⟩
     have hlt := A.expr_valid_lt e he; have hea := exprAddr_toNat e hlt
     have hr32 : ∀ c : UInt32, 0x2C ≤ c.toNat → c.toNat + 4 ≤ 2 ^ 32 → st1.mem.read32 c = m.read32 c := fun c hc hnw =>
       ByteMem.read32_eq_of_read8_eq (hge c hc)
@@ -647,7 +647,8 @@ theorem knotFrame_of_defEqCache_mod {m m' : ByteMem} {g : Nat → UInt32} {env l
   intro A'
   refine ⟨⟨ArenaMono.refl A, hsz, rfl, rfl, rfl, rfl, rfl,
     fun x _ h2 => (hdisj x (by unfold DefEqCacheRegion; omega)).symm,
-    fun x _ h2 => (hdisj x (by unfold DefEqCacheRegion; omega)).symm, fun hAux e he nm ls hde => ?_⟩, rfl, rfl⟩
+    fun x _ h2 => (hdisj x (by unfold DefEqCacheRegion; omega)).symm,
+    fun x h1 _ => (hdisj x (by unfold DefEqCacheRegion; omega)).symm, fun hAux e he nm ls hde => ?_⟩, rfl, rfl⟩
   have hlt := A.expr_valid_lt e he; have hea := exprAddr_toNat e hlt
   have hr32 : ∀ c : UInt32, c.toNat + 4 ≤ 0x37000000 → m'.read32 c = m.read32 c := fun c hc =>
     ByteMem.read32_eq_of_read8_eq (hdisj c (by unfold DefEqCacheRegion; omega))
