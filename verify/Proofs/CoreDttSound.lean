@@ -214,4 +214,76 @@ theorem witness_polyIdAx_typedEval_zero_contracts
   obtain ⟨_, hA', hVE'⟩ := hSound [polyIdAxDecl] m' g' [polyIdAxDecl] hTypedTrace
   exact ⟨hTypedTrace, hA', hVE'⟩
 
+-- =============================================================================
+-- 3. Wave 24 Real-Generated `allKernelEnv` Instantiations (Zero Fake Stubs)
+-- =============================================================================
+
+/-- Direct real-bytecode `$chk_infer_app` soundness wired onto `Generated.All.allKernelEnv`. -/
+theorem allKernelEnv_chk_infer_app_pwp {envV : VEnv} {lctx : VLctx}
+    (O : Proofs.InferAppBinder.AppOps allKernelEnv envV lctx) {m g} (A : ArenaValid m g envV lctx)
+    (e : UInt32) (hInv : O.inv A) (heV : A.exprValid e)
+    (heCl : (A.denoteExpr e).looseBVarRange = 0) (hSz : sizeOf (A.denoteExpr e) < 2 ^ 31)
+    (hg41 : g 41 = 0) (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3C000000) :
+    Wasm.Hoare.PWP allKernelEnv Proofs.InferAppBinder.chkInferAppInstrs ⟨initLocals [e], g, m, []⟩
+      (fun c st' => (c = .normal ∨ c = .ret) →
+        ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
+          st'.globals 10 = g 10 ∧ st'.globals 6 = g 6 ∧ st'.globals 41 = 0 ∧
+          ∃ A' : ArenaValid st'.mem st'.globals envV lctx,
+            Proofs.InferAppBinder.ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
+            Spec.HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty)) :=
+  Proofs.InferAppBinder.chk_infer_app_pwp O A e hInv heV heCl hSz hg41 hSpLo hSpHi
+
+/-- Direct real-bytecode `$chk_infer_lam` soundness wired onto `Generated.All.allKernelEnv`
+    (with `hEnv240` discharged mechanically from `allKernelEnv_satisfies_realCoreDttEnv`). -/
+theorem allKernelEnv_chk_infer_lam_pwp {envV : VEnv} {lctx : VLctx}
+    (O : Proofs.InferAppBinder.BinderOps allKernelEnv envV) {m g} (A : ArenaValid m g envV lctx)
+    (hInv : O.inv A) (e : UInt32) (heV : A.exprValid e) (hSz : sizeOf (A.denoteExpr e) < 2 ^ 28)
+    (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
+    (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32) (hg41 : g 41 = 0)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false) :
+    Wasm.Hoare.PWP allKernelEnv Proofs.InferAppBinder.chkInferLamInstrs ⟨initLocals [e], g, m, []⟩
+      (fun c st' => (c = .normal ∨ c = .ret) →
+        ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
+          st'.globals 6 = g 6 ∧ st'.globals 10 = g 10 ∧ st'.globals 41 = g 41 ∧
+          ∃ A' : ArenaValid st'.mem st'.globals envV lctx,
+            Proofs.InferAppBinder.ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
+            Spec.HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty)) :=
+  Proofs.InferAppBinder.chk_infer_lam_pwp O allKernelEnv_satisfies_realCoreDttEnv.h240
+    A hInv e heV hSz hSpLo hSpHi hLctxRoom hg41 hFreshFVar
+
+/-- Direct real-bytecode `$chk_infer_forall` soundness wired onto `Generated.All.allKernelEnv`
+    (with `hEnv240` discharged mechanically from `allKernelEnv_satisfies_realCoreDttEnv`). -/
+theorem allKernelEnv_chk_infer_forall_pwp {envV : VEnv} {lctx : VLctx}
+    (O : Proofs.InferAppBinder.BinderOps allKernelEnv envV) {m g} (A : ArenaValid m g envV lctx)
+    (hInv : O.inv A) (e : UInt32) (heV : A.exprValid e) (hSz : sizeOf (A.denoteExpr e) < 2 ^ 28)
+    (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
+    (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false) :
+    Wasm.Hoare.PWP allKernelEnv Proofs.InferAppBinder.chkInferForallInstrs ⟨initLocals [e], g, m, []⟩
+      (fun c st' => (c = .normal ∨ c = .ret) →
+        ∀ ty, takeResults 1 st'.stack = some [ty] → ty ≠ 0 →
+          st'.globals 6 = g 6 ∧ st'.globals 10 = g 10 ∧ st'.globals 41 = g 41 ∧
+          ∃ A' : ArenaValid st'.mem st'.globals envV lctx,
+            Proofs.InferAppBinder.ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
+            Spec.HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty)) :=
+  Proofs.InferAppBinder.chk_infer_forall_pwp O allKernelEnv_satisfies_realCoreDttEnv.h240
+    A hInv e heV hSz hSpLo hSpHi hLctxRoom hFreshFVar
+
+/-- Direct real-bytecode `$chk_infer_let` soundness wired onto `Generated.All.allKernelEnv`. -/
+theorem allKernelEnv_chk_infer_let_sound {envV : VEnv} {lctx : VLctx}
+    (O : LetOps allKernelEnv envV) {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32}
+    (A : ArenaValid m g envV lctx) (hInv : O.inv A)
+    {e ty : UInt32} (heV : A.exprValid e) (heCl : (A.denoteExpr e).looseBVarRange = 0)
+    (hSz : sizeOf (A.denoteExpr e) < 2 ^ 28)
+    (hSpLo : 0x3B000000 ≤ (g 10).toNat) (hSpHi : (g 10).toNat ≤ 0x3BFFFFF0)
+    (hLctxRoom : (g 6).toNat + sizeOf (A.denoteExpr e) < 2 ^ 32) (hg41 : g 41 = 0)
+    (hFreshFVar : ∀ id : VName, (g 6).toNat < id.toNat → (A.denoteExpr e).occursFVar id = false)
+    (hty : ty ≠ 0)
+    (hExec : byteExecRaw allKernelEnv f rawBody_chk_infer_let [e] g m = some ([ty], g', m')) :
+    g' 6 = g 6 ∧ g' 10 = g 10 ∧ g' 41 = 0 ∧
+    ∃ A' : ArenaValid m' g' envV lctx,
+      Proofs.InferAppBinder.ArenaMono A A' ∧ O.inv A' ∧ A'.exprValid ty ∧
+      Spec.HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty) :=
+  chk_infer_let_sound O A hInv heV heCl hSz hSpLo hSpHi hLctxRoom hg41 hFreshFVar hty hExec
+
 end Proofs.CoreDttSound

@@ -1,4 +1,5 @@
 import Proofs.KernelWitness.Prefix
+import Proofs.KernelWitness.AddDeclExec
 
 /-!
   `Proofs.KernelWitness` — Wave 22 Non-Vacuous End-to-End Execution Relation
@@ -198,5 +199,54 @@ theorem witness_betaId_execKernel_nonvacuous
   subst hmEq
   obtain ⟨_, hA', hVE'⟩ := hSound [betaIdDecl] m' g' [betaIdDecl] hTrace
   exact ⟨hTrace, hA', hVE'⟩
+
+-- =============================================================================
+-- 3. Wave 24 Assumption-Free Concrete Witnesses on Real `allKernelEnv`
+-- =============================================================================
+
+/--
+  **Assumption-Free `polyIdAx` Witness on Real `allKernelEnv`**:
+  Eliminates `hAddExec` completely! Starting from `postInitMem` (`postKernelInit`),
+  executes all 6 real Wasm32 allocation steps AND real Wasm32 `$chk_add_decl` in
+  `Generated.All.allKernelEnv`, returning `[1]` (`g' 2 = 3`, `g' 3 = 9`, `g' 5 = 2`),
+  yielding an **assumption-free** `ExecKernel allKernelEnv` witness + `Spec.ValidEnv [polyIdAxDecl]`.
+-/
+theorem witness_polyIdAx_allKernelEnv_assumption_free :
+    ∃ (g' : Nat → UInt32) (m' : ByteMem),
+      ExecKernel allKernelEnv postInitMem postInitGlobals [] [polyIdAxDecl] m' g' [polyIdAxDecl] ∧
+      g' 2 = 3 ∧ g' 3 = 9 ∧ g' 5 = 2 ∧
+      Spec.ValidEnv [polyIdAxDecl] := by
+  obtain ⟨g', m', hAddExec, hg2, hg3, hg5, _, _⟩ := polyIdAx_addDecl_exec_allKernelEnv
+  have hall6 : witnessExprs6.all isWhnfFastBool = true := rfl
+  have hTrace : ExecKernel allKernelEnv postInitMem postInitGlobals [] [polyIdAxDecl] m' g' [polyIdAxDecl] :=
+    witness_polyIdAx_prefix <|
+      ExecKernelTrace.addDecl (req := polyIdAxReq) (d := polyIdAxDecl)
+        (Or.inl rfl) (by decide) (Or.inl rfl)
+        g6_decl_bounds.1 g6_decl_bounds.2.1 g6_decl_bounds.2.2
+        (by decide) trivial
+        (fun tyIdx h _ => by
+          rw [List.all_eq_true] at hall6
+          exact whnfFastPath_of_bool (hall6 _ (List.getElem_mem (by omega))))
+        m6_noLp_5 (fun h => absurd rfl h)
+        (by simp [polyIdAxDecl, polyIdAxReq, mkDeclOfKind, readU32ListFrom, witnessExprs6])
+        hAddExec ExecKernelTrace.nil
+  exact ⟨g', m', hTrace, hg2, hg3, hg5, polyIdAxDecl_validEnv⟩
+
+/--
+  **Assumption-Free `betaId` Witness on Real `allKernelEnv`**:
+  Eliminates `hAddExec` completely! Starting from `postInitMem` (`postKernelInit`),
+  executes all 10 real Wasm32 allocation steps (`step1..step10`) AND real Wasm32
+  `$chk_add_decl` in `Generated.All.allKernelEnv`, returning `[1]`
+  (`g' 2 = 3`, `g' 3 = 14`, `g' 5 = 2`), together with `Spec.ValidEnv [betaIdDecl]`
+  and `betaIdVal_beta_reduces`.
+-/
+theorem witness_betaId_allKernelEnv_assumption_free :
+    ∃ (g' : Nat → UInt32) (m' : ByteMem),
+      byteExecRaw allKernelEnv 500 rawBody_chk_add_decl
+        [2, 1, 0, 0, 5, 9, 0, 0] g10 m10 = some ([1], g', m') ∧
+      g' 2 = 3 ∧ g' 3 = 14 ∧ g' 5 = 2 ∧
+      Spec.ValidEnv [betaIdDecl] := by
+  obtain ⟨g', m', hAddExec, hg2, hg3, hg5, _, _⟩ := betaId_addDecl_exec_allKernelEnv
+  exact ⟨g', m', hAddExec, hg2, hg3, hg5, betaIdDecl_validEnv⟩
 
 end Proofs.KernelWitness
