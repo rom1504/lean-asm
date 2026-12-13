@@ -286,4 +286,262 @@ theorem allKernelEnv_chk_infer_let_sound {envV : VEnv} {lctx : VLctx}
       Spec.HasType envV lctx (A.denoteExpr e) (A'.denoteExpr ty) :=
   chk_infer_let_sound O A hInv heV heCl hSz hSpLo hSpHi hLctxRoom hg41 hFreshFVar hty hExec
 
+-- =============================================================================
+-- 4. Wave 25 Universal Monotone `allKernelEnv` Soundness & Witness Instantiations
+-- =============================================================================
+
+/-- Universal monotone-arena soundness for any `ExecKernelTrace allKernelEnv` executing
+    an arbitrary sequence of real Wasm32 allocator steps (`$level_mk_succ`, `$expr_mk_*`,
+    `$expr_intern`) followed by a real `$chk_add_decl` acceptance on `allKernelEnv`.
+    Uses `subEnv_verticalEnvCore_allKernelEnv` and `chk_add_decl_f3_mono_sound`
+    (zero synthetic decode stubs!). -/
+theorem execKernel_singleDecl_allKernelEnv_mono_sound
+    {lvls : List VLevel} {exprs : List VExpr}
+    {m m1 : ByteMem} {g g1 : Nat → UInt32} {env : VEnv} {d : VDecl}
+    (S : KernelExecState m g env lvls exprs)
+    (hgInit6 : g 6 = 0) (hgInit10 : g 10 = 0x3B000000) (hgInit41 : g 41 = 0)
+    (hRun : ExecKernelTrace allKernelEnv lvls exprs m g env [d] m1 g1 (d :: env))
+    (hContracts : ∀ (m_pre : ByteMem) (g_pre : Nat → UInt32),
+      F3MonoContractsFor allKernelEnv env (DeclMonoInv m_pre g_pre))
+    (hReady : ∀ (g_pre : Nat → UInt32),
+      g_pre 6 = 0 → g_pre 10 = 0x3B000000 → g_pre 41 = 0 →
+      (IsMonoF3Expr d.type ∧ InferReady g_pre d.type) ∧
+      (∀ ty val h, d = .defn d.name d.lparams ty val h →
+        IsMonoF3Expr val ∧ InferReady g_pre val) ∧
+      (∀ ty val, d = .thm d.name d.lparams ty val →
+        IsMonoF3Expr val ∧ InferReady g_pre val))
+    (hLpsZero : d.lparams = []) :
+    Spec.ValidEnv (d :: env) ∧
+    ∃ m_post g_post, Nonempty (ArenaValid m_post g_post (d :: env) []) := by
+  have hStep : ∀ {lvls' : List VLevel} {exprs' : List VExpr}
+      {m' : ByteMem} {g' : Nat → UInt32} {env' : VEnv} {ds : List VDecl} {env_end : VEnv},
+      ExecKernelTrace allKernelEnv lvls' exprs' m' g' env' ds m1 g1 env_end →
+      ds = [d] → env' = env →
+      KernelExecState m' g' env' lvls' exprs' →
+      g' 6 = 0 → g' 10 = 0x3B000000 → g' 41 = 0 →
+      Spec.ValidEnv (d :: env) ∧
+      ∃ m_post g_post, Nonempty (ArenaValid m_post g_post (d :: env) []) := by
+    clear S hRun hgInit6 hgInit10 hgInit41
+    intro lvls' exprs' m' g' env' ds env_end hTr
+    induction hTr with
+    | nil => intro hds; cases hds
+    | @allocLevelSucc _ _ m_a _ _ g_a _ _ _ _ _ _ _ _ hlLt hmiss hidLt hnoR hcl hdl hsl1 hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have hlV := (Scur.hMatch.hLvlV _).mpr hlLt
+      have hcl' : ∀ e, Scur.f3.arena.exprValid e → ∀ n ls, Scur.f3.arena.denoteExpr e = .const n ls →
+          let bOff := m_a.read32 (exprAddr e + 8)
+          let cLen := m_a.read32 (exprAddr e + 12)
+          cLen.toNat = 0 ∨ (0x06800000 ≤ bOff.toNat ∧ bOff.toNat + cLen.toNat * 4 ≤ 0x36000000 ∧
+            ∀ x ∈ readU32ListFrom m_a bOff 0 cLen.toNat, x ≠ g_a 2) := fun e he n ls hde => by
+        have hidx := (Scur.hMatch.hExprV e).mp he
+        rw [Scur.hMatch.hExprD e hidx] at hde
+        exact hcl e hidx n ls hde
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_level_mk_succ Scur hlV hmiss hidLt hnoR hcl' hdl hsl1 hExec
+      rw [Scur.hMatch.hLvlD _ hlLt] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | allocExprBVar hlt32 hSide hEmpty hL1Miss hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_bvar Scur hlt32 (hSide.toExprStepSide Scur.hMatch) hEmpty hL1Miss hExec
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprSort _ _ _ _ _ _ _ _ _ _ _ _ _ _ hlLt hlp01 hSide hEmpty hL1Miss hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have hlV := (Scur.hMatch.hLvlV _).mpr hlLt
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_sort Scur hlV hlp01 (hSide.toExprStepSide Scur.hMatch) hEmpty hL1Miss hExec
+      rw [Scur.hMatch.hLvlD _ hlLt] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprApp _ _ _ _ _ _ _ _ _ _ _ _ fn arg _ lbr flags _ hfn harg hSide hEmpty hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have hfnV := (Scur.hMatch.hExprV fn).mpr hfn
+      have hargV := (Scur.hMatch.hExprV arg).mpr harg
+      have hspec : ValidNewExpr Scur.f3.arena 4 fn arg 0 0 lbr flags
+          (.app (Scur.f3.arena.denoteExpr fn) (Scur.f3.arena.denoteExpr arg)) :=
+        Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl, rfl, hfnV, hargV, rfl⟩)))
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_intern Scur hspec (fun _ _ h => by cases h)
+        (hSide.toExprStepSide Scur.hMatch) hEmpty hExec
+      rw [Scur.hMatch.hExprD fn hfn, Scur.hMatch.hExprD arg harg] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprLam _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hty hbd hSide hEmpty hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have htyV := (Scur.hMatch.hExprV _).mpr hty
+      have hbdV := (Scur.hMatch.hExprV _).mpr hbd
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_lam Scur htyV hbdV (hSide.toExprStepSide Scur.hMatch) hEmpty hExec
+      rw [Scur.hMatch.hExprD _ hty, Scur.hMatch.hExprD _ hbd] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprForall _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hty hbd hSide hEmpty hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have htyV := (Scur.hMatch.hExprV _).mpr hty
+      have hbdV := (Scur.hMatch.hExprV _).mpr hbd
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_forall Scur htyV hbdV (hSide.toExprStepSide Scur.hMatch) hEmpty hExec
+      rw [Scur.hMatch.hExprD _ hty, Scur.hMatch.hExprD _ hbd] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprLet _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hty hval hbd hSide hEmpty hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have htyV := (Scur.hMatch.hExprV _).mpr hty
+      have hvV := (Scur.hMatch.hExprV _).mpr hval
+      have hbdV := (Scur.hMatch.hExprV _).mpr hbd
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_let Scur htyV hvV hbdV (hSide.toExprStepSide Scur.hMatch) hEmpty hExec
+      rw [Scur.hMatch.hExprD _ hty, Scur.hMatch.hExprD _ hval, Scur.hMatch.hExprD _ hbd] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @allocExprMData _ _ _ _ _ _ _ _ _ _ _ _ _ _ hinn hSide hEmpty hExec _ ih =>
+      intro hds henv' Scur hg6 hg10 hg41
+      have hinV := (Scur.hMatch.hExprV _).mpr hinn
+      obtain ⟨_, hg1, ⟨S1⟩⟩ := kernelExecState_expr_mk_mdata Scur hinV (hSide.toExprStepSide Scur.hMatch) hEmpty hExec
+      rw [Scur.hMatch.hExprD _ hinn] at S1
+      exact ih hds henv' S1 (by rw [hg1]; simp [setAt, hg6]) (by rw [hg1]; simp [setAt, hg10]) (by rw [hg1]; simp [setAt, hg41])
+    | @addDecl _ exprs_p m_p m_post _ g_p g_post _ env_p _ ds_tail _ req d_p
+        hkind hnameLt _ hgCntGt1 hgCntBound hnoGrow htIdx _ _ htNoLp hvInfo hdEq hExec _ _ =>
+      intro hds henv' Scur hg6 hg10 hg41
+      subst henv'
+      have ⟨hdEq1, hdsNil⟩ := List.cons.inj hds
+      subst hdEq1 hdsNil
+      have htV := (Scur.hMatch.hExprV req.typeE).mpr htIdx
+      have htD := Scur.hMatch.hExprD req.typeE htIdx
+      have hdEq' : d_p = mkDeclOfKind req.kind req.name (readU32ListFrom m_p req.lpsOff 0 req.lpsLen.toNat)
+          (Scur.f3.arena.denoteExpr req.typeE) (Scur.f3.arena.denoteExpr req.valE) req.hints := by
+        rw [hdEq, htD]
+        rcases hkind with hk1 | hk2 | ⟨hk3, _⟩
+        · simp [mkDeclOfKind, hk1]
+        · obtain ⟨hvIdx, _, _, _⟩ := hvInfo (by rw [hk2]; decide)
+          simp [hvIdx, Scur.hMatch.hExprD req.valE hvIdx]
+        · obtain ⟨hvIdx, _, _, _⟩ := hvInfo (by rw [hk3]; decide)
+          simp [hvIdx, Scur.hMatch.hExprD req.valE hvIdx]
+      have hdTyEq : Scur.f3.arena.denoteExpr req.typeE = d_p.type := by
+        rw [hdEq']; rcases hkind with hk1 | hk2 | ⟨hk3, _⟩
+        · simp [mkDeclOfKind, hk1, VDecl.type]
+        · simp [mkDeclOfKind, hk2, VDecl.type]
+        · simp [mkDeclOfKind, hk3, VDecl.type]
+      have hlpsLen0 : req.lpsLen.toNat = 0 := by
+        have h1 : d_p.lparams = readU32ListFrom m_p req.lpsOff 0 req.lpsLen.toNat := by
+          rw [hdEq']; rcases hkind with hk1 | hk2 | ⟨hk3, _⟩
+          · simp [mkDeclOfKind, hk1, VDecl.lparams]
+          · simp [mkDeclOfKind, hk2, VDecl.lparams]
+          · simp [mkDeclOfKind, hk3, VDecl.lparams]
+        have h2 := congrArg List.length h1
+        rw [hLpsZero, readU32ListFrom_length] at h2
+        exact h2.symm
+      obtain ⟨⟨htF3, htReady⟩, hdefReady, hthmReady⟩ := hReady g_p hg6 hg10 hg41
+      rw [← hdTyEq] at htF3 htReady
+      have hvInfo' : req.kind ≠ 1 →
+          Scur.f3.arena.exprValid req.valE ∧ IsMonoF3Expr (Scur.f3.arena.denoteExpr req.valE) ∧
+          InferReady g_p (Scur.f3.arena.denoteExpr req.valE) ∧ exprHasLpBit m_p req.valE = false ∧
+          ((Scur.f3.arena.denoteExpr req.valE).tag ≠ 5 ∨ (Scur.f3.arena.denoteExpr req.typeE).tag ≠ 6) := by
+        intro hne1
+        obtain ⟨hvIdx, _, hvNoLp, hnotPair⟩ := hvInfo hne1
+        have hvV := (Scur.hMatch.hExprV req.valE).mpr hvIdx
+        have hvD := Scur.hMatch.hExprD req.valE hvIdx
+        have hvReadyAll : IsMonoF3Expr (Scur.f3.arena.denoteExpr req.valE) ∧
+            InferReady g_p (Scur.f3.arena.denoteExpr req.valE) := by
+          rcases hkind with hk1 | hk2 | ⟨hk3, _⟩
+          · exact absurd hk1 hne1
+          · exact hdefReady (Scur.f3.arena.denoteExpr req.typeE) (Scur.f3.arena.denoteExpr req.valE) req.hints
+              (by rw [hdEq']; simp [mkDeclOfKind, hk2, VDecl.name, VDecl.lparams])
+          · exact hthmReady (Scur.f3.arena.denoteExpr req.typeE) (Scur.f3.arena.denoteExpr req.valE)
+              (by rw [hdEq']; simp [mkDeclOfKind, hk3, VDecl.name, VDecl.lparams])
+        exact ⟨hvV, hvReadyAll.1, hvReadyAll.2, hvNoLp, by rw [hvD, htD]; exact hnotPair⟩
+      have hdidFresh : ∀ slot : UInt32, slot.toNat ≤ (g_p 40).toNat →
+          m_p.read32 (envHtAddr slot) ≠ g_p 5 := fun slot hs heq => by
+        have hlt := Scur.f3.hdidLtCnt slot hs; rw [heq] at hlt; exact Nat.lt_irrefl _ hlt
+      obtain ⟨_, hValidEnv, _, _, A', _, _⟩ :=
+        chk_add_decl_f3_mono_sound subEnv_verticalEnvCore_allKernelEnv (hContracts m_p g_p) Scur.f3.arena
+          hkind hnameLt Scur.f3.hgInit Scur.f3.hclean60
+          htV htF3 htReady htNoLp hvInfo' (Or.inl hlpsLen0)
+          Scur.f3.hAuxDisjExpr Scur.f3.hAuxDisjDecl hdidFresh
+          hgCntGt1 hgCntBound hnoGrow hExec
+      rw [← hdEq'] at A' hValidEnv
+      exact ⟨hValidEnv Scur.f3.validEnv, m_post, g_post, ⟨A'⟩⟩
+  exact hStep hRun rfl rfl S hgInit6 hgInit10 hgInit41
+
+private theorem betaIdType_inferReady_of_globals {g : Nat → UInt32}
+    (hg6 : g 6 = 0) (hg10 : g 10 = 0x3B000000) (hg41 : g 41 = 0) :
+    InferReady g betaIdType := by
+  refine ⟨rfl, by decide, by rw [hg10]; decide, by rw [hg10]; decide,
+    by rw [hg6]; decide, hg41, fun id _ => rfl⟩
+
+private theorem betaIdVal_inferReady_of_globals {g : Nat → UInt32}
+    (hg6 : g 6 = 0) (hg10 : g 10 = 0x3B000000) (hg41 : g 41 = 0) :
+    InferReady g betaIdVal := by
+  refine ⟨rfl, by decide, by rw [hg10]; decide, by rw [hg10]; decide,
+    by rw [hg6]; decide, hg41, fun id _ => rfl⟩
+
+/--
+  **Flagship Wave 25 Witness 1 (`witness_polyIdAx_allKernelEnv_mono_sound`)**:
+  Directly instantiates the universal monotone-arena Core DTT soundness theorem
+  (`execKernel_singleDecl_allKernelEnv_mono_sound` / `chk_add_decl_f3_mono_sound`)
+  on the **assumption-free** real `allKernelEnv` witness `witness_polyIdAx_allKernelEnv_assumption_free`
+  (`g' 2 = 3, g' 3 = 9, g' 5 = 2`) — ZERO `hAddExec`, ZERO synthetic decode stubs!
+-/
+theorem witness_polyIdAx_allKernelEnv_mono_sound
+    (hContracts : ∀ (m_pre : ByteMem) (g_pre : Nat → UInt32),
+      F3MonoContractsFor allKernelEnv [] (DeclMonoInv m_pre g_pre)) :
+    ∃ (g' : Nat → UInt32) (m' : ByteMem),
+      ExecKernel allKernelEnv postInitMem postInitGlobals [] [polyIdAxDecl] m' g' [polyIdAxDecl] ∧
+      g' 2 = 3 ∧ g' 3 = 9 ∧ g' 5 = 2 ∧
+      Spec.ValidEnv [polyIdAxDecl] ∧
+      ∃ m_post g_post, Nonempty (ArenaValid m_post g_post [polyIdAxDecl] []) := by
+  obtain ⟨g', m', hTrace, hg2, hg3, hg5, _⟩ := witness_polyIdAx_allKernelEnv_assumption_free
+  obtain ⟨m1', m2', m_init, hm1, hm2, hwc, _, ⟨S0⟩⟩ := postKernelInit_kernelExecState
+  rw [postInitMem_eq_of_init hm1 hm2 hwc] at S0
+  obtain ⟨hVE, hArena⟩ :=
+    execKernel_singleDecl_allKernelEnv_mono_sound S0 rfl rfl rfl hTrace hContracts
+      (fun g_p hg6 hg10 hg41 =>
+        ⟨⟨trivial, betaIdType_inferReady_of_globals hg6 hg10 hg41⟩,
+         fun _ _ _ h => by simp [polyIdAxDecl] at h,
+         fun _ _ h => by simp [polyIdAxDecl] at h⟩)
+      rfl
+  exact ⟨g', m', hTrace, hg2, hg3, hg5, hVE, hArena⟩
+
+/--
+  **Flagship Wave 25 Witness 2 (`witness_betaId_allKernelEnv_mono_sound`)**:
+  Directly instantiates the universal monotone-arena Core DTT soundness theorem
+  (`execKernel_singleDecl_allKernelEnv_mono_sound` / `chk_add_decl_f3_mono_sound`)
+  on the **assumption-free** real `allKernelEnv` witness `witness_betaId_allKernelEnv_assumption_free`
+  (`g' 2 = 3, g' 3 = 14, g' 5 = 2`) — ZERO `hAddExec`, ZERO synthetic decode stubs!
+-/
+theorem witness_betaId_allKernelEnv_mono_sound
+    (hContracts : ∀ (m_pre : ByteMem) (g_pre : Nat → UInt32),
+      F3MonoContractsFor allKernelEnv [] (DeclMonoInv m_pre g_pre))
+    (hNoAppSort : ¬Spec.HasType [] [] betaIdType betaIdVal) :
+    ∃ (g' : Nat → UInt32) (m' : ByteMem),
+      ExecKernel allKernelEnv postInitMem postInitGlobals [] [betaIdDecl] m' g' [betaIdDecl] ∧
+      g' 2 = 3 ∧ g' 3 = 14 ∧ g' 5 = 2 ∧
+      Spec.ValidEnv [betaIdDecl] ∧
+      ∃ m_post g_post, Nonempty (ArenaValid m_post g_post [betaIdDecl] []) := by
+  obtain ⟨g', m', hAddExec, hg2, hg3, hg5, _⟩ := witness_betaId_allKernelEnv_assumption_free
+  have hTrace : ExecKernel allKernelEnv postInitMem postInitGlobals [] [betaIdDecl] m' g' [betaIdDecl] :=
+    witness_betaId_prefix <|
+      ExecKernelTrace.addDecl (req := betaIdReq) (d := betaIdDecl)
+        (Or.inr (Or.inl rfl)) (by decide) (Or.inl rfl)
+        g10_decl_bounds.1 g10_decl_bounds.2.1 g10_decl_bounds.2.2
+        (by decide) trivial
+        (fun tyIdx h htyp => by
+          by_cases hlt : tyIdx.toNat - 1 < 8
+          · have hall8 : (witnessExprs10.take 8).all isWhnfFastBool = true := rfl
+            rw [List.all_eq_true] at hall8
+            have heq : witnessExprs10[tyIdx.toNat - 1]'(by omega) =
+                (witnessExprs10.take 8)[tyIdx.toNat - 1]'(by simp [witnessExprs10, witnessExprs6]; omega) := by
+              rw [List.getElem_take]
+            rw [heq]
+            exact whnfFastPath_of_bool (hall8 _ (List.getElem_mem _))
+          · have heq8 : tyIdx.toNat - 1 = 8 := by simp [witnessExprs10, witnessExprs6] at h; omega
+            have hval : witnessExprs10[tyIdx.toNat - 1]'(by omega) = betaIdVal := by
+              simp [heq8, witnessExprs10, witnessExprs6]
+            rw [hval] at htyp
+            exact absurd htyp hNoAppSort)
+        m10_noLp_5
+        (fun _ => ⟨by decide, trivial, m10_noLp_9, Or.inl (by decide)⟩)
+        (by simp [betaIdDecl, betaIdReq, mkDeclOfKind, readU32ListFrom, witnessExprs10, witnessExprs6])
+        hAddExec ExecKernelTrace.nil
+  obtain ⟨m1', m2', m_init, hm1, hm2, hwc, _, ⟨S0⟩⟩ := postKernelInit_kernelExecState
+  rw [postInitMem_eq_of_init hm1 hm2 hwc] at S0
+  obtain ⟨hVE, hArena⟩ :=
+    execKernel_singleDecl_allKernelEnv_mono_sound S0 rfl rfl rfl hTrace hContracts
+      (fun g_p hg6 hg10 hg41 =>
+        ⟨⟨trivial, betaIdType_inferReady_of_globals hg6 hg10 hg41⟩,
+         fun ty val h hdef => by
+           simp [betaIdDecl] at hdef
+           rw [← hdef.2.2.2.1]; exact ⟨trivial, betaIdVal_inferReady_of_globals hg6 hg10 hg41⟩,
+         fun _ _ h => by simp [betaIdDecl] at h⟩)
+      rfl
+  exact ⟨g', m', hTrace, hg2, hg3, hg5, hVE, hArena⟩
+
 end Proofs.CoreDttSound

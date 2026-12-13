@@ -2,6 +2,7 @@ import Proofs.CoreDttSound.TypedExec
 import Proofs.CoreDttSound.InferLet
 import Proofs.InferAppBinder
 import Proofs.WhnfDefEqSound
+import VerticalSoundnessF3
 
 /-!
   `Proofs.CoreDttSound.ZeroContracts` — Wave 24 Audited Bytecode Environments
@@ -244,5 +245,146 @@ theorem f3Contracts_of_bytecode {envM : ModuleEnv} (H : CoreDttBytecodeEnv envM)
       rw [H.hext 243 (by decide) (by decide)]; rfl
     exact ⟨(fun spec hsp => by rw [h243] at hsp; cases hsp),
            (fun _ _ _ _ _ _ _ _ _ _ _ _ hsp => by rw [h243] at hsp; exact nomatch hsp)⟩
+
+-- =============================================================================
+-- 3. Wave 25 Real-Bytecode Monotone Wiring onto `Generated.All.allKernelEnv`
+-- =============================================================================
+
+/-- Wire real-bytecode `Proofs.InferAppBinder.chk_infer_app_pwp` (`spec_234`) directly
+    into `InferAppMonoContractFor allKernelEnv`. -/
+theorem allKernelEnv_inferAppMonoContract {env : VEnv} {m0 : ByteMem} {g0 : Nat → UInt32}
+    (O : AppOps allKernelEnv env [])
+    (hInvEq : ∀ {m g} (A : ArenaValid m g env []), O.inv A ↔ DeclMonoInv m0 g0 A) :
+    InferAppMonoContractFor allKernelEnv env (DeclMonoInv m0 g0) := by
+  have h234 : allKernelEnv 234 = some spec_234 := allKernelEnv_satisfies_realCoreDttEnv.h234
+  refine ⟨fun spec hsp => by rw [h234] at hsp; cases hsp; exact ⟨rfl, rfl⟩,
+    fun f m g A e ty spec body cc st' hsp hdec hInv heV _ hReady hcc hev htake hty => ?_⟩
+  rw [h234] at hsp; cases hsp
+  have hdecEq : body = ⟨17, chkInferAppInstrs⟩ := by
+    have := decode_spec_234; rw [hdec] at this; exact Option.some.inj this
+  subst hdecEq
+  rcases hReady with ⟨hCl, hSz, hSpLo, hSpHi, _, hG41, _⟩
+  have hp := chk_infer_app_pwp O A e ((hInvEq A).mpr hInv) heV hCl (by omega) hG41 hSpLo
+    (by omega) f cc st' hev hcc ty htake hty
+  obtain ⟨hg10, hg6, hg41, A', hMono, hInv', htyV, hTyp⟩ := hp
+  exact ⟨hg6, hg10, by rw [hg41, hG41], A', hMono, (hInvEq A').mp hInv', htyV, hTyp⟩
+
+/-- Wire real-bytecode `Proofs.InferAppBinder.chk_infer_binder_pwp` (`spec_240`) directly
+    into `InferBinderMonoContractFor allKernelEnv`. -/
+theorem allKernelEnv_inferBinderMonoContract {env : VEnv} {m0 : ByteMem} {g0 : Nat → UInt32}
+    (O : BinderOps allKernelEnv env)
+    (hInvEq : ∀ {m g} (A : ArenaValid m g env []), O.inv A ↔ DeclMonoInv m0 g0 A) :
+    InferBinderMonoContractFor allKernelEnv env (DeclMonoInv m0 g0) := by
+  have h240 : allKernelEnv 240 = some spec_240 := allKernelEnv_satisfies_realCoreDttEnv.h240
+  refine ⟨fun spec hsp => by rw [h240] at hsp; cases hsp; exact ⟨rfl, rfl⟩,
+    fun f m g A e isF ty spec body cc st' hsp hdec hInv heV _ hReady hcc hev htake hty => ?_⟩
+  rw [h240] at hsp; cases hsp
+  have hdecEq : body = ⟨14, chkInferBinderInstrs⟩ := by
+    have := decode_spec_240; rw [hdec] at this; exact Option.some.inj this
+  subst hdecEq
+  rcases hReady with ⟨_, hSz, hSpLo, hSpHi, hLctxRoom, hG41, hFresh⟩
+  have hp := chk_infer_binder_pwp O A ((hInvEq A).mpr hInv) e isF heV hSz hSpLo hSpHi
+    hLctxRoom (fun _ => hG41) hFresh f cc st' hev hcc ty htake hty
+  obtain ⟨hg6, hg10, hg41, A', hMono, hInv', htyV, hTyp⟩ := hp
+  exact ⟨hg6, hg10, hg41, A', hMono, (hInvEq A').mp hInv', htyV, hTyp⟩
+
+/-- Wire real-bytecode `Proofs.CoreDttSound.chk_infer_let_pwp` (`spec_243`) directly
+    into `InferLetMonoContractFor allKernelEnv`. -/
+theorem allKernelEnv_inferLetMonoContract {env : VEnv} {m0 : ByteMem} {g0 : Nat → UInt32}
+    (O : LetOps allKernelEnv env)
+    (hInvEq : ∀ {m g} (A : ArenaValid m g env []), O.inv A ↔ DeclMonoInv m0 g0 A) :
+    InferLetMonoContractFor allKernelEnv env (DeclMonoInv m0 g0) := by
+  have h243 : allKernelEnv 243 = some spec_243 := allKernelEnv_satisfies_realCoreDttEnv.h243
+  refine ⟨fun spec hsp => by rw [h243] at hsp; cases hsp; exact ⟨rfl, rfl⟩,
+    fun f m g A e ty spec body cc st' hsp hdec hInv heV _ hReady hcc hev htake hty => ?_⟩
+  rw [h243] at hsp; cases hsp
+  have hraw : spec_243.rawBytes = rawBody_chk_infer_let := rfl
+  have hdecEq : body = Generated.Decoded.body_chk_infer_let := by
+    have := Generated.Decoded.decode_chk_infer_let
+    rw [← hraw, hdec] at this; exact Option.some.inj this
+  subst hdecEq
+  rcases hReady with ⟨hCl, hSz, hSpLo, hSpHi, hLctxRoom, hG41, hFresh⟩
+  have hp := chk_infer_let_pwp O A ((hInvEq A).mpr hInv) e heV hCl hSz hSpLo hSpHi
+    hLctxRoom hG41 hFresh f cc st' hev hcc ty htake hty
+  obtain ⟨hg6, hg10, hg41, A', hMono, hInv', htyV, hTyp⟩ := hp
+  exact ⟨hg6, hg10, by rw [hg41, hG41], A', hMono, (hInvEq A').mp hInv', htyV, hTyp⟩
+
+/-- Bundled monotone real-bytecode callee ops for `$chk_add_decl` on `Generated.All.allKernelEnv`.
+    Zero synthetic decode stubs: every Wasm32 bytecode binding is mechanically discharged
+    from `allKernelEnv_satisfies_realCoreDttEnv` and `subEnv_verticalEnvCore_allKernelEnv`.
+    Audit note (Wave 25 Track 7): `AppOps.statInc_pwp` in `Proofs.InferAppBinder.AppOps`
+    currently requires `st1.mem = m`, whereas real `spec_7` increments the stat counter
+    in `[0x30..0x34)`; relaxing `AppOps.statInc_pwp` to stat-region framing will make
+    `AppOps allKernelEnv` directly instantiable without changing this wiring. -/
+structure RealCoreDttMonoOps (env : VEnv) (m0 : ByteMem) (g0 : Nat → UInt32) where
+  appOps      : AppOps allKernelEnv env []
+  hAppInv     : ∀ {m g} (A : ArenaValid m g env []), appOps.inv A ↔ DeclMonoInv m0 g0 A
+  binderOps   : BinderOps allKernelEnv env
+  hBinderInv  : ∀ {m g} (A : ArenaValid m g env []), binderOps.inv A ↔ DeclMonoInv m0 g0 A
+  letOps      : LetOps allKernelEnv env
+  hLetInv     : ∀ {m g} (A : ArenaValid m g env []), letOps.inv A ↔ DeclMonoInv m0 g0 A
+  whnfEval    : WhnfEvalMonoContractFor allKernelEnv env (DeclMonoInv m0 g0)
+  defEqCached : DefEqCachedMonoContractFor allKernelEnv env (DeclMonoInv m0 g0)
+
+/-- Construct `F3MonoContractsFor allKernelEnv` directly from real-bytecode proofs:
+    `declAlloc` (`spec_216`, 0 assumptions), `chk_infer_app_pwp` (`spec_234`),
+    `chk_infer_binder_pwp` (`spec_240`), `chk_infer_let_pwp` (`spec_243`),
+    plus explicit monotone `whnfEval` and `defEqCached` contracts. -/
+theorem allKernelEnv_f3MonoContractsFor {env : VEnv} {m0 : ByteMem} {g0 : Nat → UInt32}
+    (ops : RealCoreDttMonoOps env m0 g0) :
+    F3MonoContractsFor allKernelEnv env (DeclMonoInv m0 g0) where
+  whnfEval    := ops.whnfEval
+  declAlloc   := allKernelEnv_declAllocContract
+  defEqCached := ops.defEqCached
+  inferApp    := allKernelEnv_inferAppMonoContract ops.appOps ops.hAppInv
+  inferBinder := allKernelEnv_inferBinderMonoContract ops.binderOps ops.hBinderInv
+  inferLet    := allKernelEnv_inferLetMonoContract ops.letOps ops.hLetInv
+
+/-- **Flagship Wave 25 Wiring (`chk_add_decl_allKernelEnv_mono_sound`)**:
+    Universal monotone-arena Core DTT soundness of real Wasm32 `$chk_add_decl` (func 248)
+    directly on **`Generated.All.allKernelEnv`** (using `subEnv_verticalEnvCore_allKernelEnv`,
+    zero synthetic decode stubs!). -/
+theorem chk_add_decl_allKernelEnv_mono_sound
+    {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32} {env : VEnv}
+    (ops : RealCoreDttMonoOps env m g)
+    (A : ArenaValid m g env [])
+    {kind name lpsOff lpsLen typeE valE hints reqProp : UInt32}
+    (hkind : kind = 1 ∨ kind = 2 ∨ (kind = 3 ∧ reqProp = 1))
+    (hnameLt : name.toNat < 2097151)
+    (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
+    (hclean60 : m.read32 60 = 0)
+    (htV : A.exprValid typeE) (htF3 : IsMonoF3Expr (A.denoteExpr typeE))
+    (htReady : InferReady g (A.denoteExpr typeE))
+    (htNoLp : exprHasLpBit m typeE = false)
+    (hvInfo : kind ≠ 1 →
+      A.exprValid valE ∧ IsMonoF3Expr (A.denoteExpr valE) ∧
+      InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
+      ((A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6))
+    (hlpBuf : lpsLen.toNat = 0 ∨ (0x2C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
+    (hAuxDisjExpr : AuxDisjExpr A)
+    (hAuxDisjDecl : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat →
+      let did' := m.read32 (envHtAddr slot)
+      did' ≠ 0 →
+        (m.read32 (declAddr did' + 12)).toNat = 0 ∨
+        (m.read32 (declAddr did' + 8)).toNat + (m.read32 (declAddr did' + 12)).toNat * 4 ≤ 0x32800000)
+    (hdidFreshSlot : ∀ slot : UInt32, slot.toNat ≤ (g 40).toNat → m.read32 (envHtAddr slot) ≠ g 5)
+    (hgCntGt1 : ¬(g 5 + 1 ≤ 1))
+    (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
+    (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
+    (hExec : byteExecRaw allKernelEnv f rawBody_chk_add_decl
+      [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] g m = some ([1], g', m')) :
+    let lps := readU32ListFrom m lpsOff 0 lpsLen.toNat
+    let d := mkDeclOfKind kind name lps (A.denoteExpr typeE) (A.denoteExpr valE) hints
+    Spec.ValidDecl env d ∧
+    (Spec.ValidEnv env → Spec.ValidEnv (d :: env)) ∧
+    g' 5 = g 5 + 1 ∧
+    g' 40 = g 40 ∧
+    ∃ A' : ArenaValid m' g' (d :: env) [],
+      (∀ e, A.exprValid e → A'.exprValid e ∧ A'.denoteExpr e = A.denoteExpr e) ∧
+      (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) :=
+  chk_add_decl_f3_mono_sound subEnv_verticalEnvCore_allKernelEnv
+    (allKernelEnv_f3MonoContractsFor ops) A hkind hnameLt hgInit hclean60
+    htV htF3 htReady htNoLp hvInfo hlpBuf hAuxDisjExpr hAuxDisjDecl
+    hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
 
 end Proofs.CoreDttSound
