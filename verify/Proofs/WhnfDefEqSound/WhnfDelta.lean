@@ -322,15 +322,27 @@ def r2DefEqDeltaHeightInstrs : List Instr := [
   .ifElse .empty [
     .localGet 11, .call FuncId.r2_decl_hints, .localSet 13,
     .localGet 12, .call FuncId.r2_decl_hints, .localSet 14,
+    .i32Const 0, .localSet 15,
     .localGet 11, .localGet 12, .i32Eq, .localGet 13, .localGet 14, .i32GeU, .i32Or,
-    .ifElse .empty [.localGet 3, .call FuncId.r2_unfold_def_step, .call FuncId.whnf_core, .localSet 3] [],
+    .ifElse .empty [
+      .localGet 3, .call FuncId.r2_unfold_def_step, .localSet 9, .localGet 9,
+      .ifElse .empty [.localGet 9, .call FuncId.whnf_core, .localSet 3, .i32Const 1, .localSet 15] []
+    ] [],
     .localGet 11, .localGet 12, .i32Eq, .localGet 14, .localGet 13, .i32GeU, .i32Or,
-    .ifElse .empty [.localGet 4, .call FuncId.r2_unfold_def_step, .call FuncId.whnf_core, .localSet 4] [],
-    .br 1
+    .ifElse .empty [
+      .localGet 4, .call FuncId.r2_unfold_def_step, .localSet 10, .localGet 10,
+      .ifElse .empty [.localGet 10, .call FuncId.whnf_core, .localSet 4, .i32Const 1, .localSet 15] []
+    ] [],
+    .localGet 15, .i32Eqz, .brIf 2, .br 1
   ] [],
   .localGet 11,
-  .ifElse .empty [.localGet 3, .call FuncId.r2_unfold_def_step, .call FuncId.whnf_core, .localSet 3]
-                 [.localGet 4, .call FuncId.r2_unfold_def_step, .call FuncId.whnf_core, .localSet 4],
+  .ifElse .empty [
+    .localGet 3, .call FuncId.r2_unfold_def_step, .localSet 9, .localGet 9, .i32Eqz,
+    .brIf 2, .localGet 9, .call FuncId.whnf_core, .localSet 3
+  ] [
+    .localGet 4, .call FuncId.r2_unfold_def_step, .localSet 10, .localGet 10, .i32Eqz,
+    .brIf 2, .localGet 10, .call FuncId.whnf_core, .localSet 4
+  ],
   .br 0
 ]
 
@@ -342,11 +354,20 @@ theorem body_r2_is_def_eq_core_has_delta_height :
         lpBody.drop (lpBody.length - r2DefEqDeltaHeightInstrs.length)
       | _ => []) = r2DefEqDeltaHeightInstrs := rfl
 
-/-- Callee soundness contract for `$r2_unfold_def_step` followed by `$whnf_core`:
-    each step preserves `ArenaValid`, monotonicity, and `Spec.IsDefEq`. -/
+/-- Callee soundness contract for `$r2_unfold_def_step` and `$whnf_core`:
+    each step preserves `ArenaValid`, monotonicity, and `Spec.IsDefEq` when non-zero. -/
 structure UnfoldWhnfCoreSpec (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Prop where
   h141 : envM FuncId.r2_decl_hints = some spec_141
-  hStep : ∀ {m : ByteMem} {g : Nat → UInt32} (A : ArenaValid m g env lctx)
+  hUnfold : ∀ {m : ByteMem} {g : Nat → UInt32} (A : ArenaValid m g env lctx)
+    {e : UInt32} (_heV : A.exprValid e)
+    {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
+    (∀ (m' : ByteMem) (g' : Nat → UInt32) (A' : ArenaValid m' g' env lctx) (u : UInt32),
+      (∀ x, A.exprValid x → A'.exprValid x ∧ A'.denoteExpr x = A.denoteExpr x) →
+      (u ≠ 0 → A'.exprValid u ∧ Spec.IsDefEq env lctx (A.denoteExpr e) (A'.denoteExpr u)) →
+      Wasm.Hoare.PWP envM is ⟨locs, g', m', u :: rest⟩ Q) →
+    Wasm.Hoare.PWP envM (.call FuncId.r2_unfold_def_step :: is)
+      ⟨locs, g, m, e :: rest⟩ Q
+  hWhnf : ∀ {m : ByteMem} {g : Nat → UInt32} (A : ArenaValid m g env lctx)
     {e : UInt32} (_heV : A.exprValid e)
     {locs : Nat → UInt32} {rest : List UInt32} {is : List Instr} {Q : CtrlPred},
     (∀ (m' : ByteMem) (g' : Nat → UInt32) (A' : ArenaValid m' g' env lctx) (w : UInt32),
@@ -354,15 +375,16 @@ structure UnfoldWhnfCoreSpec (envM : ModuleEnv) (env : VEnv) (lctx : VLctx) : Pr
       A'.exprValid w →
       Spec.IsDefEq env lctx (A.denoteExpr e) (A'.denoteExpr w) →
       Wasm.Hoare.PWP envM is ⟨locs, g', m', w :: rest⟩ Q) →
-    Wasm.Hoare.PWP envM (.call FuncId.r2_unfold_def_step :: .call FuncId.whnf_core :: is)
+    Wasm.Hoare.PWP envM (.call FuncId.whnf_core :: is)
       ⟨locs, g, m, e :: rest⟩ Q
 
 /--
   **Flagship Theorem (`r2_def_eq_delta_height_step_pwp`)**:
   Real-bytecode `PWP` soundness of `$r2_is_def_eq_core`'s reducibility-height lazy delta step
   (verified by `rfl` to sit inside `Generated.Decoded.body_r2_is_def_eq_core`)!
-  Respects `r2_decl_hints` def-height ordering (`ha ≥ hb` vs `hb ≥ ha`, or single-side unfold)
-  and preserves `Spec.IsDefEq env lctx e1 a'` and `Spec.IsDefEq env lctx e2 b'` across every iteration.
+  Respects `r2_decl_hints` def-height ordering (`ha ≥ hb` vs `hb ≥ ha`, or single-side unfold,
+  with non-zero unfold guards exiting via `br 2`) and preserves `Spec.IsDefEq env lctx e1 a'`
+  and `Spec.IsDefEq env lctx e2 b'` across every iteration.
 -/
 theorem r2_def_eq_delta_height_step_pwp {envM : ModuleEnv} {env : VEnv} {lctx : VLctx}
     (U : UnfoldWhnfCoreSpec envM env lctx)
@@ -375,7 +397,7 @@ theorem r2_def_eq_delta_height_step_pwp {envM : ModuleEnv} {env : VEnv} {lctx : 
     (heq2 : Spec.IsDefEq env lctx e2 (A.denoteExpr (loc 4))) :
     Wasm.Hoare.PWP envM r2DefEqDeltaHeightInstrs ⟨loc, g, m, []⟩
       (fun ctrl st' =>
-        (ctrl = .br 0 ∨ ctrl = .br 1) ∧
+        (ctrl = .br 0 ∨ ctrl = .br 1 ∨ ctrl = .br 2) ∧
         ∃ (A' : ArenaValid st'.mem st'.globals env lctx),
           A'.exprValid (st'.locals 3) ∧
           A'.exprValid (st'.locals 4) ∧
@@ -383,12 +405,10 @@ theorem r2_def_eq_delta_height_step_pwp {envM : ModuleEnv} {env : VEnv} {lctx : 
           Spec.IsDefEq env lctx e2 (A'.denoteExpr (st'.locals 4))) := by
   unfold r2DefEqDeltaHeightInstrs
   pwp_vcg
-  · -- Branch 1: both `da ≠ 0` and `db ≠ 0` (compare reducibility heights `ha` vs `hb`)
+  · -- Branch 1: both `da ≠ 0` and `db ≠ 0`
     rename_i hBoth
-    have hdaNe : loc 11 ≠ 0 := by
-      intro h0; rw [h0] at hBoth; simp at hBoth
-    have hdbNe : loc 12 ≠ 0 := by
-      intro h0; rw [h0] at hBoth; simp at hBoth
+    have hdaNe : loc 11 ≠ 0 := by intro h0; rw [h0] at hBoth; simp at hBoth
+    have hdbNe : loc 12 ≠ 0 := by intro h0; rw [h0] at hBoth; simp at hBoth
     pwp_call U.h141 decode_r2_decl_hints
       (r2_decl_field_triple envM A (off := 24) rfl (by decide) (hdaLt hdaNe))
     · rfl
@@ -403,41 +423,101 @@ theorem r2_def_eq_delta_height_step_pwp {envM : ModuleEnv} {env : VEnv} {lctx : 
         rw [hstk2] at hret2; rw [hg2, hm2]
         dsimp only [spec_141, takeResults] at hret2; cases hret2
         pwp_vcg
-        · -- Subbranch 1a: unfold left (`da == db ∨ ha ≥ hb`)
-          refine U.hStep A haV ?_
-          intro m1 g1 A1 a' hMono1 ha'V hdeqA
+        · -- Subbranch 1a: try unfolding left
+          refine U.hUnfold A haV ?_
+          intro m1 g1 A1 u hMono1 hu
+          have ⟨haV1, haD1⟩ := hMono1 (loc 3) haV
           have ⟨hbV1, hbD1⟩ := hMono1 (loc 4) hbV
-          have heq1' : Spec.IsDefEq env lctx e1 (A1.denoteExpr a') := Spec.IsDefEq.trans heq1 hdeqA
-          have heq2' : Spec.IsDefEq env lctx e2 (A1.denoteExpr (loc 4)) := by rw [hbD1]; exact heq2
           pwp_vcg
-          · -- Also unfold right (`da == db ∨ hb ≥ ha`)
-            refine U.hStep A1 hbV1 ?_
-            intro m2 g2 A2 b' hMono2 hb'V hdeqB
-            have ⟨ha'V2, ha'D2⟩ := hMono2 a' ha'V
+          · rename_i huNe
+            have ⟨huV, hdeqU⟩ := hu (bne_iff_ne.mp huNe)
+            refine U.hWhnf A1 huV ?_
+            intro m2 g2 A2 a' hMono2 ha'V hdeqA
+            have ⟨hbV2, hbD2⟩ := hMono2 (loc 4) hbV1
             pwp_vcg
-            exact ⟨A2, ha'V2, hb'V, by rw [ha'D2]; exact heq1', Spec.IsDefEq.trans heq2' hdeqB⟩
-          · -- Keep right unchanged
-            exact ⟨A1, ha'V, hbV1, heq1', heq2'⟩
-        · -- Subbranch 1b: keep left unchanged, unfold right (`da == db ∨ hb ≥ ha`)
-          refine U.hStep A hbV ?_
-          intro m2 g2 A2 b' hMono2 hb'V hdeqB
-          have ⟨haV2, haD2⟩ := hMono2 (loc 3) haV
+            · refine U.hUnfold A2 hbV2 ?_
+              intro m3 g3 A3 u2 hMono3 hu2
+              have ⟨ha'V3, ha'D3⟩ := hMono3 a' ha'V
+              have ⟨hbV3, hbD3⟩ := hMono3 (loc 4) hbV2
+              pwp_vcg
+              · rename_i hu2Ne
+                have ⟨hu2V, hdeqU2⟩ := hu2 (bne_iff_ne.mp hu2Ne)
+                refine U.hWhnf A3 hu2V ?_
+                intro m4 g4 A4 b' hMono4 hb'V hdeqB
+                have ⟨ha'V4, ha'D4⟩ := hMono4 a' ha'V3
+                pwp_vcg
+                exact ⟨A4, ha'V4, hb'V,
+                  by rw [ha'D4, ha'D3]; exact Spec.IsDefEq.trans heq1 (Spec.IsDefEq.trans hdeqU hdeqA),
+                  by rw [hbD2, hbD1] at hdeqU2; exact Spec.IsDefEq.trans heq2 (Spec.IsDefEq.trans hdeqU2 hdeqB)⟩
+              · exact ⟨A3, ha'V3, hbV3,
+                  by rw [ha'D3]; exact Spec.IsDefEq.trans heq1 (Spec.IsDefEq.trans hdeqU hdeqA),
+                  by rw [hbD3, hbD2, hbD1]; exact heq2⟩
+            · exact ⟨A2, ha'V, hbV2, Spec.IsDefEq.trans heq1 (Spec.IsDefEq.trans hdeqU hdeqA),
+                by rw [hbD2, hbD1]; exact heq2⟩
+          · -- Left unfold returned 0, try unfolding right
+            refine U.hUnfold A1 hbV1 ?_
+            intro m2 g2 A2 u2 hMono2 hu2
+            have ⟨haV2, haD2⟩ := hMono2 (loc 3) haV1
+            have ⟨hbV2, hbD2⟩ := hMono2 (loc 4) hbV1
+            pwp_vcg
+            · rename_i hu2Ne
+              have ⟨hu2V, hdeqU2⟩ := hu2 (bne_iff_ne.mp hu2Ne)
+              refine U.hWhnf A2 hu2V ?_
+              intro m3 g3 A3 b' hMono3 hb'V hdeqB
+              have ⟨haV3, haD3⟩ := hMono3 (loc 3) haV2
+              pwp_vcg
+              exact ⟨A3, haV3, hb'V, by rw [haD3, haD2, haD1]; exact heq1,
+                by rw [hbD1] at hdeqU2; exact Spec.IsDefEq.trans heq2 (Spec.IsDefEq.trans hdeqU2 hdeqB)⟩
+            · exact ⟨A2, haV2, hbV2, by rw [haD2, haD1]; exact heq1, by rw [hbD2, hbD1]; exact heq2⟩
+          · -- Left unfold returned 0, right not eligible
+            exact ⟨A1, haV1, hbV1, by rw [haD1]; exact heq1, by rw [hbD1]; exact heq2⟩
+        · -- Subbranch 1b: skip left, unfold right
+          refine U.hUnfold A hbV ?_
+          intro m1 g1 A1 u hMono1 hu
+          have ⟨haV1, haD1⟩ := hMono1 (loc 3) haV
+          have ⟨hbV1, hbD1⟩ := hMono1 (loc 4) hbV
           pwp_vcg
-          exact ⟨A2, haV2, hb'V, by rw [haD2]; exact heq1, Spec.IsDefEq.trans heq2 hdeqB⟩
-        · -- Subbranch 1c: keep both unchanged
+          · rename_i huNe
+            have ⟨huV, hdeqU⟩ := hu (bne_iff_ne.mp huNe)
+            refine U.hWhnf A1 huV ?_
+            intro m2 g2 A2 b' hMono2 hb'V hdeqB
+            have ⟨haV2, haD2⟩ := hMono2 (loc 3) haV1
+            pwp_vcg
+            exact ⟨A2, haV2, hb'V, by rw [haD2, haD1]; exact heq1,
+              Spec.IsDefEq.trans heq2 (Spec.IsDefEq.trans hdeqU hdeqB)⟩
+          · exact ⟨A1, haV1, hbV1, by rw [haD1]; exact heq1, by rw [hbD1]; exact heq2⟩
+        · -- Subbranch 1c: skip both
           exact ⟨A, haV, hbV, heq1, heq2⟩
-  · -- Branch 2: only `da ≠ 0` -> unfold left
-    refine U.hStep A haV ?_
-    intro m1 g1 A1 a' hMono1 ha'V hdeqA
+  · -- Branch 2: only `da ≠ 0` -> unfold left (or br 2 if 0)
+    refine U.hUnfold A haV ?_
+    intro m1 g1 A1 u hMono1 hu
+    have ⟨haV1, haD1⟩ := hMono1 (loc 3) haV
     have ⟨hbV1, hbD1⟩ := hMono1 (loc 4) hbV
     pwp_vcg
-    exact ⟨A1, ha'V, hbV1, Spec.IsDefEq.trans heq1 hdeqA, by rw [hbD1]; exact heq2⟩
-  · -- Branch 3: `da == 0` -> unfold right
-    refine U.hStep A hbV ?_
-    intro m1 g1 A1 b' hMono1 hb'V hdeqB
+    · exact ⟨A1, haV1, hbV1, by rw [haD1]; exact heq1, by rw [hbD1]; exact heq2⟩
+    · rename_i huNe
+      have ⟨huV, hdeqU⟩ := hu (beq_eq_false_iff_ne.mp huNe)
+      refine U.hWhnf A1 huV ?_
+      intro m2 g2 A2 a' hMono2 ha'V hdeqA
+      have ⟨hbV2, hbD2⟩ := hMono2 (loc 4) hbV1
+      pwp_vcg
+      exact ⟨A2, ha'V, hbV2,
+        Spec.IsDefEq.trans heq1 (Spec.IsDefEq.trans hdeqU hdeqA), by rw [hbD2, hbD1]; exact heq2⟩
+  · -- Branch 3: `da == 0` -> unfold right (or br 2 if 0)
+    refine U.hUnfold A hbV ?_
+    intro m1 g1 A1 u hMono1 hu
     have ⟨haV1, haD1⟩ := hMono1 (loc 3) haV
+    have ⟨hbV1, hbD1⟩ := hMono1 (loc 4) hbV
     pwp_vcg
-    exact ⟨A1, haV1, hb'V, by rw [haD1]; exact heq1, Spec.IsDefEq.trans heq2 hdeqB⟩
+    · exact ⟨A1, haV1, hbV1, by rw [haD1]; exact heq1, by rw [hbD1]; exact heq2⟩
+    · rename_i huNe
+      have ⟨huV, hdeqU⟩ := hu (beq_eq_false_iff_ne.mp huNe)
+      refine U.hWhnf A1 huV ?_
+      intro m2 g2 A2 b' hMono2 hb'V hdeqB
+      have ⟨haV2, haD2⟩ := hMono2 (loc 3) haV1
+      pwp_vcg
+      exact ⟨A2, haV2, hb'V, by rw [haD2, haD1]; exact heq1,
+        Spec.IsDefEq.trans heq2 (Spec.IsDefEq.trans hdeqU hdeqB)⟩
 
 set_option maxRecDepth 2048 in
 /-- Mechanical satisfiability check: all `ModuleEnv` hypotheses of `WhnfDeltaEnv` and

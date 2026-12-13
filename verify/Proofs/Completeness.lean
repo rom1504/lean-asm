@@ -1,6 +1,7 @@
 import Proofs.Completeness.DeclComplete
 import Proofs.Completeness.QuotProjInduct
 import Proofs.Completeness.NdjsonComplete
+import Proofs.Completeness.AuditDischarge
 
 /-!
   `Proofs.Completeness` — Completeness v1 & Wave 24 Completeness v2 (`C2`):
