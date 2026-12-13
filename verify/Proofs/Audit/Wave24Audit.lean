@@ -260,9 +260,8 @@ theorem declMonoInv_preserves_budget56_mod {m0 m m' : ByteMem} {g0 g g' : Nat �
     (hmem : ∀ x : UInt32, ¬ (56 ≤ x.toNat ∧ x.toNat < 60) → m'.read8 x = m.read8 x)
     (hglob : ∀ i : Nat, i ≠ 37 → g' i = g i) :
     DeclMonoInv m0 g0 (ArenaValid.of_budget56_g37_mod A hB56 hsize hmem hglob) := by
-  obtain ⟨hg5, hg40, hlo, hmid, hhi, hAux⟩ := hInv
+  obtain ⟨hg5, hg40, hmid, hhi, hAux⟩ := hInv
   refine ⟨(hglob 5 (by decide)).trans hg5, (hglob 40 (by decide)).trans hg40,
-    memAgreeOn_trans hlo (fun a ha1 ha2 => (hmem a (by omega)).symm),
     memAgreeOn_trans hmid (fun a ha1 ha2 => (hmem a (by omega)).symm),
     memAgreeOn_trans hhi (fun a ha1 ha2 => (hmem a (by omega)).symm), ?_⟩
   intro e he n ls hde
@@ -322,10 +321,9 @@ theorem statInc_pwp_allKernelEnv {m0 m : ByteMem} {g0 g : Nat → UInt32}
     cases hg; exact ⟨fun e he => ⟨he, rfl⟩, fun l hl => ⟨hl, rfl⟩⟩
   have hInv1 : DeclMonoInv m0 g0 A1 := by
     cases hg
-    obtain ⟨hg5, hg40, hlo, hmid, hhi, hAux⟩ := hInv
+    obtain ⟨hg5, hg40, hmid, hhi, hAux⟩ := hInv
     have hmag : memAgreeOn m st1.mem 0x2C 0x35000000 := fun a ha1 _ => (hOut a (Or.inr (by omega))).symm
     refine ⟨hg5, hg40,
-      memAgreeOn_trans hlo (fun a ha1 ha2 => hmag a ha1 (by omega)),
       memAgreeOn_trans hmid (fun a ha1 ha2 => hmag a (by omega) (by omega)),
       memAgreeOn_trans hhi (fun a ha1 ha2 => hmag a (by omega) ha2), ?_⟩
     intro e he n ls hde

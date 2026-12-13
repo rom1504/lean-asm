@@ -280,6 +280,6 @@ theorem core_frame_all_count : coreFrameAllIds.length = 136 := by rfl
 
 set_option maxRecDepth 16384 in
 theorem core_frame_all_body_bytes :
-    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 7451 := by rfl
+    coreFrameAllIds.foldl (fun acc f => acc + funcByteLen f) 0 = 7465 := by rfl
 
 end Proofs.AutoMemSafe

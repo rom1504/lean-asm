@@ -43,16 +43,11 @@ BASELINE_KNOWN_STUBS = {
     ("verify/Proofs/WhnfDefEqSound/DefEqCached.lean", "r2IsDefEqCachedStructInstrs"),
 }
 
-# Known unsatisfiable structures mechanically disproved in Wave24Audit.lean or audited open.
+# Known unsatisfiable / legacy over-constrained structures still retained for backward compatibility.
 KNOWN_DISPROVED_STRUCTURES = {
-    "DefEqCachedBytecodeEnv": "UNSATISFIABLE on allKernelEnv (synthetic StructInstrs stubs; disproved in Wave24Audit)",
-    "AppOps": "UNSATISFIABLE on allKernelEnv (statInc_pwp demands st1.mem = m; disproved in Wave24Audit)",
-    "WhnfProjEnv": "UNSATISFIABLE on allKernelEnv (unconstrained universal did in hEnvFind; disproved in Wave24Audit)",
-    "WhnfIotaEnv": "UNSATISFIABLE on allKernelEnv (unconstrained universal rAddr in hFindRule; disproved in Wave24Audit)",
     "ParEnv": "UNSATISFIABLE on allKernelEnv (h_env_find fixes E.envFind across all mem/gls)",
-    "WhnfQuotEnv": "OVER-CONSTRAINED on allKernelEnv (hIsQuotMk returns 1 for all VDecl.quot, not just Quot.mk)",
-    "TypingCompletenessContracts": "OVER-CONSTRAINED (st'.globals = g on allocating infer_type/verifyPair; C1 OPEN)",
-    "F3Contracts": "OVER-CONSTRAINED (st'.globals = g on allocating InferApp/InferBinder/InferLet; V2 OPEN)",
+    "TypingCompletenessContracts": "LEGACY OVER-CONSTRAINED (superseded by size-indexed TypingCompletenessContractsMono; C1 OPEN)",
+    "F3Contracts": "LEGACY OVER-CONSTRAINED (superseded by F3MonoContractsFor; V2 OPEN)",
 }
 
 

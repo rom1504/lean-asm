@@ -385,7 +385,7 @@ theorem chk_add_decl_allKernelEnv_mono_sound
       (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) :=
   chk_add_decl_f3_mono_sound subEnv_verticalEnvCore_allKernelEnv
     (allKernelEnv_f3MonoContractsFor ops) A hkind hnameLt hgInit hclean60
-    htV htF3 htReady htNoLp hvInfo (hlpBuf.imp id (fun ⟨h1, h2⟩ => ⟨by omega, h2⟩))
+    htV htF3 htReady htNoLp hvInfo hlpBuf
     hAuxDisjExpr hAuxDisjDecl hdidFreshSlot hgCntGt1 hgCntBound hnoGrow hExec
 
 -- =============================================================================

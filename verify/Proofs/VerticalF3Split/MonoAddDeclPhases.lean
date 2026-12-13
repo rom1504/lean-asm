@@ -448,7 +448,7 @@ theorem eval_chk_add_decl_insert_finish_mono
       (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) := by
   intro lps d
   unfold chkAddDeclInsertTailInstrs at hev
-  obtain ⟨hg6_5, hg6_40, _, hmagMid, hmagDeclEnv, hAuxE6⟩ := hInv6
+  obtain ⟨hg6_5, hg6_40, hmagMid, hmagDeclEnv, hAuxE6⟩ := hInv6
   have henv224 : envM 224 = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := hsub 224 _ rfl
   have hda := declAddr_toNat did hdidLt
   have h8n : (8 : UInt32).toNat = 8 := rfl
