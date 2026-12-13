@@ -2,6 +2,10 @@ import Proofs.Completeness.DeclComplete
 import Proofs.Completeness.LetComplete
 import Proofs.Completeness.AppComplete
 import Proofs.Completeness.BinderComplete
+import Proofs.Completeness.FusedDeclPairComplete
+import Proofs.Completeness.DefEqComplete
+import Proofs.Completeness.DefEqStructComplete
+import Proofs.Completeness.WhnfComplete
 import Proofs.KernelWitness.WitnessAsts
 import Generated.AllKernelBytes
 
@@ -15,7 +19,7 @@ import Generated.AllKernelBytes
   2. **`declAllocSpec`**: DISCHARGED on `allKernelEnv` & `verticalEnv`.
   3. **`ensureSortComplete`**: DISCHARGED for `$ensure_sort` over `ArenaMono` + `ArenaBudget`,
      and ZERO-CONTRACT DISCHARGED on syntactic `.sort u` (`ensureSortComplete_sort_mono_allKernelEnv`).
-     Open: `$whnf` completeness on non-syntactic Core DTT terms def-eq to `.sort u`.
+     Open: `$whnf` completeness on delta/iota/proj/general-beta terms def-eq to `.sort u`.
   4. **`inferTypeComplete`**: DISCHARGED on `allKernelEnv` (real Wasm32 bytecode, zero synthetic stubs):
      - Cache-hit (`tag ≥ 2`, `inferTypeComplete_cache_hit_mono_allKernelEnv`) & `FVar` (`tag = 1`).
      - Cache-miss `Sort` (`tag = 2`): L1 hit (`inferTypeComplete_sort_miss_mono_allKernelEnv`) AND
@@ -34,14 +38,37 @@ import Generated.AllKernelBytes
      - **`LetE` (`tag = 7`)**: full 403-byte **`$chk_infer_let` (`spec_243`) body completeness**
        (`chk_infer_let_body_complete_allKernelEnv` in `LetComplete.lean`, covering both no-fvar early exit
        and `expr_abstract1` + `expr_instantiate1` up-loop).
-     Open:
-     - General non-`Sort` branches of `$expr_subst_levels` (`Const`/`App`/`Lam`/`ForallE`/`LetE`) and `$level_subst`.
-     - Multi-arg `App` spines (`n > 1`), nested `Lam`/`ForallE`/`LetE` spines (`n > 1`), and `App`/`Lam` arg fast paths.
-     - Recursive `$whnf`, `$is_def_eq_types`, `$r2_inst_rev_closed`/`$r2_abstract_range`/`$expr_mk_*` completeness
-       discharges (currently taken as structured recursive callee contracts over `ArenaBudget` + `ArenaMono`).
-     - `LitNat`/`LitStr`/`Proj` branches of `$infer_type`.
-  5. **`verifyPairComplete`**: PARTIALLY DISCHARGED on non-`(Lam, ForallE)` pairs on `allKernelEnv`.
-     Open: fused `(Lam, ForallE)` loop, `$is_def_eq_types`, general `$infer_type`/`$whnf`.
+  5. **`verifyPairComplete`** (`$chk_verify_decl_pair`, `spec_247`, 391 bytes):
+     - Non-`(Lam, ForallE)` fallback path DISCHARGED (`verifyPairComplete_nonlam_mono_allKernelEnv`).
+     - **Fused `(Lam, ForallE)` peeling loop** DISCHARGED (`verifyPairComplete_fused_lam_forall_allKernelEnv`
+       in `FusedDeclPairComplete.lean`, covering both `v_dom = orig_t_dom` fast path and `v_dom ≠ orig_t_dom`
+       DefEq domain check, plus `def` `reqProp = 0` and `thm` `reqProp = 1`, under `ArenaBudget` + `ArenaMono`).
+  6. **`$is_def_eq_types` (`spec_204`), `$r2_is_def_eq_cached` (`spec_205`, 506B), `$r2_is_def_eq_core` (`spec_202`, 1,098B)**:
+     - **Pointer-identical fast path (`e1 = e2`)**: ZERO-CONTRACT DISCHARGED (`r2_is_def_eq_cached_refl_allKernelEnv`,
+       `is_def_eq_types_refl_allKernelEnv` in `DefEqComplete.lean`, zero allocations).
+     - **2-way DefEq cache hit path**: ZERO-CONTRACT DISCHARGED (`r2_is_def_eq_cached_hit_allKernelEnv`,
+       `is_def_eq_types_hit_allKernelEnv` in `DefEqComplete.lean`, zero allocations).
+     - **Syntactic `Sort`/`Const`/`App`/`Lam`/`ForallE` structural equivalence**: DISCHARGED on real 1,098-byte
+       `$r2_is_def_eq_core` (`r2_is_def_eq_core_struct_allKernelEnv` in `DefEqStructComplete.lean`, under `ArenaBudget` + `ArenaMono`).
+  7. **`$whnf` (`spec_187`), `$whnf_core` (`spec_184`), `$whnf_eval` (`spec_183`, 2,798B)**:
+     - **Already-WHNF fast-path normal forms (`Sort`, `Lam`, `ForallE`, `BVar`, `LitNat`, `LitStr`)**:
+       ZERO-CONTRACT DISCHARGED for both `$whnf_core` (`whnf_core_fast_complete_allKernelEnv`) and `$whnf`
+       (`whnf_fast_complete_allKernelEnv` in `WhnfComplete.lean`, zero writes/allocations).
+     - **Already-WHNF `FVar` (`tag = 1`, empty `lctx`)**: ZERO-CONTRACT DISCHARGED (`whnf_core_fvar_complete_allKernelEnv`, zero writes).
+     - **Already-WHNF non-unfoldable `Const` (`tag = 3`)**: DISCHARGED (`whnf_core_const_nonunfold_complete_allKernelEnv`, zero allocations).
+     - **Beta-reduction (`App (Lam ...) arg`), `MData` stripping, and `LetE` Zeta-reduction**: ZERO-CONTRACT DISCHARGED
+       (`whnf_core_beta_complete_allKernelEnv`, `whnf_core_mdata_complete_allKernelEnv`, `whnf_core_zeta_complete_allKernelEnv`
+       in `WhnfComplete.lean`, preserving `ArenaBudget` + `CompleteState` + `ArenaMono`).
+
+  **Exact Remaining `C1` Gaps**:
+  - Multi-binder spines (`n > 1`) in `$chk_verify_decl_pair`, `$chk_infer_app`, `$chk_infer_binder`, `$chk_infer_let`.
+  - DefEq cache-miss write path in `$r2_is_def_eq_cached`, plus delta-height unfolding, eta, proof-irrelevance, and
+    recursive `$r2_is_def_eq_spine`/`$r2_is_def_eq_binding`/`$r2_def_eq_leaf`/`$r2_levels_equiv` completeness.
+  - General `$whnf` (`allowDelta = 1`) delta-unfolding, WHNF cache-store, general `expr_instantiate1` (allocating body),
+    iota/recursor, quotient, and projection reduction completeness.
+  - General non-`Sort` branches of `$expr_subst_levels` (`Const`/`App`/`Lam`/`ForallE`/`LetE`), `$level_subst`,
+    `$r2_inst_rev_closed`/`$r2_abstract_range`/`$expr_mk_*`, and `LitNat`/`LitStr`/`Proj` branches of `$infer_type`.
+  - End-to-end induction tying all per-constructor discharges into a closed `TypingCompletenessContractsMono allKernelEnv` instance.
 -/
 
 namespace Proofs.Completeness
