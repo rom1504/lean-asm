@@ -93,6 +93,10 @@ def NdjWriteRegion : ByteRegion :=
 def NdjGlobals : GlobalSet :=
   fun i => 43 ≤ i ∧ i ≤ 51
 
+/-- Globals writable by NDJSON stream init (`42..51`, including `$g_io_dirty` = 42). -/
+def IoNdjGlobals : GlobalSet :=
+  fun i => 42 ≤ i ∧ i ≤ 51
+
 /-- State predicate: all 19 kernel canary words hold `Kernel.canaryMagic` (`0xDEADBEEF`). -/
 def CanariesIntact : StatePred :=
   fun st => ∀ c ∈ Kernel.canaryAddrs, st.mem.read32 c = Kernel.canaryMagic
@@ -151,28 +155,24 @@ private theorem read32_eq_of_modifies_ndj {st0 st1 : ByteState}
       rw [this]; exact hDisj (a - addr.toNat) (by omega))
   exact (read32_eq_of_memAgreeOn hAg (Nat.le_refl _) (Nat.le_refl _) hnw).symm
 
-private theorem memAgreeOn_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState}
-    (hMod : Modifies W NdjGlobals st0 st1) {lo hi : Nat}
+private theorem memAgreeOn_of_modifies_reg {W : ByteRegion} {G : GlobalSet} {st0 st1 : ByteState}
+    (hMod : Modifies W G st0 st1) {lo hi : Nat}
     (hDisj : ∀ a, lo ≤ a → a < hi → ¬W a) :
     memAgreeOn st0.mem st1.mem lo hi := by
   intro a hlo hhi
   exact (hMod.2.1 a (hDisj a.toNat hlo hhi)).symm
 
-private theorem global_eq_of_lt43_reg {W : ByteRegion} {st0 st1 : ByteState}
-    (hMod : Modifies W NdjGlobals st0 st1) {i : Nat} (hi : i < 43) :
-    st1.globals i = st0.globals i :=
-  hMod.2.2 i (by simp [NdjGlobals]; omega)
-
-private theorem r2CtxForKey_eq_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState}
-    (hMod : Modifies W NdjGlobals st0 st1)
+private theorem r2CtxForKey_eq_of_modifies_reg {W : ByteRegion} {G : GlobalSet} {st0 st1 : ByteState}
+    (hMod : Modifies W G st0 st1)
+    (hG : ∀ i, i < 42 → ¬G i)
     (hDisjLo : ∀ a, 0x2C ≤ a → a < 0x36000000 → ¬W a)
     (hDisjGa : ∀ a, 0x39C00000 ≤ a → a < 0x3B000000 → ¬W a)
     {e : UInt32} (he : e.toNat < exprMaxEntries)
     (hsp : (st0.globals 6).toNat ≤ Kernel.lctxMaxEntries) :
     r2CtxForKey st1.mem st1.globals e = r2CtxForKey st0.mem st0.globals e := by
-  have hg6  : st1.globals 6  = st0.globals 6  := global_eq_of_lt43_reg hMod (by omega)
-  have hg7  : st1.globals 7  = st0.globals 7  := global_eq_of_lt43_reg hMod (by omega)
-  have hg11 : st1.globals 11 = st0.globals 11 := global_eq_of_lt43_reg hMod (by omega)
+  have hg6  : st1.globals 6  = st0.globals 6  := hMod.2.2 6  (hG 6  (by omega))
+  have hg7  : st1.globals 7  = st0.globals 7  := hMod.2.2 7  (hG 7  (by omega))
+  have hg11 : st1.globals 11 = st0.globals 11 := hMod.2.2 11 (hG 11 (by omega))
   have hlo : memAgreeOn st0.mem st1.mem 0x2C 0x36000000 :=
     memAgreeOn_of_modifies_reg hMod hDisjLo
   have hga : memAgreeOn st0.mem st1.mem 0x39C00000 0x3B000000 :=
@@ -218,11 +218,11 @@ private theorem r2CtxForKey_eq_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteS
       · simp [hle]
     · simp [hmf]
 
-/-- Generalized Frame Preservation Theorem:
-    Any transition modifying only `W` (disjoint from all kernel arena/cache/lctx/lp regions)
-    and `NdjGlobals` preserves `ArenaValid` identically. -/
-def arenaValid_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState} {env : VEnv} {lctx : VLctx}
-    (hMod : Modifies W NdjGlobals st0 st1)
+/-- Generalized Frame Preservation Theorem over any global set `G` disjoint from `0..41`. -/
+def arenaValid_of_modifies_reg_g {W : ByteRegion} {G : GlobalSet} {st0 st1 : ByteState}
+    {env : VEnv} {lctx : VLctx}
+    (hMod : Modifies W G st0 st1)
+    (hG : ∀ i, i < 42 → ¬G i)
     (hDisjLo : ∀ a, 0x2C ≤ a → a < 0x36000000 → ¬W a)
     (hDisjCache : ∀ a, 0x36000000 ≤ a → a < 0x36040000 → ¬W a)
     (hDisjLvlp : ∀ a, 0x37400000 ≤ a → a < 0x37500000 → ¬W a)
@@ -240,15 +240,15 @@ def arenaValid_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState} {env : VEn
     memAgreeOn_of_modifies_reg hMod hDisjLctx
   have hlp : memAgreeOn st0.mem st1.mem 0x62000000 0x62800000 :=
     memAgreeOn_of_modifies_reg hMod hDisjLp
-  have hg2  : st1.globals 2  = st0.globals 2  := global_eq_of_lt43_reg hMod (by omega)
-  have hg5  : st1.globals 5  = st0.globals 5  := global_eq_of_lt43_reg hMod (by omega)
-  have hg6  : st1.globals 6  = st0.globals 6  := global_eq_of_lt43_reg hMod (by omega)
-  have hg11 : st1.globals 11 = st0.globals 11 := global_eq_of_lt43_reg hMod (by omega)
-  have hg12 : st1.globals 12 = st0.globals 12 := global_eq_of_lt43_reg hMod (by omega)
-  have hg14 : st1.globals 14 = st0.globals 14 := global_eq_of_lt43_reg hMod (by omega)
-  have hg18 : st1.globals 18 = st0.globals 18 := global_eq_of_lt43_reg hMod (by omega)
-  have hg40 : st1.globals 40 = st0.globals 40 := global_eq_of_lt43_reg hMod (by omega)
-  have hg41 : st1.globals 41 = st0.globals 41 := global_eq_of_lt43_reg hMod (by omega)
+  have hg2  : st1.globals 2  = st0.globals 2  := hMod.2.2 2  (hG 2  (by omega))
+  have hg5  : st1.globals 5  = st0.globals 5  := hMod.2.2 5  (hG 5  (by omega))
+  have hg6  : st1.globals 6  = st0.globals 6  := hMod.2.2 6  (hG 6  (by omega))
+  have hg11 : st1.globals 11 = st0.globals 11 := hMod.2.2 11 (hG 11 (by omega))
+  have hg12 : st1.globals 12 = st0.globals 12 := hMod.2.2 12 (hG 12 (by omega))
+  have hg14 : st1.globals 14 = st0.globals 14 := hMod.2.2 14 (hG 14 (by omega))
+  have hg18 : st1.globals 18 = st0.globals 18 := hMod.2.2 18 (hG 18 (by omega))
+  have hg40 : st1.globals 40 = st0.globals 40 := hMod.2.2 40 (hG 40 (by omega))
+  have hg41 : st1.globals 41 = st0.globals 41 := hMod.2.2 41 (hG 41 (by omega))
   have hlvlRead : ∀ l off : UInt32, l.toNat < Kernel.levelMaxEntries → off.toNat ≤ 12 →
       st1.mem.read32 (levelAddr l + off) = st0.mem.read32 (levelAddr l + off) := by
     intro l off hl hoff
@@ -463,10 +463,46 @@ def arenaValid_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState} {env : VEn
           unfold cacheEpochValid at hep ⊢; rw [hg11, hg12] at hep; exact hep
         have hlk0 : st0.mem.read32 ((0x36000000 : UInt32) + (s <<< 4) + 4) =
             r2CtxForKey st0.mem st0.globals (st0.mem.read32 ((0x36000000 : UInt32) + (s <<< 4))) := by
-          rw [r2CtxForKey_eq_of_modifies_reg hMod hDisjLo
+          rw [r2CtxForKey_eq_of_modifies_reg hMod hG hDisjLo
             (fun a h1 h2 => hDisjLctx a (by omega) h2) (A.expr_valid_lt _ heV) A.lctx_sp_bound] at hlk
           exact hlk
         exact A.infer_cache_sound s hs heV hep0 hlk0 hmode hty }
+
+/-- Generalized Frame Preservation Theorem:
+    Any transition modifying only `W` (disjoint from all kernel arena/cache/lctx/lp regions)
+    and `NdjGlobals` preserves `ArenaValid` identically. -/
+def arenaValid_of_modifies_reg {W : ByteRegion} {st0 st1 : ByteState} {env : VEnv} {lctx : VLctx}
+    (hMod : Modifies W NdjGlobals st0 st1)
+    (hDisjLo : ∀ a, 0x2C ≤ a → a < 0x36000000 → ¬W a)
+    (hDisjCache : ∀ a, 0x36000000 ≤ a → a < 0x36040000 → ¬W a)
+    (hDisjLvlp : ∀ a, 0x37400000 ≤ a → a < 0x37500000 → ¬W a)
+    (hDisjLctx : ∀ a, 0x39000000 ≤ a → a < 0x3B000000 → ¬W a)
+    (hDisjLp : ∀ a, 0x62000000 ≤ a → a < 0x62800000 → ¬W a)
+    (A : ArenaValid st0.mem st0.globals env lctx) :
+    ArenaValid st1.mem st1.globals env lctx :=
+  arenaValid_of_modifies_reg_g hMod (fun i hi h => by simp [NdjGlobals] at h; omega)
+    hDisjLo hDisjCache hDisjLvlp hDisjLctx hDisjLp A
+
+/-- Frame Preservation Theorem for `IoNdjGlobals` (`42..51`, including `$g_io_dirty`). -/
+def arenaValid_of_modifies_io_ndj {st0 st1 : ByteState} {env : VEnv} {lctx : VLctx}
+    (hMod : Modifies NdjWriteRegion IoNdjGlobals st0 st1)
+    (A : ArenaValid st0.mem st0.globals env lctx) :
+    ArenaValid st1.mem st1.globals env lctx :=
+  arenaValid_of_modifies_reg_g hMod (fun i hi h => by simp [IoNdjGlobals] at h; omega)
+    (fun a h1 h2 => by simp only [NdjWriteRegion, ErrorRegion, NdjScratchRegion]; omega)
+    (fun a h1 h2 => by simp only [NdjWriteRegion, ErrorRegion, NdjScratchRegion]; omega)
+    (fun a h1 h2 => by simp only [NdjWriteRegion, ErrorRegion, NdjScratchRegion]; omega)
+    (fun a h1 h2 => by simp only [NdjWriteRegion, ErrorRegion, NdjScratchRegion]; omega)
+    (fun a h1 h2 => by simp only [NdjWriteRegion, ErrorRegion, NdjScratchRegion]; omega)
+    A
+
+theorem canariesIntact_of_modifies_io_ndj {st0 st1 : ByteState}
+    (hMod : Modifies NdjWriteRegion IoNdjGlobals st0 st1)
+    (hCan : CanariesIntact st0) :
+    CanariesIntact st1 :=
+  canariesIntact_dependsOnly st0 st1 hMod.1.symm
+    (fun a ha => (hMod.2.1 a (fun hW => canaryBytes_disjoint_ndjWriteRegion a.toNat ha hW)).symm)
+    (fun _ h => False.elim h) hCan
 
 /-- Master NDJSON Frame Preservation Theorem:
     Any transition modifying only `NdjWriteRegion` and `NdjGlobals` preserves

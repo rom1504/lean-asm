@@ -161,7 +161,7 @@ theorem TypingCompletenessContracts.toMono {envM : ModuleEnv}
 -- =============================================================================
 
 /-- Direct `$chk_expr_lparams_ok` no-lp fast-path triple over `SubVerticalNonTyping`. -/
-private theorem chk_expr_lparams_ok_no_lp_sub {envM : ModuleEnv} (hsub : SubVerticalNonTyping envM)
+theorem chk_expr_lparams_ok_no_lp_sub {envM : ModuleEnv} (hsub : SubVerticalNonTyping envM)
     {m : ByteMem} {g : Nat → UInt32} {e off len : UInt32} {rest : List Instr}
     (hsize : Kernel.memSizeBytes ≤ m.sizeBytes) (heLt : e.toNat < exprMaxEntries)
     (heNe0 : e ≠ 0) (hnoLp : exprHasLpBit m e = false) :

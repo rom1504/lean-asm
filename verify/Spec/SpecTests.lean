@@ -578,4 +578,105 @@ theorem test_validDeclStrict_core_and_rec :
       .succ (.param 10), HasType.sort (.param 10)⟩, Nat.le_refl 1⟩
   exact .cons (.cons (.cons .nil hAx) hDef) hRec
 
+-- =============================================================================
+-- 8. Wave 28 S0 Mutual-Inductive & Mutual-Recursor Parity Regression Tests
+-- =============================================================================
+
+/-- Mutual inductive `Even`/`Odd` strict positivity, `ValidCtorFields`, and full
+    `ValidEnvStrict` including BOTH mutual recursors (`Even.rec`, `Odd.rec`) with
+    `numMotives = 2 ≥ 1` and `numMinors = 3`. -/
+theorem test_validEnvStrict_mutual_even_odd :
+    let dEven     : VDecl := .induct 800 [] (.sort (.succ .zero)) 0 0
+    let dOdd      : VDecl := .induct 801 [] (.sort (.succ .zero)) 0 0
+    let dEvenZero : VDecl := .ctor 802 [] (.const 800 []) 800 0 0 0
+    let dEvenSucc : VDecl := .ctor 803 [] (.forallE 0 (.const 801 []) (.const 800 []) 0) 800 1 0 1
+    let dOddSucc  : VDecl := .ctor 804 [] (.forallE 0 (.const 800 []) (.const 801 []) 0) 801 0 0 1
+    let recTy (target : VName) : VExpr :=
+      .forallE 0 (.forallE 0 (.const 800 []) (.sort (.param 10)) 0)
+        (.forallE 0 (.forallE 0 (.const 801 []) (.sort (.param 10)) 0)
+          (.forallE 0 (.const target []) (.sort (.param 10)) 0) 0) 0
+    let dEvenRec  : VDecl := .recursor 805 [10] (recTy 800) 0 0 2 3
+    let dOddRec   : VDecl := .recursor 806 [10] (recTy 801) 0 0 2 3
+    let envBase   : VEnv  := [dOdd, dEven]
+    StrictlyPositive [800, 801] (.const 801 []) ∧
+    StrictlyPositive [800, 801] (.const 800 []) ∧
+    ValidCtorFields envBase [800, 801] 800 (.succ .zero) [] (.forallE 0 (.const 801 []) (.const 800 []) 0) ∧
+    ValidCtorFields envBase [800, 801] 801 (.succ .zero) [] (.forallE 0 (.const 800 []) (.const 801 []) 0) ∧
+    ValidEnvStrict [dOddRec, dEvenRec, dOddSucc, dEvenSucc, dEvenZero, dOdd, dEven] := by
+  intro dEven dOdd dEvenZero dEvenSucc dOddSucc recTy dEvenRec dOddRec envBase
+  have hSpOdd : StrictlyPositive [800, 801] (.const 801 []) :=
+    StrictlyPositive.recApp (args := []) (by simp) (by simp)
+  have hSpEven : StrictlyPositive [800, 801] (.const 800 []) :=
+    StrictlyPositive.recApp (args := []) (by simp) (by simp)
+  have hEven : ValidDeclStrict [] dEven :=
+    ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      .succ (.succ .zero), HasType.sort (.succ .zero)⟩
+  have hEnv1 : ValidEnvStrict [dEven] := .cons .nil hEven
+  have hOdd : ValidDeclStrict [dEven] dOdd :=
+    ⟨rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk, VLevel.paramsOk],
+      .succ (.succ .zero), HasType.sort (.succ .zero)⟩
+  have hEnv2 : ValidEnvStrict envBase := .cons hEnv1 hOdd
+  have hCtorMutEven : ValidCtorFields envBase [800, 801] 800 (.succ .zero) []
+      (.forallE 0 (.const 801 []) (.const 800 []) 0) :=
+    ValidCtorFields.field (fid := 910) (u := .succ .zero)
+      (HasType.const (d := dOdd) rfl rfl) hSpOdd (fun _ _ => Nat.le_refl 1) rfl rfl rfl
+      (ValidCtorFields.result (ls := []) (args := []) (by simp))
+  have hCtorMutOdd : ValidCtorFields envBase [800, 801] 801 (.succ .zero) []
+      (.forallE 0 (.const 800 []) (.const 801 []) 0) :=
+    ValidCtorFields.field (fid := 911) (u := .succ .zero)
+      (HasType.const (d := dEven) rfl rfl) hSpEven (fun _ _ => Nat.le_refl 1) rfl rfl rfl
+      (ValidCtorFields.result (ls := []) (args := []) (by simp))
+  have hEvenZero : ValidDeclStrict envBase dEvenZero := by
+    refine ⟨⟨rfl, rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk], .succ .zero,
+      HasType.const (d := dEven) rfl rfl⟩,
+      [], .sort (.succ .zero), 0, 0, .succ .zero, rfl, rfl, rfl,
+      ValidCtorFields.result (ls := []) (args := []) (by simp)⟩
+  have hEnv3 : ValidEnvStrict (dEvenZero :: envBase) := .cons hEnv2 hEvenZero
+  have hEvenSucc : ValidDeclStrict (dEvenZero :: envBase) dEvenSucc := by
+    refine ⟨⟨rfl, rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk],
+      .imax (.succ .zero) (.succ .zero),
+      HasType.forallE (fid := 912) (HasType.const (d := dOdd) rfl rfl) rfl rfl rfl
+        (HasType.const (d := dEven) rfl rfl)⟩,
+      [], .sort (.succ .zero), 0, 0, .succ .zero, rfl, rfl, rfl,
+      ValidCtorFields.field (fid := 912) (u := .succ .zero)
+        (HasType.const (d := dOdd) rfl rfl)
+        (StrictlyPositive.nonRec rfl)
+        (fun _ _ => Nat.le_refl 1) rfl rfl rfl
+        (ValidCtorFields.result (ls := []) (args := []) (by simp))⟩
+  have hEnv4 : ValidEnvStrict (dEvenSucc :: dEvenZero :: envBase) := .cons hEnv3 hEvenSucc
+  have hOddSucc : ValidDeclStrict (dEvenSucc :: dEvenZero :: envBase) dOddSucc := by
+    refine ⟨⟨rfl, rfl, List.nodup_nil, ⟨rfl, rfl⟩, by simp [VExpr.lparamsOk],
+      .imax (.succ .zero) (.succ .zero),
+      HasType.forallE (fid := 913) (HasType.const (d := dEven) rfl rfl) rfl rfl rfl
+        (HasType.const (d := dOdd) rfl rfl)⟩,
+      [], .sort (.succ .zero), 0, 0, .succ .zero, rfl, rfl, rfl,
+      ValidCtorFields.field (fid := 913) (u := .succ .zero)
+        (HasType.const (d := dEven) rfl rfl)
+        (StrictlyPositive.nonRec rfl)
+        (fun _ _ => Nat.le_refl 1) rfl rfl rfl
+        (ValidCtorFields.result (ls := []) (args := []) (by simp))⟩
+  have hEnv5 : ValidEnvStrict (dOddSucc :: dEvenSucc :: dEvenZero :: envBase) := .cons hEnv4 hOddSucc
+  have hRecTy : ∀ (E : VEnv) (tgt : VName) (hEvenF : E.find? 800 = some dEven)
+      (hOddF : E.find? 801 = some dOdd) (hTgtF : E.find? tgt = some (.induct tgt [] (.sort (.succ .zero)) 0 0)),
+      ∃ u, HasType E [] (recTy tgt) (.sort u) := by
+    intro E tgt hEvenF hOddF hTgtF
+    refine ⟨_, HasType.forallE (fid := 920)
+      (HasType.forallE (fid := 921) (HasType.const (d := dEven) hEvenF rfl) rfl rfl rfl (HasType.sort (.param 10)))
+      rfl rfl rfl
+      (HasType.forallE (fid := 922)
+        (HasType.forallE (fid := 923) (HasType.const (d := dOdd) hOddF rfl) rfl rfl rfl (HasType.sort (.param 10)))
+        rfl rfl rfl
+        (HasType.forallE (fid := 924)
+          (HasType.const (d := .induct tgt [] (.sort (.succ .zero)) 0 0) hTgtF rfl)
+          rfl rfl rfl (HasType.sort (.param 10))))⟩
+  have hEvenRec : ValidDeclStrict (dOddSucc :: dEvenSucc :: dEvenZero :: envBase) dEvenRec :=
+    ⟨⟨rfl, by simp, ⟨rfl, rfl⟩, by simp [recTy, VExpr.lparamsOk, VLevel.paramsOk],
+      hRecTy _ 800 rfl rfl rfl⟩, by decide⟩
+  have hEnv6 : ValidEnvStrict (dEvenRec :: dOddSucc :: dEvenSucc :: dEvenZero :: envBase) :=
+    .cons hEnv5 hEvenRec
+  have hOddRec : ValidDeclStrict (dEvenRec :: dOddSucc :: dEvenSucc :: dEvenZero :: envBase) dOddRec :=
+    ⟨⟨rfl, by simp, ⟨rfl, rfl⟩, by simp [recTy, VExpr.lparamsOk, VLevel.paramsOk],
+      hRecTy _ 801 rfl rfl rfl⟩, by decide⟩
+  exact ⟨hSpOdd, hSpEven, hCtorMutEven, hCtorMutOdd, .cons hEnv6 hOddRec⟩
+
 end Spec.SpecTests

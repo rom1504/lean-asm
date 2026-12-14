@@ -339,6 +339,7 @@ structure WhnfEvalAuxOps (envM : ModuleEnv) (env : VEnv) (Inv : KnotInv env) whe
   hBetaBlock : ∀ (n : Nat) {m0 m g0 g lctx} (A0 : ArenaValid m0 g0 env lctx) (A : ArenaValid m g env lctx)
     (e0 : UInt32) (locs : Nat → UInt32) (Q : CtrlPred),
     WhnfMainState Inv A0 A e0 locs → locs 11 = (A.denoteExpr (locs 10)).tag →
+    locs 12 = (g 9 - locs 9) >>> 2 →
     (∀ st' (A' : ArenaValid st'.mem st'.globals env lctx), WhnfMainState Inv A0 A' e0 st'.locals → st'.stack = [] →
       (st'.locals 11 = (A'.denoteExpr (st'.locals 10)).tag → Q .normal st') ∧ Q (.br 0) st' ∧ Q (.br 1) st') →
     PWPn envM n whnfBetaInstrs ⟨locs, g, m, []⟩ Q

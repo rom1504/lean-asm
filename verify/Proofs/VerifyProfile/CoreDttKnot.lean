@@ -4,6 +4,9 @@ import Proofs.VerifyProfile.WhnfEvalPwpn
 import Proofs.VerifyProfile.VerifyDefEqCachedPwpn
 import Proofs.VerifyProfile.VerifyDefEqCorePwpn
 import Proofs.VerifyProfile.VerifyAppBinderLet
+import Proofs.VerifyProfile.AuxNoEscapeBr
+import Proofs.VerifyProfile.InferAppBinderLetSteps
+import Proofs.VerifyProfile.AuxAddDeclVerify
 import Proofs.WhnfDefEqSound.RealDefEqCorePwpn
 import Proofs.VerticalF3Split.MonoAddDecl
 import Proofs.CoreDttSound.ZeroContracts
@@ -72,12 +75,14 @@ theorem allKernelEnv_core_dtt_knot_closed {env : VEnv} {Inv : KnotInv env}
 --    (359/359 Decoded, 0 `call_indirect`, 0 NbE, 0 VM-Nat!)
 -- =============================================================================
 
-/-- Minimal residual hypotheses for the `VERIFY_PROFILE=1` 16-function Core DTT knot on
-    `GeneratedVerify.verifyKernelEnv`. Notice:
+/-- Minimal non-recursive leaf/auxiliary hypotheses closing ALL **16/16** mutually recursive
+    functions of the `VERIFY_PROFILE=1` Core DTT knot on `GeneratedVerify.verifyKernelEnv`:
+    - **0 open recursive steps** (all 16/16 functions proved from real decoded Wasm32 bytecode!)
     - **ZERO `NbeTryDefEqPwpn`** (eliminated by `GeneratedVerify.spec_{202,205}`)
     - **ZERO `VmTryEvalNatRecPwpn`** (eliminated by `GeneratedVerify.spec_183`)
     - **ZERO `call_indirect`** (certified by `verifyKernelEnv_no_callIndirect`) -/
-structure VerifyKernelEnvKnotOps (env : VEnv) (Inv : KnotInv env) : Prop where
+structure VerifyKernelEnvKnotOps (env : VEnv) (Inv : KnotInv env) where
+  knotAux          : VerifyKnotAuxOps env Inv
   inferTypeAux     : InferTypeAuxOps GeneratedVerify.verifyKernelEnv env Inv
   whnfEvalAux      : WhnfEvalAuxOps GeneratedVerify.verifyKernelEnv env Inv
   hSpaStat         : ∀ {m m' : ByteMem} {g : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx) (A' : ArenaValid m' g env lctx)
@@ -86,20 +91,11 @@ structure VerifyKernelEnvKnotOps (env : VEnv) (Inv : KnotInv env) : Prop where
     (∀ x : UInt32, 0x2C ≤ x.toNat → m'.read8 x = m.read8 x) → SpaArgsLayout A' spRec spEnd args
   defEqCacheOps    : DefEqCachedInvOps env Inv
   defEqCoreCallees : ∀ n, VerifyDefEqCoreCallees env Inv n
-  stepInferApp     : ∀ n, VerifyKnotState env Inv n →
-    ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReady0 g (A.denoteExpr e) →
-      PWPn GeneratedVerify.verifyKernelEnv (n + 1) chkInferAppInstrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
-  stepInferBinder  : ∀ n, VerifyKnotState env Inv n →
-    ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e isForall, A.exprValid e → InferReady g (A.denoteExpr e) →
-      PWPn GeneratedVerify.verifyKernelEnv (n + 1) chkInferBinderInstrs ⟨initLocals [e, isForall], g, m, []⟩ (InferPost Inv A e)
-  stepInferLet     : ∀ n, VerifyKnotState env Inv n →
-    ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ e, A.exprValid e → InferReady g (A.denoteExpr e) →
-      PWPn GeneratedVerify.verifyKernelEnv (n + 1) body_chk_infer_let.instrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
 
 /-- **Flagship Theorem (`verifyKernelEnv_core_dtt_knot_sound`)**:
-    Closes the entire 16-function Core DTT mutual-recursion knot directly on real
-    **`GeneratedVerify.verifyKernelEnv`** (359/359 auto-decoded, **0 `call_indirect`**,
-    **0 NbE**, **0 VM-Nat**) for ALL fuels `n : Nat`! -/
+    Closes ALL **16/16** mutually recursive Core DTT functions (**0 open recursive steps**)
+    directly on real **`GeneratedVerify.verifyKernelEnv`** (359/359 auto-decoded,
+    **0 `call_indirect`**, **0 NbE**, **0 VM-Nat**) for ALL fuels `n : Nat`! -/
 theorem verifyKernelEnv_core_dtt_knot_sound {env : VEnv} {Inv : KnotInv env}
     (O : VerifyKernelEnvKnotOps env Inv) :
     ∀ n : Nat, VerifyKnotState env Inv n
@@ -111,11 +107,11 @@ theorem verifyKernelEnv_core_dtt_knot_sound {env : VEnv} {Inv : KnotInv env}
         exact infer_type_pwpn verifyKernelEnv_inferTypeBytecodeEnv O.inferTypeAux
           ⟨fun A hI e heV heR => ih.inferType A hI e heV heR _ Proofs.KernelWitness.dec_244, ih.inferApp, ih.inferLam, ih.inferForall, ih.inferLet⟩
           A hI e heV heR
-      inferApp := O.stepInferApp n ih
-      inferBinder := O.stepInferBinder n ih
+      inferApp := v_step_infer_app O.knotAux ih
+      inferBinder := v_step_infer_binder O.knotAux ih
       inferLam := v_step_infer_lam ih
       inferForall := v_step_infer_forall ih
-      inferLet := O.stepInferLet n ih
+      inferLet := v_step_infer_let O.knotAux ih
       defEqCore := fun A hI e1 e2 isType h1V h2V body hdec => by
         have hEq : body = body_verify_def_eq_core := Option.some.inj (hdec.symm.trans decode_verify_def_eq_core); subst hEq
         exact verify_r2_is_def_eq_core_pwpn ⟨ih.whnfCore, ih.isDefEq, ih.isDefEqTypes⟩ (O.defEqCoreCallees n) A hI e1 e2 isType h1V h2V
@@ -214,17 +210,17 @@ private theorem knotFrame_to_declMonoInv {m0 m1 m2 : ByteMem} {g0 g1 g2 : Nat �
 
 private theorem v_spec243_eq : spec_243.rawBytes = rawBody_chk_infer_let := rfl
 
-/-- Lift `VerifyKernelEnvKnotOps` to `F3MonoContractsFor GeneratedVerify.verifyKernelEnv env (DeclMonoInv m0 g0)`. -/
+/-- Lift `VerifyKernelEnvKnotOps` to `F3MonoContractsFor GeneratedVerify.verifyKernelEnv env (DeclMonoInv m0 g0)`.
+    Uses `noEscapeBr_verify_183` (0 `hNoBr183` assumption!). -/
 theorem verifyKernelEnv_f3MonoContracts {env : VEnv} {Inv : KnotInv env} {m0 : ByteMem} {g0 : Nat → UInt32}
     (O : VerifyKernelEnvKnotOps env Inv)
-    (hInvOfDecl : ∀ {m g} (A : ArenaValid m g env []), DeclMonoInv m0 g0 A → Inv A)
-    (hNoBr183 : ∀ body, Decode.decodeBody GeneratedVerify.spec_183.rawBytes = some body → instrsNoEscapeBr 0 body.instrs = true) :
+    (hInvOfDecl : ∀ {m g} (A : ArenaValid m g env []), DeclMonoInv m0 g0 A → Inv A) :
     F3MonoContractsFor GeneratedVerify.verifyKernelEnv env (DeclMonoInv m0 g0) where
   declAlloc := verifyKernelEnv_declAllocContract
   whnfEval := ⟨fun spec hsp => by rw [show GeneratedVerify.verifyKernelEnv 183 = some GeneratedVerify.spec_183 from v_h183] at hsp; cases hsp; exact ⟨rfl, rfl⟩,
     fun f m g A e w spec body cc st' hsp hdec hDM heV hev htk _ => by
       rw [show GeneratedVerify.verifyKernelEnv 183 = some GeneratedVerify.spec_183 from v_h183] at hsp; cases hsp
-      have hcc := noEscapeBr_normal_or_ret (hNoBr183 body hdec) hev
+      have hcc := noEscapeBr_normal_or_ret (noEscapeBr_verify_183 body hdec) hev
       have hP := (verifyKernelEnv_core_dtt_knot_sound O f).whnfEval A (hInvOfDecl A hDM) e 1 heV body hdec f (Nat.le_refl f) cc st' hev
       obtain ⟨A', hF, _, hwV, hDeq⟩ := hP hcc w htk
       exact ⟨hF.2.2.2.1, hF.2.2.2.2.1, hF.2.2.2.2.2.2.1, A', hF.1, knotFrame_to_declMonoInv hDM hF, hwV, hDeq⟩⟩
@@ -303,29 +299,38 @@ theorem subEnv_verticalEnvCore_verifyEnvCompat : SubEnv verticalEnvCore verifyEn
         · simp only [beq_false_of_ne h90, beq_false_of_ne h183, beq_false_of_ne h202, beq_false_of_ne h205, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
           exact subEnv_verticalEnvCore_verify_core f s h90 h183 h202 h205 h
 
+theorem verifyEnvCompat_declAllocContract : DeclAllocContract verifyEnvCompat := by
+  have h4 : verifyEnvCompat FuncId.set_error = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
+    unfold verifyEnvCompat; rw [ite_eq_right (by decide)]; rw [v_h4, v_spec4_eq]
+  have h213 : verifyEnvCompat FuncId.chk_decl_addr = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
+    unfold verifyEnvCompat; rw [ite_eq_right (by decide)]; rw [v_h213, v_spec213_eq]
+  have h216 : verifyEnvCompat 216 = some { numParams := 0, numResults := 1, rawBytes := rawBody_chk_decl_alloc } := by
+    unfold verifyEnvCompat; rw [ite_eq_right (by decide)]
+    change GeneratedVerify.verifyKernelEnv FuncId.chk_decl_alloc = _; rw [v_h216, v_spec216_eq]
+  exact ⟨fun spec hsp => by rw [h216] at hsp; cases hsp; exact ⟨rfl, rfl⟩,
+    fun f m g spec body cc st' did hsp hdec hsz hgInit hev htake hne0 =>
+      Proofs.DeclAlloc.chk_decl_alloc_sound h4 h213 h216 hsp hdec hsz hgInit hev htake hne0⟩
+
 /-- **Flagship End-to-End `$chk_add_decl` Theorem on `GeneratedVerify.verifyKernelEnv`**:
-    Connects `verifyKernelEnv_core_dtt_knot_sound` (0 `call_indirect`, 0 NbE, 0 VM-Nat)
-    and `verifyKernelEnv_f3MonoContracts` directly to real Wasm32 `$chk_add_decl` (`spec_248`) ->
-    `Spec.ValidDecl env d ∧ (Spec.ValidEnv env → Spec.ValidEnv (d :: env))`! -/
+    Connects `verifyKernelEnv_core_dtt_knot_sound` (16/16 closed, 0 open recursive steps,
+    0 `call_indirect`, 0 NbE, 0 VM-Nat) directly to real Wasm32 `$chk_add_decl` (`spec_248`) ->
+    `Spec.ValidDecl env d ∧ (Spec.ValidEnv env → Spec.ValidEnv (d :: env))`!
+    **ZERO `hNoBr183`**, **ZERO `hCompatF3`**, **ZERO `hCompatExec`**, **ZERO `IsMonoF3Expr`**! -/
 theorem verifyKernelEnv_chk_add_decl_sound
     {env : VEnv} {Inv : KnotInv env} {f : Nat} {m m' : ByteMem} {g g' : Nat → UInt32}
     (O : VerifyKernelEnvKnotOps env Inv)
     (hInvOfDecl : ∀ {m1 g1} (A1 : ArenaValid m1 g1 env []), DeclMonoInv m g A1 → Inv A1)
-    (hNoBr183 : ∀ body, Decode.decodeBody GeneratedVerify.spec_183.rawBytes = some body → instrsNoEscapeBr 0 body.instrs = true)
-    (hCompatF3 : F3MonoContractsFor GeneratedVerify.verifyKernelEnv env (DeclMonoInv m g) →
-      F3MonoContractsFor verifyEnvCompat env (DeclMonoInv m g))
     (A : ArenaValid m g env [])
     {kind name lpsOff lpsLen typeE valE hints reqProp : UInt32}
     (hkind : kind = 1 ∨ kind = 2 ∨ (kind = 3 ∧ reqProp = 1))
     (hnameLt : name.toNat < 2097151)
     (hgInit : 1 < (g 5).toNat ∨ g 40 = 65535)
     (hclean60 : m.read32 60 = 0)
-    (htV : A.exprValid typeE) (htF3 : IsMonoF3Expr (A.denoteExpr typeE))
+    (htV : A.exprValid typeE)
     (htReady : InferReady g (A.denoteExpr typeE))
     (htNoLp : exprHasLpBit m typeE = false)
     (hvInfo : kind ≠ 1 →
-      A.exprValid valE ∧ IsMonoF3Expr (A.denoteExpr valE) ∧
-      InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
+      A.exprValid valE ∧ InferReady g (A.denoteExpr valE) ∧ exprHasLpBit m valE = false ∧
       ((A.denoteExpr valE).tag ≠ 5 ∨ (A.denoteExpr typeE).tag ≠ 6))
     (hlpBuf : lpsLen.toNat = 0 ∨ (0x3C ≤ lpsOff.toNat ∧ lpsOff.toNat + lpsLen.toNat * 4 ≤ 0x05000000))
     (hAux : AuxDisjExpr A)
@@ -337,20 +342,36 @@ theorem verifyKernelEnv_chk_add_decl_sound
     (hgCntGt1 : ¬(g 5 + 1 ≤ 1)) (hgCntBound : (g 5 + 1).toNat ≤ declMaxEntries)
     (hnoGrow : ¬(g 40 < 0xFFFFF ∧ g 40 >>> 1 < g 5 + 1))
     (hExec : byteExecRaw GeneratedVerify.verifyKernelEnv f rawBody_chk_add_decl
-      [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] g m = some ([1], g', m'))
-    (hCompatExec : byteExecRaw GeneratedVerify.verifyKernelEnv f rawBody_chk_add_decl
-      [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] g m =
-      byteExecRaw verifyEnvCompat f rawBody_chk_add_decl
-      [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] g m) :
+      [kind, name, lpsOff, lpsLen, typeE, valE, hints, reqProp] g m = some ([1], g', m')) :
     let lps := readU32ListFrom m lpsOff 0 lpsLen.toNat
     let d := mkDeclOfKind kind name lps (A.denoteExpr typeE) (A.denoteExpr valE) hints
     Spec.ValidDecl env d ∧ (Spec.ValidEnv env → Spec.ValidEnv (d :: env)) ∧
     g' 5 = g 5 + 1 ∧ g' 40 = g 40 ∧
     ∃ A' : ArenaValid m' g' (d :: env) [],
       (∀ e, A.exprValid e → A'.exprValid e ∧ A'.denoteExpr e = A.denoteExpr e) ∧
-      (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) :=
-  chk_add_decl_f3_mono_sound subEnv_verticalEnvCore_verifyEnvCompat
-    (hCompatF3 (verifyKernelEnv_f3MonoContracts O hInvOfDecl hNoBr183)) A hkind hnameLt hgInit hclean60
-    htV htF3 htReady htNoLp hvInfo hlpBuf hAux hAuxDecl hdidFresh hgCntGt1 hgCntBound hnoGrow (hCompatExec ▸ hExec)
+      (∀ l, A.lvlValid l → A'.lvlValid l ∧ A'.denoteLevel l = A.denoteLevel l) := by
+  obtain ⟨_, st', _, hev, hstk, hg', hm'⟩ := Proofs.ByteSteps.byteExecRaw_inv decode_chk_add_decl hExec
+  rw [← hg', ← hm']
+  have hstk1 : takeResults 1 st'.stack = some [1] := by simp [hstk, takeResults]
+  obtain ⟨hfreshName, htypeClosed, hvalClosedFn, hlpsNodup, htypeLpOk, f5, hev5⟩ :=
+    eval_chk_add_decl_header_verify A hnameLt hgInit htV htNoLp (fun hk => (hvInfo hk).1) hev hstk1
+  obtain ⟨f6, loc6, g6, m6, A6, hloc6, hMono6, hInv6, hValid, hev6⟩ :=
+    eval_chk_add_decl_typing_verify (verifyKernelEnv_core_dtt_knot_sound O) hInvOfDecl A
+      (DeclMonoInv.init A hAux) hkind htV htReady hvInfo hfreshName htypeClosed hvalClosedFn hlpsNodup htypeLpOk hev5 hstk1
+  have hagreeTail : ∀ fidx, isAddDeclTailFn fidx = true → GeneratedVerify.verifyKernelEnv fidx = verifyEnvCompat fidx := by
+    intro fidx hid; unfold verifyEnvCompat
+    have hnot : (fidx == 90 || fidx == 183 || fidx == 202 || fidx == 205) = false := by
+      simp only [isAddDeclTailFn, Bool.or_eq_true, beq_iff_eq] at hid
+      repeat (rcases hid with hid | rfl)
+      all_goals ((try cases hid); rfl)
+    simp only [hnot, Bool.false_eq_true, ↓reduceIte]
+  rw [byteEvalInstrs_addDeclTail_congr hagreeTail] at hev6
+  obtain ⟨did, mS6, hdid0, hdidEq, hdidLt, gA, hgA, hm1Size, hm1Agree,
+      hdName, hdLpOff, hdLpLen, hdTy, hdLpsEq, hdTyEq, hdNameEq, f8, hev8⟩ :=
+    eval_chk_add_decl_alloc_store_mono subEnv_verticalEnvCore_verifyEnvCompat verifyEnvCompat_declAllocContract
+      A A6 hkind hInv6.1 hInv6.2.1 hgInit hloc6 hev6 hstk1
+  exact eval_chk_add_decl_insert_finish_mono subEnv_verticalEnvCore_verifyEnvCompat A A6 hMono6 hInv6
+    hnameLt hclean60 htV hlpBuf hAuxDecl hdidFresh hgCntGt1 hgCntBound hnoGrow hfreshName hValid
+    hdid0 hdidEq hdidLt hgA hm1Size hm1Agree hdName hdLpOff hdLpLen hdTy hdLpsEq hdTyEq hdNameEq hev8 hstk1
 
 end Proofs.VerifyProfile

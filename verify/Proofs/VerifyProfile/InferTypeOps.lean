@@ -1,6 +1,7 @@
 import Proofs.CoreDttSound.RecursionKnot
 import Proofs.WhnfDefEqSound.PwpnRules
 import Proofs.VerifyProfile.Init
+import Proofs.VerifyProfile.AuxSpOverflow
 
 /-!
   `Proofs.VerifyProfile.InferTypeOps` — Wave 27 Track B1:
@@ -24,9 +25,11 @@ open Proofs.InferAppBinder (ArenaMono chkInferAppInstrs
 /-- Purely syntactic Wasm32 bytecode bindings for `$infer_type` (`spec_244`) and its
     directly-decoded callees. Satisfied by `rfl` on BOTH `allKernelEnv` and `verifyKernelEnv`. -/
 structure InferTypeBytecodeEnv (envM : ModuleEnv) : Prop where
+  hSub : SubInferHelperEnv envM
   h4   : envM FuncId.set_error = some spec_4
   h7   : envM FuncId.stat_inc = some spec_7
   h18  : envM FuncId.lctx_get_type = some spec_18
+  h118 : envM FuncId.r2_lctx_save = some spec_118
   h206 : envM FuncId.chk_expr_tag = some spec_206
   h207 : envM FuncId.chk_expr_a = some spec_207
   h208 : envM FuncId.chk_expr_b = some spec_208
@@ -34,6 +37,7 @@ structure InferTypeBytecodeEnv (envM : ModuleEnv) : Prop where
   h210 : envM FuncId.chk_expr_d = some spec_210
   h213 : envM FuncId.chk_decl_addr = some spec_213
   h234 : envM FuncId.chk_infer_app = some spec_234
+  h240 : envM FuncId.chk_infer_binder = some spec_240
   h241 : envM FuncId.chk_infer_lam = some spec_241
   h242 : envM FuncId.chk_infer_forall = some spec_242
   h243 : envM FuncId.chk_infer_let = some spec_243
@@ -41,48 +45,34 @@ structure InferTypeBytecodeEnv (envM : ModuleEnv) : Prop where
 
 set_option maxRecDepth 8192 in
 theorem allKernelEnv_inferTypeBytecodeEnv : InferTypeBytecodeEnv allKernelEnv where
-  h4 := rfl; h7 := rfl; h18 := rfl; h206 := rfl; h207 := rfl; h208 := rfl; h209 := rfl
-  h210 := rfl; h213 := rfl; h234 := rfl; h241 := rfl; h242 := rfl; h243 := rfl; h244 := rfl
+  hSub := subInferHelperEnv_allKernelEnv
+  h4 := rfl; h7 := rfl; h18 := rfl; h118 := rfl; h206 := rfl; h207 := rfl; h208 := rfl; h209 := rfl
+  h210 := rfl; h213 := rfl; h234 := rfl; h240 := rfl; h241 := rfl; h242 := rfl; h243 := rfl; h244 := rfl
 
 set_option maxRecDepth 8192 in
 theorem verifyKernelEnv_inferTypeBytecodeEnv :
     InferTypeBytecodeEnv GeneratedVerify.verifyKernelEnv where
-  h4 := rfl; h7 := rfl; h18 := rfl; h206 := rfl; h207 := rfl; h208 := rfl; h209 := rfl
-  h210 := rfl; h213 := rfl; h234 := rfl; h241 := rfl; h242 := rfl; h243 := rfl; h244 := rfl
+  hSub := subInferHelperEnv_verifyKernelEnv
+  h4 := rfl; h7 := rfl; h18 := rfl; h118 := rfl; h206 := rfl; h207 := rfl; h208 := rfl; h209 := rfl
+  h210 := rfl; h213 := rfl; h234 := rfl; h240 := rfl; h241 := rfl; h242 := rfl; h243 := rfl; h244 := rfl
 
 -- =============================================================================
 -- 2. Non-Recursive Auxiliary Callees & Recursive Knot Callers for `$infer_type`
 -- =============================================================================
 
-/-- Non-recursive auxiliary helper contracts for `$infer_type` (`spec_244`) on `envM`. -/
+/-- Non-recursive auxiliary helper contracts for `$infer_type` (`spec_244`) on `envM`.
+    Note: `$r2_ctx_get` (`spec_117`), `$r2_ctx_for` (`spec_121`), `$chk_infer_cache_get` (`spec_230`),
+    `$chk_infer_cache_put` (`spec_231`), `$env_find` (`spec_223`), and Work Stack B overflow
+    (`spOverflow_binder` on `spec_240`/`spec_243`) are ALL discharged directly from real Wasm32
+    bytecode in `AuxLeafVerify.lean` and `AuxSpOverflow.lean`! -/
 structure InferTypeAuxOps (envM : ModuleEnv) (env : VEnv) (Inv : KnotInv env) where
   statInc_inv : ∀ {m m' : ByteMem} {g g' : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx),
     Inv A → ∀ (idx : UInt32), 0x18 ≤ idx.toNat ∧ idx.toNat + 4 ≤ 0x2C → g' = g →
     ∀ (A' : ArenaValid m' g' env lctx), KnotFrame A A' →
       (∀ a : UInt32, (a.toNat < idx.toNat ∨ idx.toNat + 4 ≤ a.toNat) → m'.read8 a = m.read8 a) → Inv A'
-  r2CtxGet_pwp : ∀ (m : ByteMem) (g : Nat → UInt32),
-    ∃ spec body, envM FuncId.r2_ctx_get = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
-      spec.numParams = 0 ∧ spec.numResults = 1 ∧
-      PWP envM body.instrs ⟨initLocals [], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ r, takeResults 1 st1.stack = some [r] → st1.mem = m ∧ st1.globals = g)
-  r2CtxFor_pwp : ∀ (m : ByteMem) (g : Nat → UInt32) (e : UInt32),
-    ∃ spec body, envM FuncId.r2_ctx_for = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
-      spec.numParams = 1 ∧ spec.numResults = 1 ∧
-      PWP envM body.instrs ⟨initLocals [e], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ r, takeResults 1 st1.stack = some [r] → st1.mem = m ∧ st1.globals = g)
-  cacheGet_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ (e ctx : UInt32), A.exprValid e →
-    ∃ spec body, envM FuncId.chk_infer_cache_get = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
-      spec.numParams = 2 ∧ spec.numResults = 1 ∧
-      PWP envM body.instrs ⟨initLocals [e, ctx], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ r, takeResults 1 st1.stack = some [r] →
-          st1.mem = m ∧ st1.globals = g ∧ (r ≠ 0 → A.exprValid r ∧ Spec.HasType env lctx (A.denoteExpr e) (A.denoteExpr r)))
-  cachePut_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ (e ctx ty : UInt32),
-    A.exprValid e → A.exprValid ty → Spec.HasType env lctx (A.denoteExpr e) (A.denoteExpr ty) →
-    ∃ spec body, envM FuncId.chk_infer_cache_put = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
-      spec.numParams = 3 ∧ spec.numResults = 0 ∧
-      PWP envM body.instrs ⟨initLocals [e, ctx, ty], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → st1.stack = [] ∧ st1.globals = g ∧
-          ∃ A1 : ArenaValid st1.mem st1.globals env lctx, KnotFrame A A1 ∧ Inv A1)
+  cachePut_inv : ∀ {m m' : ByteMem} {g : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx),
+    Inv A → ∀ (A' : ArenaValid m' g env lctx), KnotFrame A A' →
+      memAgreeOn m m' 0x2C 0x36000000 → memAgreeOn m m' 0x37400000 Kernel.memSizeBytes → Inv A'
   lvlSucc_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ (l : UInt32), A.lvlValid l →
     ∃ spec body, envM FuncId.level_mk_succ = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
       spec.numParams = 1 ∧ spec.numResults = 1 ∧
@@ -97,18 +87,6 @@ structure InferTypeAuxOps (envM : ModuleEnv) (env : VEnv) (Inv : KnotInv env) wh
         (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ r, takeResults 1 st1.stack = some [r] →
           ∃ A1 : ArenaValid st1.mem st1.globals env lctx, KnotFrame A A1 ∧ Inv A1 ∧ A1.exprValid r ∧
             A1.denoteExpr r = .sort (A.denoteLevel u))
-  envFind_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ (nm : UInt32),
-    ∃ spec body, envM FuncId.env_find = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
-      spec.numParams = 1 ∧ spec.numResults = 1 ∧
-      PWP envM body.instrs ⟨initLocals [nm], g, m, []⟩
-        (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ did, takeResults 1 st1.stack = some [did] →
-          st1.mem = m ∧ st1.globals = g ∧
-          (did ≠ 0 → did.toNat < declMaxEntries ∧
-            ∃ d : VDecl, VEnv.find? env nm = some d ∧
-              m.read32 (declAddr did + 12) = UInt32.ofNat d.lparams.length ∧
-              d.lparams.length < 2 ^ 32 ∧
-              A.exprValid (m.read32 (declAddr did + 16)) ∧
-              A.denoteExpr (m.read32 (declAddr did + 16)) = d.type))
   substLevels_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A →
     ∀ (tyIdx lpOff lvlsOff lvlsLen : UInt32) (d : VDecl) (ls : List VLevel),
       A.exprValid tyIdx → A.denoteExpr tyIdx = d.type → ls.length = d.lparams.length →
@@ -138,11 +116,6 @@ structure InferTypeAuxOps (envM : ModuleEnv) (env : VEnv) (Inv : KnotInv env) wh
     ∃ spec body, envM FuncId.chk_infer_proj = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
       spec.numParams = 1 ∧ spec.numResults = 1 ∧
       PWPn envM n body.instrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
-  spOverflow_binder : ∀ (n : Nat) {m g lctx} (A : ArenaValid m g env lctx), Inv A →
-    ∀ (e : UInt32), A.exprValid e → 0x3BFFFFF0 < (g 10).toNat → InferReady0 g (A.denoteExpr e) →
-    PWPn envM n Proofs.InferAppBinder.chkInferLamInstrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e) ∧
-    PWPn envM n Proofs.InferAppBinder.chkInferForallInstrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e) ∧
-    PWPn envM n body_chk_infer_let.instrs ⟨initLocals [e], g, m, []⟩ (InferPost Inv A e)
 
 /-- The 5 recursive knot callees invoked by `$infer_type` (`spec_244`), all supplied directly
     from `CoreDttKnotState` at fuel `n`. -/
