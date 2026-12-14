@@ -185,7 +185,7 @@ theorem whnf_eval_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n : 
           refine pwpn_seq (aux.hBetaBlock n A0 AU e0 _ _
             ⟨hFU, hIU', by simp [setAt, hl2U], by simp [setAt, h8VU], by simp [setAt, h10VU],
              fun h4z => by simp [setAt]; exact hfpU (by simpa [setAt] using h4z),
-             argsU, by simp [setAt]; exact hSpaU, by simp [setAt]; exact hAppEqU⟩ (by simp [setAt]) ?_)
+             argsU, by simp [setAt]; exact hSpaU, by simp [setAt]; exact hAppEqU⟩ (by simp [setAt]) (by simp [setAt, show ((2 : UInt32) &&& 31) = 2 from rfl]) ?_)
           intro stB AB hMB hstkB
           rcases stB with ⟨lB, gB, mB, stkB⟩; dsimp only at hMB hstkB; subst hstkB
           refine ⟨fun hl11 => ?_, ⟨AB, hMB, rfl⟩, pwpn_nil (hEpilogue AB lB hMB)⟩
