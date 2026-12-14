@@ -72,15 +72,15 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
           exact inferPost_single A1 hF1 hI1 (fun _ => ⟨htyV, by rw [hfv, htyD]; exact Spec.HasType.fvar hfind⟩)
     · intro _; apply pwpn_nil; apply pwpn_localGet
       simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
-      obtain ⟨spC, bdC, hEC, hDC, hPC, hRC, hPwpC⟩ := aux.r2CtxFor_pwp m1 g e
+      obtain ⟨spC, bdC, hEC, hDC, hPC, hRC, hPwpC⟩ := r2CtxFor_pwp_real B.hSub m1 g e
       refine pwpn_call_step_le hEC (fun b h => Option.some.inj (h.symm.trans hDC)) (by rw [hPC]; rfl) (fun f _ => hPwpC f) ?_
       intro cb stC hcb hPostC rvC hrvC
       cases hstkC : stC.stack with | nil => rw [hstkC, hRC] at hrvC; cases hrvC | cons ctxKey _ =>
         rw [hstkC, hRC] at hrvC; simp only [takeResults, Option.some.injEq] at hrvC; subst hrvC
-        obtain ⟨hmC, hgC⟩ := hPostC hcb ctxKey (by simp [hstkC, takeResults]); rw [hmC, hgC]
+        obtain ⟨hCtxEq, hmC, hgC⟩ := hPostC hcb ctxKey (by simp [hstkC, takeResults]); rw [hmC, hgC]
         apply pwpn_localSet; apply pwpn_localGet; apply pwpn_localGet
         simp only [setAt, Nat.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
-        obtain ⟨spG, bdG, hEG, hDG, hPG, hRG, hPwpG⟩ := aux.cacheGet_pwp A1 hI1 e ctxKey heV1
+        obtain ⟨spG, bdG, hEG, hDG, hPG, hRG, hPwpG⟩ := cacheGet_pwp_real B.hSub A1 e ctxKey heV1 hCtxEq
         refine pwpn_call_step_le hEG (fun b h => Option.some.inj (h.symm.trans hDG)) (by rw [hPG]; rfl) (fun f _ => hPwpG f) ?_
         intro cbG stG hcbG hPostG rvG hrvG
         cases hstkG : stG.stack with | nil => rw [hstkG, hRG] at hrvG; cases hrvG | cons cached _ =>
@@ -116,18 +116,20 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
               intro mS gS AS hFS hIS lS res hl0 hl3 hResOk
               have hF0S := KnotFrame.trans hF1 hFS; have ⟨heVS, heDS⟩ := hF0S.1.1 e heV
               apply pwpn_localGet; apply pwpn_i32Const; apply pwpn_i32Ne; apply pwpn_localGet; apply pwpn_i32Eqz
-              obtain ⟨spCG, bdCG, hECG, hDCG, hPCG, hRCG, hPwpCG⟩ := aux.r2CtxGet_pwp mS gS
+              obtain ⟨spCG, bdCG, hECG, hDCG, hPCG, hRCG, hPwpCG⟩ := r2CtxGet_pwp_real B.hSub mS gS
               refine pwpn_call_step_le hECG (fun b h => Option.some.inj (h.symm.trans hDCG)) (by rw [hPCG]; rfl) (fun f _ => hPwpCG f) ?_
               intro cbCG stCG hcbCG hPostCG rvCG hrvCG
               cases hstkCG : stCG.stack with | nil => rw [hstkCG, hRCG] at hrvCG; cases hrvCG | cons rCG _ =>
                 rw [hstkCG, hRCG] at hrvCG; simp only [takeResults, Option.some.injEq] at hrvCG; subst hrvCG
-                obtain ⟨hmCG, hgCG⟩ := hPostCG hcbCG rCG (by simp [hstkCG, takeResults]); rw [hmCG, hgCG]
+                obtain ⟨_, hmCG, hgCG⟩ := hPostCG hcbCG rCG (by simp [hstkCG, takeResults]); rw [hmCG, hgCG]
                 apply pwpn_localGet; apply pwpn_i32Eq; apply pwpn_i32Or; apply pwpn_i32And; apply pwpn_ifElse
                 · intro hDoPut
                   have hresNz : res ≠ 0 := by rw [hl3] at hDoPut; intro h0; subst h0; simp [boolToU32] at hDoPut
                   obtain ⟨hrV, hrHas⟩ := hResOk hresNz
                   apply pwpn_localGet; apply pwpn_localGet; apply pwpn_localGet; rw [hl0, hl3]
-                  obtain ⟨spP, bdP, hEP, hDP, hPP, hRP, hPwpP⟩ := aux.cachePut_pwp AS hIS e (lS 1) res heVS hrV (by rw [heDS]; exact hrHas)
+                  have hg10S : (gS 10).toNat ≤ 0x3C000000 := by rw [hF0S.2.2.2.2.1]; exact heR.2.2.2.1
+                  obtain ⟨spP, bdP, hEP, hDP, hPP, hRP, hPwpP⟩ :=
+                    cachePut_pwp_real B.hSub AS hg10S (aux.cachePut_inv AS hIS) e (lS 1) res hrV (by rw [heDS]; exact hrHas)
                   refine pwpn_call_step_le hEP (fun b h => Option.some.inj (h.symm.trans hDP)) (by rw [hPP]; rfl) (fun f _ => hPwpP f) ?_
                   intro cbP stP hcbP hPostP rvP hrvP
                   obtain ⟨hstkP, _, AP, hFP, hIP⟩ := hPostP hcbP
@@ -178,18 +180,18 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
                 rw [hstkN, hRN] at hrvN; simp only [takeResults, Option.some.injEq] at hrvN; subst hrvN
                 obtain ⟨AN, hFN, hIN, hNoLp⟩ := hPostN hcbN nm (by simp [hstkN, takeResults])
                 apply pwpn_localSet; apply pwpn_localGet; simp only [setAt, beq_self_eq_true, ↓reduceIte]
-                obtain ⟨spF, bdF, hEF, hDF, hPF, hRF, hPwpF⟩ := aux.envFind_pwp AN hIN nm
+                obtain ⟨spF, bdF, hEF, hDF, hPF, hRF, hPwpF⟩ := envFind_pwp_real B.hSub AN nm
                 refine pwpn_call_step_le hEF (fun b h => Option.some.inj (h.symm.trans hDF)) (by rw [hPF]; rfl) (fun f _ => hPwpF f) ?_
                 intro cbF stF hcbF hPostF rvF hrvF
                 cases hstkF : stF.stack with | nil => rw [hstkF, hRF] at hrvF; cases hrvF | cons did _ =>
                   rw [hstkF, hRF] at hrvF; simp only [takeResults, Option.some.injEq] at hrvF; subst hrvF
-                  obtain ⟨hmF, hgF, hDidOk⟩ := hPostF hcbF did (by simp [hstkF, takeResults]); rw [hmF, hgF]
+                  have hDidOk := hPostF hcbF did (by simp [hstkF, takeResults])
                   apply pwpn_i32Eqz; apply pwpn_ifElse
                   · intro _; apply pwpn_i32Const; apply pwpn_localGet; apply pwpn_localGet
                     refine pwpn_call_set_error_it B.h4 fun _ _ => ?_; apply pwpn_i32Const; apply pwpn_ret; exact hRet _ inferPost_ret0
                   · intro hDidNz; apply pwpn_nil
                     have hdidNe0 : did ≠ 0 := fun h0 => by simp [h0, boolToU32] at hDidNz
-                    obtain ⟨_, dL, hFindL, _⟩ := hDidOk hdidNe0
+                    obtain ⟨hmF, hgF, _, dL, hFindL, _⟩ := hDidOk hdidNe0; rw [hmF, hgF]
                     apply pwpn_localGet; apply pwpn_i32Const; apply pwpn_i32Const; simp only [setAt, beq_self_eq_true, ↓reduceIte]
                     obtain ⟨spC, bdC, hEC, hDC, hPC, hRC, hPwpC⟩ := aux.mkConst_pwp AN hIN nm
                     refine pwpn_call_step_le hEC (fun b h => Option.some.inj (h.symm.trans hDC)) (by rw [hPC]; rfl) (fun f _ => hPwpC f) ?_
@@ -240,18 +242,18 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
                   | bvar _ | fvar _ | sort _ | app _ _ | lam _ _ _ _ | forallE _ _ _ _ | letE _ _ _ _ | litNat _ _ _ | litStr _ | proj _ _ _ | mdata _ =>
                     rw [hd] at heD1; rw [← heD1] at htag3; cases htag3
                 apply pwpn_localGet; simp only [setAt, Nat.reduceBEq, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
-                obtain ⟨spF, bdF, hEF, hDF, hPF, hRF, hPwpF⟩ := aux.envFind_pwp A1 hI1 (m1.read32 (exprAddr e + 4))
+                obtain ⟨spF, bdF, hEF, hDF, hPF, hRF, hPwpF⟩ := envFind_pwp_real B.hSub A1 (m1.read32 (exprAddr e + 4))
                 refine pwpn_call_step_le hEF (fun b h => Option.some.inj (h.symm.trans hDF)) (by rw [hPF]; rfl) (fun f _ => hPwpF f) ?_
                 intro cbF stF hcbF hPostF rvF hrvF
                 cases hstkF : stF.stack with | nil => rw [hstkF, hRF] at hrvF; cases hrvF | cons did _ =>
                   rw [hstkF, hRF] at hrvF; simp only [takeResults, Option.some.injEq] at hrvF; subst hrvF
-                  obtain ⟨hmF, hgF, hDidOk⟩ := hPostF hcbF did (by simp [hstkF, takeResults]); rw [hmF, hgF]
+                  have hDidOk := hPostF hcbF did (by simp [hstkF, takeResults])
                   apply pwpn_localSet; apply pwpn_localGet; apply pwpn_i32Eqz; apply pwpn_ifElse
                   · intro _; apply pwpn_i32Const; apply pwpn_localGet; apply pwpn_localGet
                     refine pwpn_call_set_error_it B.h4 fun _ _ => ?_; apply pwpn_i32Const; apply pwpn_ret; exact inferPost_ret0
                   · intro hDidNz; apply pwpn_nil
                     have hdidNe0 : did ≠ 0 := fun h0 => by simp [setAt, h0, boolToU32] at hDidNz
-                    obtain ⟨_, d, hFind, hLpLen, hLpLt, hdTyV, hdTyD⟩ := hDidOk hdidNe0
+                    obtain ⟨hmF, hgF, _, d, hFind, hLpLen, hLpLt, hdTyV, hdTyD⟩ := hDidOk hdidNe0; rw [hmF, hgF]
                     apply pwpn_localGet; simp only [setAt, beq_self_eq_true, ↓reduceIte]
                     refine pwpn_call_decl_addr_it B.h213 ?_; apply pwpn_localSet
                     apply pwpn_localGet; apply pwpn_localGet; apply pwpn_i32Load; intro ea12 hea12 _
@@ -322,7 +324,7 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
                     by_cases hSp : (g 10).toNat ≤ 0x3BFFFFF0
                     · exact ih.inferLam A1 hI1 e heV1 ⟨by rw [heD1]; exact heR.1, by rw [heD1]; exact heR.2.1, heR.2.2.1, hSp,
                         by rw [heD1]; exact heR.2.2.2.2.1, heR.2.2.2.2.2.1, by rw [heD1]; exact heR.2.2.2.2.2.2⟩
-                    · exact (aux.spOverflow_binder n A1 hI1 e heV1 (by omega) (by rw [heD1]; exact heR)).1
+                    · exact (spOverflow_all_pwpn_real (Inv := Inv) B.hSub B.h4 B.h118 B.h206 B.h209 B.h210 B.h240 A1 e heV1 (by omega) (by rw [heD1]; exact heR)).1
                   -- Tag 6: ForallE
                   · intro _; apply pwpn_nil; apply pwpn_localGet; apply pwpn_i32Const; apply pwpn_i32Eq; apply pwpn_ifElse
                     · intro _; apply pwpn_localGet; simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
@@ -330,7 +332,7 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
                       by_cases hSp : (g 10).toNat ≤ 0x3BFFFFF0
                       · exact ih.inferForall A1 hI1 e heV1 ⟨by rw [heD1]; exact heR.1, by rw [heD1]; exact heR.2.1, heR.2.2.1, hSp,
                           by rw [heD1]; exact heR.2.2.2.2.1, heR.2.2.2.2.2.1, by rw [heD1]; exact heR.2.2.2.2.2.2⟩
-                      · exact (aux.spOverflow_binder n A1 hI1 e heV1 (by omega) (by rw [heD1]; exact heR)).2.1
+                      · exact (spOverflow_all_pwpn_real (Inv := Inv) B.hSub B.h4 B.h118 B.h206 B.h209 B.h210 B.h240 A1 e heV1 (by omega) (by rw [heD1]; exact heR)).2.1
                     -- Tag 7: LetE
                     · intro _; apply pwpn_nil; apply pwpn_localGet; apply pwpn_i32Const; apply pwpn_i32Eq; apply pwpn_ifElse
                       · intro _; apply pwpn_localGet; simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
@@ -338,7 +340,7 @@ theorem infer_type_pwpn {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env} {n :
                         by_cases hSp : (g 10).toNat ≤ 0x3BFFFFF0
                         · exact ih.inferLet A1 hI1 e heV1 ⟨by rw [heD1]; exact heR.1, by rw [heD1]; exact heR.2.1, heR.2.2.1, hSp,
                             by rw [heD1]; exact heR.2.2.2.2.1, heR.2.2.2.2.2.1, by rw [heD1]; exact heR.2.2.2.2.2.2⟩
-                        · exact (aux.spOverflow_binder n A1 hI1 e heV1 (by omega) (by rw [heD1]; exact heR)).2.2
+                        · exact (spOverflow_all_pwpn_real (Inv := Inv) B.hSub B.h4 B.h118 B.h206 B.h209 B.h210 B.h240 A1 e heV1 (by omega) (by rw [heD1]; exact heR)).2.2
                       -- Tag 8: LitNat
                       · intro _; apply pwpn_nil; apply pwpn_localGet; apply pwpn_i32Const; apply pwpn_i32Eq; apply pwpn_ifElse
                         · intro ht8
