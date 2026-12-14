@@ -3938,6 +3938,55 @@ expr_subst_levels:
     # Persistent cross-call LSUBST_CACHE (0x37200000, 4,096 x 32B = 128 KiB) for ALL len >= 1
     cmp     dword ptr [rip + g_decl_mark], 0xFFFFFFFF
     je      .Lesl_nocache
+    cmp     ecx, 3
+    ja      .Lesl_ge4_push
+    # Frameless LSUBST_CACHE lookup for len in 1..3 (0 pushes/pops on ~90% cache hit!)
+    mov     r8d, [r15 + rdx]            # a0
+    xor     r9d, r9d                    # a1 = 0
+    xor     r10d, r10d                  # a2 = 0
+    cmp     ecx, 2
+    jb      .Lesl_fr_h
+    mov     r9d, [r15 + rdx + 4]        # a1
+    cmp     ecx, 3
+    jb      .Lesl_fr_h
+    mov     r10d, [r15 + rdx + 8]       # a2
+.Lesl_fr_h:
+    imul    eax, edi, 0x9E3779B1
+    imul    r11d, r8d, 0x85EBCA6B
+    xor     eax, r11d
+    imul    r11d, r9d, 0xC2B2AE35
+    xor     eax, r11d
+    imul    r11d, r10d, 0x27D4EB2D
+    xor     eax, r11d
+    mov     r11d, eax
+    shr     r11d, 16
+    xor     eax, r11d
+    and     eax, 0xFFF
+    shl     eax, 5                      # slot_off (0..0x1FFE0)
+    mov     r11d, eax
+    cmp     [r15 + r11 + LSUBST_CACHE], edi
+    jne     .Lesl_fr_miss
+    cmp     [r15 + r11 + LSUBST_CACHE + 4], esi
+    jne     .Lesl_fr_miss
+    cmp     [r15 + r11 + LSUBST_CACHE + 8], r8d
+    jne     .Lesl_fr_miss
+    cmp     [r15 + r11 + LSUBST_CACHE + 12], r9d
+    jne     .Lesl_fr_miss
+    cmp     [r15 + r11 + LSUBST_CACHE + 16], r10d
+    jne     .Lesl_fr_miss
+    mov     eax, [r15 + r11 + LSUBST_CACHE + 20]
+    lea     r8d, [ecx + 4]              # persistent tag = 4 | len
+    cmp     eax, r8d
+    je      .Lesl_fr_hit
+    mov     r8d, [rip + g_trans_epoch]
+    shl     r8d, 3
+    or      r8d, ecx                    # transient tag = (g_trans_epoch << 3) | len
+    cmp     eax, r8d
+    jne     .Lesl_fr_miss
+.Lesl_fr_hit:
+    mov     eax, [r15 + r11 + LSUBST_CACHE + 24]
+    ret
+.Lesl_fr_miss:
     push    rbx
     push    r12
     push    r13
@@ -3947,51 +3996,19 @@ expr_subst_levels:
     mov     r12d, esi                   # params_off
     mov     r13d, edx                   # args_off
     mov     r14d, ecx                   # len
-    cmp     r14d, 3
-    ja      .Lesl_lsc_ge4
-    mov     r8d, [r15 + r13]            # a0
-    xor     r9d, r9d                    # a1 = 0
-    xor     r10d, r10d                  # a2 = 0
-    cmp     r14d, 2
-    jb      .Lesl_lsc_h
-    mov     r9d, [r15 + r13 + 4]        # a1
-    cmp     r14d, 3
-    jb      .Lesl_lsc_h
-    mov     r10d, [r15 + r13 + 8]       # a2
-.Lesl_lsc_h:
-    imul    eax, ebx, 0x9E3779B1
-    imul    ebp, r8d, 0x85EBCA6B
-    xor     eax, ebp
-    imul    ebp, r9d, 0xC2B2AE35
-    xor     eax, ebp
-    imul    ebp, r10d, 0x27D4EB2D
-    xor     eax, ebp
-    mov     ebp, eax
-    shr     ebp, 16
-    xor     eax, ebp
-    and     eax, 0xFFF
-    shl     eax, 5                      # slot_off (0..0x1FFE0)
-    mov     ebp, eax                    # save slot_off in ebp
-    cmp     [r15 + rbp + LSUBST_CACHE], ebx
-    jne     .Lesl_lsc_miss
-    cmp     [r15 + rbp + LSUBST_CACHE + 4], r12d
-    jne     .Lesl_lsc_miss
-    cmp     [r15 + rbp + LSUBST_CACHE + 8], r8d
-    jne     .Lesl_lsc_miss
-    cmp     [r15 + rbp + LSUBST_CACHE + 12], r9d
-    jne     .Lesl_lsc_miss
-    cmp     [r15 + rbp + LSUBST_CACHE + 16], r10d
-    jne     .Lesl_lsc_miss
-    mov     eax, [r15 + rbp + LSUBST_CACHE + 20]
-    lea     edx, [r14d + 4]             # persistent tag = 4 | len
-    cmp     eax, edx
-    je      .Lesl_lsc_hit
-    mov     edx, [rip + g_trans_epoch]
-    shl     edx, 3
-    or      edx, r14d                   # transient tag = (g_trans_epoch << 3) | len
-    cmp     eax, edx
-    jne     .Lesl_lsc_miss
-    jmp     .Lesl_lsc_hit
+    mov     ebp, r11d                   # slot_off
+    mov     r8d, [r15 + r13]            # reload a0 (clobbered on epoch check)
+    jmp     .Lesl_lsc_miss
+.Lesl_ge4_push:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    rbp
+    mov     ebx, edi                    # e
+    mov     r12d, esi                   # params_off
+    mov     r13d, edx                   # args_off
+    mov     r14d, ecx                   # len
 .Lesl_lsc_ge4:
     mov     r8d, r13d                   # +8  = args_off
     mov     r9d, 0x811C9DC5             # +12 = FNV-1a hash of args[0..len-1]

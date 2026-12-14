@@ -1257,12 +1257,18 @@
           (local.set $steps (i32.add (local.get $steps) (i32.const 1)))
           (if (i32.ge_u (local.get $steps) (i32.const 24))
             (then
-              ;; Transient Expr HT saturated at max 2M slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
+              ;; Transient Expr HT saturated at max slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
               (if (i32.and
                     (i32.eq (local.get $ht_base) (i32.const 0x35400000))
                     (i32.eq (local.get $mask) (i32.const 0x1FFFFF)))
                 (then
                   (memory.fill (i32.const 0x35400000) (i32.const 0) (i32.const 0x00800000))
+                  (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
+                )
+              )
+              (if (i32.eq (local.get $ht_base) (i32.const 0x54000000))
+                (then
+                  (memory.fill (i32.const 0x54000000) (i32.const 0) (i32.const 0x04000000))
                   (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
                 )
               )
@@ -1354,12 +1360,18 @@
           (local.set $steps (i32.add (local.get $steps) (i32.const 1)))
           (if (i32.ge_u (local.get $steps) (i32.const 24))
             (then
-              ;; Transient Expr HT saturated at max 2M slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
+              ;; Transient Expr HT saturated at max slots: wipe & reset to 0% load (100% sound: Expr Arena intact)
               (if (i32.and
                     (i32.eq (local.get $ht_base) (i32.const 0x35400000))
                     (i32.eq (local.get $mask) (i32.const 0x1FFFFF)))
                 (then
                   (memory.fill (i32.const 0x35400000) (i32.const 0) (i32.const 0x00800000))
+                  (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
+                )
+              )
+              (if (i32.eq (local.get $ht_base) (i32.const 0x54000000))
+                (then
+                  (memory.fill (i32.const 0x54000000) (i32.const 0) (i32.const 0x04000000))
                   (return (i32.or (i32.const 0x80000000) (i32.shl (local.get $orig_slot) (i32.const 2))))
                 )
               )
@@ -1678,6 +1690,7 @@
         )
         (memory.fill (i32.const 0x35400000) (i32.const 0)
           (i32.shl (i32.add (global.get $g_trans_ht_mask) (i32.const 1)) (i32.const 2)))
+        (i32.store (i32.const 0x48) (i32.const 0))
         (global.set $g_trans_ht_mask
           (select (i32.const 0x7FFF) (i32.const 0x3FFF) (i32.ne (global.get $g_par_base_expr_cnt) (i32.const 0))))
         (global.set $g_expr_cnt (local.get $mark))
@@ -2090,6 +2103,56 @@
         ;; Transient mode (Phase 2 / decl checking): probe L2/L3-resident TRANS_HT (0x35400000) directly!
         ;; Skips both 256 KiB APP_CACHE and 256 MiB global EXPR_HT to halve L2/L3 cache pressure.
         (local.set $mask (global.get $g_trans_ht_mask))
+        ;; On giant Phase-2 decls (>1.5M transient Exprs, mask == 0x1FFFFF), upgrade App deduplication
+        ;; to a 16M-slot (64 MiB) table in dead Phase-1 NDJSON expr_map space (0x54000000..0x57FFFFFC)
+        ;; so repeated Apps are never evicted by 2M-slot TRANS_HT wipes!
+        (if (i32.and (i32.eq (local.get $mask) (i32.const 0x1FFFFF))
+                     (i32.ne (global.get $g_par_base_expr_cnt) (i32.const 0)))
+          (then
+            (if (i32.eqz (i32.load (i32.const 0x48)))
+              (then
+                (memory.fill (i32.const 0x54000000) (i32.const 0) (i32.const 0x04000000))
+                (i32.store (i32.const 0x48) (i32.const 1))
+              )
+            )
+            (local.set $slot (i32.and (local.get $h) (i32.const 0xFFFFFF)))
+            (local.set $ht_off (i32.shl (local.get $slot) (i32.const 2)))
+            (local.set $raw (i32.load offset=0x54000000 (local.get $ht_off)))
+            (if (local.get $raw)
+              (then
+                (if (i32.eq (i32.and (local.get $raw) (i32.const 0xFC000000)) (local.get $htag))
+                  (then
+                    (local.set $cur (i32.and (local.get $raw) (i32.const 0x03FFFFFF)))
+                    (local.set $eoff (i32.shl (local.get $cur) (i32.const 5)))
+                    (if (i32.and
+                          (i32.eq (i32.load offset=0x06800000 (local.get $eoff)) (i32.const 4))
+                          (i64.eq (i64.load offset=0x06800004 align=4 (local.get $eoff)) (local.get $pair)))
+                      (then
+                        (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                        (return (local.get $cur))
+                      )
+                    )
+                  )
+                )
+                (local.set $slot (i32.and (i32.add (local.get $slot) (i32.const 1)) (i32.const 0xFFFFFF)))
+                (local.set $cur
+                  (call $expr_ht_probe_app_simd
+                    (i32.const 0x54000000) (i32.const 0xFFFFFF) (local.get $htag) (local.get $pair) (local.get $slot)))
+                (if (i32.ge_s (local.get $cur) (i32.const 0))
+                  (then
+                    (i32.store (i32.const 0x10) (i32.add (i32.load (i32.const 0x10)) (i32.const 1)))
+                    (return (local.get $cur))
+                  )
+                )
+                (local.set $ht_off (i32.and (local.get $cur) (i32.const 0x7FFFFFFF)))
+              )
+            )
+            (local.set $res (call $expr_alloc_app (local.get $fn) (local.get $arg) (local.get $h) (local.get $pair)))
+            (if (i32.eqz (local.get $res)) (then (return (i32.const 0))))
+            (i32.store offset=0x54000000 (local.get $ht_off) (i32.or (local.get $htag) (local.get $res)))
+            (return (local.get $res))
+          )
+        )
         (local.set $slot (i32.and (local.get $h) (local.get $mask)))
         (local.set $ht_off (i32.shl (local.get $slot) (i32.const 2)))
         (local.set $raw (i32.load offset=0x35400000 (local.get $ht_off)))

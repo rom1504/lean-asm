@@ -628,12 +628,28 @@ infer_type_core:
     shl     r9, 4
     jmp     .Lit_app_next
 .Lit_app_not_lam:
-    # Inline FVar fast path: skip infer_type call & INFER_CACHE probe!
+    # Inline FVar & monomorphic Const fast paths: skip infer_type call & INFER_CACHE probe!
     cmp     eax, EXPR_FVAR
-    jne     .Lit_app_infer_arg
+    jne     .Lit_app_chk_const
     mov     eax, [r15 + r8 + EXPR_ARENA + 4]            # fvar_id
     shl     rax, 4
     mov     eax, [r15 + rax + LCTX_ARENA]               # lctx[fvar_id].type
+    jmp     .Lit_app_have_arg_ty
+.Lit_app_chk_const:
+    cmp     eax, EXPR_CONST
+    jne     .Lit_app_infer_arg
+    cmp     dword ptr [r15 + r8 + EXPR_ARENA + 12], 0   # lvls_len == 0?
+    jne     .Lit_app_infer_arg
+    mov     ecx, [r15 + r8 + EXPR_ARENA + 4]            # name
+    cmp     ecx, [rip + g_par_n2d_ready]
+    jae     .Lit_app_infer_arg
+    mov     eax, [r15 + rcx * 4 + 0x7E000000]           # decl_id = NAME_MAP[name]
+    test    eax, eax
+    jz      .Lit_app_infer_arg
+    shl     rax, 6
+    cmp     dword ptr [r15 + rax + DECL_ARENA + 12], 0  # decl.lparams_len == 0?
+    jne     .Lit_app_infer_arg
+    mov     eax, [r15 + rax + DECL_ARENA + 16]          # decl.type
     jmp     .Lit_app_have_arg_ty
 .Lit_app_infer_arg:
     mov     edi, r13d
@@ -650,6 +666,11 @@ infer_type_core:
     sub     edx, ecx                                    # count = i - start
     test    edx, edx
     jz      .Lit_app_dom_n0
+    # Non-dependent domain fast-path (lbr(dom) == 0): skip inst_eq_closed & expr_instantiate_rev!
+    mov     r10, rdi
+    shl     r10, 4
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA + 2], 0
+    je      .Lit_app_dom_n0
     # Try zero-alloc structural equality: inst_rev(dom, &args[start], count) == arg_ty
     lea     rsi, [rsp + rcx * 4]
     mov     r8d, eax                                    # arg_ty
@@ -740,10 +761,18 @@ infer_type_core:
     jne     .Lit_lam_body
     mov     [rsp + 256 + r13 * 4], ebx                  # save original lam_e
     mov     edi, [r15 + r8 + EXPR_ARENA + 8]            # dom
+    mov     r14d, edi
+    test    r13d, r13d
+    jz      .Lit_lam_dom_inst_ok
+    mov     r9, rdi
+    shl     r9, 4
+    cmp     byte ptr [r15 + r9 + EXPR_ARENA + 2], 0
+    je      .Lit_lam_dom_inst_ok
     mov     rsi, rsp
     mov     edx, r13d
     call    expr_instantiate_rev
     mov     r14d, eax                                   # dom_inst
+.Lit_lam_dom_inst_ok:
     cmp     dword ptr [rbp - 52], 0
     jne     .Lit_lam_dom_ok
     mov     edi, r14d
@@ -783,16 +812,12 @@ infer_type_core:
     mov     esi, [rbp - 52]
     call    infer_type_core
     mov     r14d, eax                                   # body_ty
-    # Pop all k lctx entries (leaving g_lctx_sp = fvar_base - 1!)
-    mov     ecx, r13d
-.Lit_lam_pop:
-    test    ecx, ecx
+    # Pop all k lctx entries in O(1) via lctx_restore (leaving g_lctx_sp = fvar_base - 1!)
+    test    r13d, r13d
     jz      .Lit_lam_pop_done
-    push    rcx
-    call    lctx_pop
-    pop     rcx
-    dec     ecx
-    jmp     .Lit_lam_pop
+    mov     edi, [rip + g_lctx_sp]
+    sub     edi, r13d
+    call    lctx_restore
 .Lit_lam_pop_done:
     test    r14d, r14d
     jz      .Lit_lam_fail_free

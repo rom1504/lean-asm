@@ -1334,15 +1334,14 @@ whnf_impl:
     mov     ecx, [r15 + r8 + EXPR_ARENA + 4]
     cmp     ecx, [rip + g_name_Quot_mk]
     jne     .Lw_quot_stuck
-    # Reduce: App(f, a) where a = margs[2]
+    # Reduce: App(f, a) where a = margs[2] — push a directly onto WORK_STACK_A (0 expr_mk_app!)
     mov     esi, [rsp + 8]                              # a = margs[2]
     add     rsp, 64
     mov     edx, [rip + g_sp_a]
-    mov     edi, [r15 + rdx - 16]                       # f = args[3]
-    sub     edx, 24                                     # pop 6 args
+    mov     r12d, [r15 + rdx - 16]                      # f = args[3]
+    sub     edx, 20                                     # pop 6 args, push 1 arg (a)
+    mov     [r15 + rdx - 4], esi                        # top of spine = a
     mov     [rip + g_sp_a], edx
-    call    expr_mk_app
-    mov     r12d, eax
     jmp     .Lw_loop
 .Lw_quot_stuck:
     add     rsp, 64
@@ -1723,6 +1722,103 @@ whnf_impl:
 
 .Lw_rec_apply_rule:
     # ebx = rhs, edx = nfields, eax = field_start, r14d = n_pmm, [rbp-56] = major_idx, margs at [rsp]
+    # Zero-Alloc Pre-Peeled Spine-Direct Iota fast path (k = n_pmm + nfields in 1..64):
+    # Peels k outer Lams off rhs BEFORE expr_subst_levels (skipping dead Lam domain level subst!),
+    # packs args[0..n_pmm-1] + margs[field_start..+nfields] directly into [rsp] (reusing 256B margs),
+    # and jumps straight to .Lw_lam_inst (Spine-Fused Beta -> 0 expr_mk_app calls!)
+    lea     ecx, [r14d + edx]                           # k = n_pmm + nfields
+    test    ecx, ecx
+    jz      .Lw_rec_apply_slow
+    cmp     ecx, 64
+    ja      .Lw_rec_apply_slow
+    mov     edi, ebx                                    # cur = rhs
+    xor     r10d, r10d                                  # peeled = 0
+.Lw_rec_peel:
+    cmp     r10d, ecx
+    jae     .Lw_rec_peel_ok
+    mov     r8, rdi
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_LAM
+    jne     .Lw_rec_apply_slow
+    mov     edi, [r15 + r8 + EXPR_ARENA + 12]
+    inc     r10d
+    jmp     .Lw_rec_peel
+.Lw_rec_peel_ok:
+    # edi = inner body (k Lams peeled); only subst levels if body actually has level params!
+    mov     r8, rdi
+    shl     r8, 4
+    test    byte ptr [r15 + r8 + EXPR_ARENA + 1], 2     # EXPR_FLAG_HAS_LPARAM
+    jz      .Lw_rec_body_ok
+    mov     r8, r12
+    shl     r8, 4
+    mov     r10d, [r15 + r8 + EXPR_ARENA + 12]          # lvls_len
+    test    r10d, r10d
+    jz      .Lw_rec_body_ok
+    push    rax                                         # save field_start
+    push    rdx                                         # save nfields
+    push    rcx                                         # save k
+    mov     r9, r13
+    shl     r9, 6
+    mov     esi, [r15 + r9 + DECL_ARENA + 8]            # lparams_off
+    mov     edx, [r15 + r8 + EXPR_ARENA + 8]            # lvls_off
+    mov     ecx, r10d                                   # lvls_len
+    call    expr_subst_levels
+    mov     edi, eax
+    pop     rcx                                         # k
+    pop     rdx                                         # nfields
+    pop     rax                                         # field_start
+.Lw_rec_body_ok:
+    mov     ebx, edi                                    # ebx = body_inst
+    # Move margs[field_start .. field_start+nfields-1] to [rsp + n_pmm*4 ..]
+    test    edx, edx
+    jz      .Lw_rec_margs_done
+    cmp     r14d, eax
+    je      .Lw_rec_margs_done
+    ja      .Lw_rec_margs_bwd
+    xor     r10d, r10d
+.Lw_rec_margs_fwd:
+    cmp     r10d, edx
+    jae     .Lw_rec_margs_done
+    lea     r8d, [eax + r10d]
+    mov     r9d, [rsp + r8 * 4]
+    lea     r8d, [r14d + r10d]
+    mov     [rsp + r8 * 4], r9d
+    inc     r10d
+    jmp     .Lw_rec_margs_fwd
+.Lw_rec_margs_bwd:
+    mov     r10d, edx
+.Lw_rec_margs_bwd_lp:
+    dec     r10d
+    lea     r8d, [eax + r10d]
+    mov     r9d, [rsp + r8 * 4]
+    lea     r8d, [r14d + r10d]
+    mov     [rsp + r8 * 4], r9d
+    test    r10d, r10d
+    jnz     .Lw_rec_margs_bwd_lp
+.Lw_rec_margs_done:
+    # Copy args[0..n_pmm-1] from WORK_STACK_A into [rsp + 0..n_pmm-1]
+    mov     r8d, [rip + g_sp_a]
+    xor     r10d, r10d
+.Lw_rec_cp_pmm:
+    cmp     r10d, r14d
+    jae     .Lw_rec_cp_pmm_done
+    sub     r8d, 4
+    mov     r9d, [r15 + r8]
+    mov     [rsp + r10 * 4], r9d
+    inc     r10d
+    jmp     .Lw_rec_cp_pmm
+.Lw_rec_cp_pmm_done:
+    mov     r8d, [rip + g_sp_a]
+    mov     r9d, [rbp - 56]                             # major_idx
+    inc     r9d
+    shl     r9d, 2
+    sub     r8d, r9d                                    # new g_sp_a
+    mov     r12d, ebx                                   # r12d = body_inst
+    mov     edx, ecx                                    # edx = k (1..64)
+    mov     ecx, r8d                                    # ecx = new g_sp_a
+    jmp     .Lw_lam_inst
+
+.Lw_rec_apply_slow:
     push    rax                                         # save field_start ([rsp+8])
     push    rdx                                         # save nfields ([rsp])
     mov     r9, r13
@@ -2525,12 +2621,68 @@ unfold_delta_step:
     mov     r8, r12
     shl     r8, 4
     mov     edi, [r15 + r9 + DECL_ARENA + 20]           # value
+    # Pre-peel up to min(ebx, 64) outer Lams BEFORE expr_subst_levels & expr_mk_app!
+    # Skips dead Lam domain level substitutions AND avoids building/unwinding dead App nodes!
+    xor     r14d, r14d                                  # k = 0
+    mov     ecx, ebx
+    cmp     ecx, 64
+    jbe     .Luds_peel_lp
+    mov     ecx, 64
+.Luds_peel_lp:
+    cmp     r14d, ecx
+    jae     .Luds_peel_done
+    mov     rax, rdi
+    shl     rax, 4
+    cmp     byte ptr [r15 + rax + EXPR_ARENA], EXPR_LAM
+    jne     .Luds_peel_done
+    mov     edi, [r15 + rax + EXPR_ARENA + 12]          # body
+    inc     r14d
+    jmp     .Luds_peel_lp
+.Luds_peel_done:
     mov     esi, [r15 + r9 + DECL_ARENA + 8]            # lparams_off
     mov     edx, [r15 + r8 + EXPR_ARENA + 8]            # lvls_off
     mov     ecx, [r15 + r8 + EXPR_ARENA + 12]           # lvls_len
     call    expr_subst_levels
     mov     r12d, eax
-    xor     r14d, r14d
+    test    r14d, r14d
+    jz      .Luds_reapp
+    # Fast-path closed body (lbr == 0) or direct BVar(j < k) before instantiating!
+    mov     r8, r12
+    shl     r8, 4
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA + 2], 0
+    je      .Luds_reapp
+    cmp     byte ptr [r15 + r8 + EXPR_ARENA], EXPR_BVAR
+    jne     .Luds_inst_k
+    mov     eax, [r15 + r8 + EXPR_ARENA + 4]
+    cmp     eax, r14d
+    jae     .Luds_inst_k
+    mov     ecx, r14d
+    sub     ecx, eax                                    # k - j (1..k)
+    shl     ecx, 2
+    mov     eax, r13d
+    sub     eax, ecx
+    mov     r12d, [r15 + rax]
+    jmp     .Luds_reapp
+.Luds_inst_k:
+    # Copy k args[0..k-1] from WORK_STACK_A (top-down) into stack buffer and instantiate!
+    sub     rsp, 256
+    xor     ecx, ecx
+    mov     eax, r13d
+.Luds_cp_args:
+    cmp     ecx, r14d
+    jae     .Luds_cp_done
+    sub     eax, 4
+    mov     edx, [r15 + rax]
+    mov     [rsp + rcx * 4], edx
+    inc     ecx
+    jmp     .Luds_cp_args
+.Luds_cp_done:
+    mov     edi, r12d
+    mov     rsi, rsp
+    mov     edx, r14d
+    call    expr_instantiate_rev
+    add     rsp, 256
+    mov     r12d, eax
 .Luds_reapp:
     cmp     r14d, ebx
     jae     .Luds_whnf
@@ -2669,6 +2821,8 @@ is_def_eq_binding:
     xor     r14d, r14d                                  # k = 0
 
 .Ldeb_loop:
+    cmp     r12d, r13d
+    je      .Ldeb_body_yes
     cmp     r14d, 64
     jae     .Ldeb_body
     mov     r8, r12
@@ -2703,9 +2857,17 @@ is_def_eq_binding:
     jz      .Ldeb_fail_pop
     jmp     .Ldeb_dom_ok
 .Ldeb_same_dom:
+    mov     eax, edi
+    test    r14d, r14d
+    jz      .Ldeb_same_dom_st
+    mov     r10, rdi
+    shl     r10, 4
+    cmp     byte ptr [r15 + r10 + EXPR_ARENA + 2], 0
+    je      .Ldeb_same_dom_st
     mov     rsi, rsp
     mov     edx, r14d
     call    expr_instantiate_rev
+.Ldeb_same_dom_st:
     mov     [rsp + 260], eax                            # dom1_inst
 .Ldeb_dom_ok:
 
@@ -2732,6 +2894,8 @@ is_def_eq_binding:
     jmp     .Ldeb_loop
 
 .Ldeb_body:
+    cmp     r12d, r13d
+    je      .Ldeb_body_yes
     mov     edi, r12d
     mov     rsi, rsp
     mov     edx, r14d
@@ -2751,6 +2915,9 @@ is_def_eq_binding:
     call    is_def_eq_types
 .Ldeb_body_res:
     mov     ebp, eax
+    jmp     .Ldeb_pop_all
+.Ldeb_body_yes:
+    mov     ebp, 1
     jmp     .Ldeb_pop_all
 
 .Ldeb_fail_pop:
@@ -3094,25 +3261,29 @@ is_def_eq_core:
     shl     ecx, 1
     mov     r8d, [rip + g_trans_epoch]
     lea     r8d, [r8d * 2 + 1]
+    # Pack (e2 << 32) | e1 into r9 for single 64-bit key compare on both ways!
+    mov     r9d, esi
+    shl     r9, 32
+    or      r9, rdi
     # Way 0
-    cmp     [r15 + rax + DEFEQ_CACHE + 4], edi
+    cmp     qword ptr [r15 + rax + DEFEQ_CACHE + 4], r9
     jne     .Lde_fr_w1
-    cmp     [r15 + rax + DEFEQ_CACHE + 8], esi
-    jne     .Lde_fr_w1
-    mov     r9d, [r15 + rax + DEFEQ_CACHE + 12]
-    mov     r11d, r9d
+    mov     r11d, [r15 + rax + DEFEQ_CACHE + 12]
+    mov     r9d, r11d
     shr     r11d, 1
     cmp     r11d, edx
-    jne     .Lde_fr_w1
+    jne     .Lde_fr_w1_repack
     mov     r11d, [r15 + rax + DEFEQ_CACHE]
     cmp     r11d, ecx
     je      .Lde_fr_hit
     cmp     r11d, r8d
     je      .Lde_fr_hit
+.Lde_fr_w1_repack:
+    mov     r9d, esi
+    shl     r9, 32
+    or      r9, rdi
 .Lde_fr_w1:
-    cmp     [r15 + rax + DEFEQ_CACHE + 20], edi
-    jne     .Lde_slow
-    cmp     [r15 + rax + DEFEQ_CACHE + 24], esi
+    cmp     qword ptr [r15 + rax + DEFEQ_CACHE + 20], r9
     jne     .Lde_slow
     mov     r9d, [r15 + rax + DEFEQ_CACHE + 28]
     mov     r11d, r9d
@@ -3247,8 +3418,12 @@ is_def_eq_core:
     jc      .Lde_lazy_delta
     bt      eax, edx
     jc      .Lde_lazy_delta
-    # Zero-allocation statically_not_proof fast-path (skips ~40% of infer_type_only calls!)
+    # Zero-allocation statically_not_proof fast-path on BOTH sides (skips infer_type_only!)
     mov     edi, r12d
+    call    statically_not_proof
+    test    eax, eax
+    jnz     .Lde_lazy_delta
+    mov     edi, r13d
     call    statically_not_proof
     test    eax, eax
     jnz     .Lde_lazy_delta
