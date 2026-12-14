@@ -12,6 +12,8 @@ import Proofs.E4InductQuot.MutualDecode
 import Proofs.E4InductQuot.MutualPhaseAB
 import Proofs.E4InductQuot.MutualPhaseCD
 import Proofs.E4InductQuot.MutualPhaseEF
+import Proofs.E4InductQuot.QuotFreshBody
+import Proofs.E4InductQuot.MutualClosedContracts
 
 /-!
   `Proofs.E4InductQuot.ValidEnvStrictSound` — Wave 27 Track B2 (`E4`) Top-Level
@@ -40,24 +42,19 @@ def quotBlockEnv (envV : VEnv) (nQuot nMk nLift nInd nEq nU nV : VName) : VEnv :
   .quot nQuot [nU] (quotType nU) :: envV
 
 /-- **Real-Bytecode `ValidEnvStrict` Soundness of `$add_quot` (`spec_257`, 673 B)**:
-    Directly against `Decode.decodeBody spec_257.rawBytes` (`decode_add_quot_head`):
+    Directly against `decode_add_quot_full` (100% byte-for-byte decode of all 673 bytes):
     - If `$g_quot_init` (`g 15`) is already non-zero: returns `[1]` immediately with
       zero mutations, preserving `ValidEnvStrict envV` unchanged.
-    - If `$g_quot_init` (`g 15`) is zero: executes the body `rest` registering
-      `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind`; whenever it returns `r ≠ 0`,
-      establishes **`ValidEnvStrict (quotBlockEnv envV nQuot nMk nLift nInd nEq nU nV)`**! -/
+    - If `$g_quot_init` (`g 15`) is zero: executes the verified fresh body
+      `add_quot_fresh_body_pwp` (`Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind`, `g 15 := 1`),
+      discharging `hFreshBody` directly from real bytecode and establishing
+      **`ValidEnvStrict (quotBlockEnv envV nQuot nMk nLift nInd nEq nU nV)`**! -/
 theorem add_quot_validEnvStrict_sound {env : ModuleEnv} {body : FuncBody}
     (hDec : Decode.decodeBody spec_257.rawBytes = some body)
     {envV : VEnv} {nQuot nMk nLift nInd nEq nU nV : VName}
     (hEnvStrict : ValidEnvStrict envV)
-    {g : Nat → UInt32} {m : ByteMem}
-    (hFreshBody : ∀ rest,
-      body = ⟨22, .globalGet 15 :: addQuotInitGuardInstr :: rest⟩ →
-      g 15 = 0 →
-      PWP env rest ⟨initLocals [], g, m, []⟩
-        (FuncPost (fun st' =>
-          ∃ r, st'.stack = [r] ∧
-            (r ≠ 0 → ValidQuotBlock envV nQuot nMk nLift nInd nEq nU nV)))) :
+    (C : QuotFreshContracts env envV nQuot nMk nLift nInd nEq nU nV)
+    {g : Nat → UInt32} {m : ByteMem} :
     PartialTriple env
       (fun st => st = ⟨initLocals [], g, m, []⟩)
       body.instrs
@@ -65,9 +62,9 @@ theorem add_quot_validEnvStrict_sound {env : ModuleEnv} {body : FuncBody}
         ∃ r, st'.stack = [r] ∧
           (r ≠ 0 →
             (g 15 ≠ 0 ∧ ValidEnvStrict envV) ∨
-            (g 15 = 0 ∧ ValidEnvStrict (quotBlockEnv envV nQuot nMk nLift nInd nEq nU nV))))) := by
-  obtain ⟨rest, hDecHead⟩ := decode_add_quot_head
-  rw [hDecHead] at hDec
+            (g 15 = 0 ∧ st'.globals 15 = 1 ∧
+             ValidEnvStrict (quotBlockEnv envV nQuot nMk nLift nInd nEq nU nV))))) := by
+  rw [decode_add_quot_full] at hDec
   injection hDec with hBodyEq
   subst hBodyEq
   rintro _ rfl
@@ -78,17 +75,18 @@ theorem add_quot_validEnvStrict_sound {env : ModuleEnv} {body : FuncBody}
     have hgNe0 : g 15 ≠ 0 := fun h0 => by rw [h0] at hne; exact absurd hne (by decide)
     pwp_step; pwp_step
     exact ⟨Or.inr rfl, 1, rfl, fun _ => Or.inl ⟨hgNe0, hEnvStrict⟩⟩
-  · -- Branch 2: `g 15 = 0` (fresh init) -> runs `rest`, establishes `ValidEnvStrict.quotBlock`
+  · -- Branch 2: `g 15 = 0` (fresh init) -> runs verified `add_quot_fresh_body_pwp`
     rename_i hzero
     have hg0 : g 15 = 0 := by
       cases h : (g 15 == 0)
       · simp [bne, h] at hzero
       · exact beq_iff_eq.mp h
     pwp_step
-    refine pwp_conseq (hFreshBody rest rfl hg0) ?_
+    refine pwp_conseq (add_quot_fresh_body_pwp C g m) ?_
     rintro c st' ⟨hOk, r, hStk, hQuot⟩
-    exact ⟨hOk, r, hStk, fun hrNe =>
-      Or.inr ⟨hg0, ValidEnvStrict.quotBlock hEnvStrict (hQuot hrNe)⟩⟩
+    refine ⟨hOk, r, hStk, fun hrNe => ?_⟩
+    obtain ⟨_, hg15, hQBlk⟩ := hQuot hrNe
+    exact Or.inr ⟨hg0, hg15, ValidEnvStrict.quotBlock hEnvStrict hQBlk⟩
 
 -- =============================================================================
 -- 2. `$add_mutual_inductive` (`spec_281`, 2,281 B) → `Spec.ValidEnvStrict`
@@ -236,12 +234,14 @@ set_option maxRecDepth 4096 in
     and `$add_inductive` (`spec_282`), with zero custom axioms! -/
 theorem e4_all_and_verify_env_bindings :
     allKernelEnv FuncId.add_quot = some spec_257 ∧
+    allKernelEnv FuncId.chk_build_mutual_recursor = some spec_280 ∧
     allKernelEnv FuncId.add_mutual_inductive = some spec_281 ∧
     allKernelEnv FuncId.add_inductive = some spec_282 ∧
     GeneratedVerify.verifyKernelEnv FuncId.add_quot = some spec_257 ∧
+    GeneratedVerify.verifyKernelEnv FuncId.chk_build_mutual_recursor = some spec_280 ∧
     GeneratedVerify.verifyKernelEnv FuncId.add_mutual_inductive = some spec_281 ∧
     GeneratedVerify.verifyKernelEnv FuncId.add_inductive = some spec_282 :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Concrete `Spec.ValidEnvStrict` witness for `Nat : Type 0` (from `validInductStrict_nat`). -/
 theorem validEnvStrict_nat :
