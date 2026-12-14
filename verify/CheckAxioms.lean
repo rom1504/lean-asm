@@ -313,3 +313,26 @@ import Verify
 #print axioms WasmToX86.compileInstrs_sound
 #print axioms WasmToX86.compileFunc_sound
 #print axioms WasmToX86.verifyKernelEnv_x86_sound
+
+-- Wave 28 Flagship Theorems (Phase A + Phase B)
+#print axioms Proofs.VerifyProfile.noEscapeBr_verify_183
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_core_dtt_closed_sound
+#print axioms Proofs.VerifyProfile.verifyKernelEnv_chk_add_decl_closed_sound
+#print axioms Proofs.E4InductQuot.chk_build_mutual_recursor_pwp
+#print axioms Proofs.E4InductQuot.add_quot_validEnvStrict_closed
+#print axioms Proofs.NdjsonEntry.verify_wasi_start_closed_sound
+#print axioms Proofs.NdjsonEntry.verify_ndj_parse_line_mono_reduced
+#print axioms Proofs.ExprSeg12.all14_expr_getters_seg12_verify
+#print axioms Proofs.ExprSeg12.expr_alloc_write_seg12_verify
+#print axioms Proofs.SubstRec.expr_subst_levels_rec_sound_verifyKernel
+#print axioms Proofs.ParAcyclicity.name_ht_probe_nat_allKernel
+#print axioms Proofs.ParAcyclicity.name_ht_probe_string_allKernel
+#print axioms Proofs.Completeness.verifyPairComplete_fused_lam_forall_n_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_app_n_complete_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_binder_n_complete_allKernelEnv
+#print axioms Proofs.Completeness.chk_infer_let_n_complete_allKernelEnv
+#print axioms Proofs.Completeness.r2_is_def_eq_cached_miss_allKernelEnv
+#print axioms Proofs.Completeness.whnf_delta_app_spine_complete_allKernelEnv
+#print axioms Proofs.Completeness.kernel_init_core_dtt_completeness_allKernelEnv
+#print axioms WasmToX86.compileFuncLinked_sound
+#print axioms WasmToX86.compileFunc_concrete_sound

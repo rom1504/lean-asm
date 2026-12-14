@@ -48,10 +48,16 @@ import Proofs.E4InductQuot
 import Proofs.NdjsonEntry
 import Proofs.NdjsonEntry.SymPostDemos
 import Proofs.NdjsonEntry.VerifyEndToEnd
+import Proofs.NdjsonEntry.WasiStartClosed
+import Proofs.NdjsonEntry.ParseLineCallees
 import Proofs.WhnfDefEqSound.DefEqCachedPwpn
 import Proofs.WhnfDefEqSound.RealDefEqCorePwpn
 import Proofs.VerifyProfile.Init
 import Proofs.VerifyProfile.CoreDttKnot
+import Proofs.VerifyProfile.CoreDttClosed
+import Proofs.ExprSeg12
+import Proofs.SubstRec.SubstLevelsSound
+import Proofs.Completeness.CoreDttClosedComplete
 import WasmToX86
 import Proofs.VCGDemo
 import Proofs.Audit.Wave24Audit
