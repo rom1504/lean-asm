@@ -1,4 +1,5 @@
 import Proofs.VerifyProfile.WhnfBetaDischarge
+import Proofs.VerifyProfile.WhnfCacheDischarge
 
 /-!
   `Proofs.VerifyProfile.WhnfBundleDischarge` — Wave 28 Track A2:
@@ -119,5 +120,95 @@ theorem WhnfEvalAuxOps.ofDischarge {envM : ModuleEnv} {env : VEnv} {Inv : KnotIn
   hBetaBlock      := hBetaBlock_discharged B h128 hScratchMod hStatMod inst1_pwp hInstRevClosed hWsBMod hSpBLo (fun A hI => (hSpABounds A hI).2)
   hProjConstBlock := hProjConstBlock
   hLoopRest       := hLoopRest
+
+/-- Wave 29 Track A2 upgraded constructor: discharges **5/11** `WhnfEvalAuxOps` fields from real
+    bytecode — adding `cacheStore_pwp_discharged` (`$r2_whnf_cache_store`, `spec_171`) on top of
+    `r2CtxFor_pwp`, `spaPush_pwp`, `rebuildApp_pwp`, and `hBetaBlock`! -/
+theorem WhnfEvalAuxOps.ofDischargeV2 {envM : ModuleEnv} {env : VEnv} {Inv : KnotInv env}
+    (B : WhnfEvalBytecodeEnv envM)
+    (H : WhnfAuxHelperEnv envM)
+    (HC : WhnfCacheStoreEnv envM)
+    (h128 : envM FuncId.r2_expr_lbr = some spec_128)
+    (hWhnfCache : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → WhnfCacheValid A)
+    (hScratchMod : ∀ {m m' : ByteMem} {g g' : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx), Inv A →
+      m'.sizeBytes = m.sizeBytes →
+      (∀ x : UInt32, ¬ WhnfScratchRegion x.toNat → m'.read8 x = m.read8 x) →
+      (∀ i : Nat, i ≠ 9 → i ≠ 10 → i ≠ 33 → i ≠ 34 → g' i = g i) →
+      g' 10 = g 10 →
+      (∀ x : UInt32, 0x3B000000 ≤ x.toNat → x.toNat < (g 10).toNat → m'.read8 x = m.read8 x) →
+      ∃ A' : ArenaValid m' g' env lctx, KnotFrame A A' ∧ Inv A' ∧ A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr)
+    (hCacheStoreMod : ∀ {m m' : ByteMem} {g : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx), Inv A →
+      m'.sizeBytes = m.sizeBytes →
+      (∀ x : UInt32, ¬ WhnfCacheStoreRegion x.toNat → m'.read8 x = m.read8 x) →
+      ∃ A' : ArenaValid m' g env lctx, KnotFrame A A' ∧ Inv A')
+    (hSpABounds : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → 0x3A000000 ≤ (g 9).toNat ∧ (g 9).toNat ≤ 0x3B000000)
+    (hSpBLo : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → 0x3B000000 ≤ (g 10).toNat)
+    (hSetErr : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A → ∀ (c a1 a2 : UInt32) {locs rest is Q},
+      (∀ m' (A' : ArenaValid m' g env lctx), KnotFrame A A' → Inv A' → PWP envM is ⟨locs, g, m', rest⟩ Q) →
+      PWP envM (.call FuncId.set_error :: is) ⟨locs, g, m, a2 :: a1 :: c :: rest⟩ Q)
+    (hMkApp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A →
+      ∀ (fn arg baseSp : UInt32) (restArgs : List VExpr),
+        A.exprValid fn → A.exprValid arg → SpaArgsLayout A baseSp (g 9) restArgs →
+        ∀ {locs rest is Q},
+          (∀ m' g' (A' : ArenaValid m' g' env lctx) r, KnotFrame A A' → Inv A' →
+            SpaArgsLayout A' baseSp (g' 9) restArgs → A'.exprValid r →
+            A'.denoteExpr r = .app (A.denoteExpr fn) (A.denoteExpr arg) →
+            PWP envM is ⟨locs, g', m', r :: rest⟩ Q) →
+          PWP envM (.call FuncId.expr_mk_app :: is) ⟨locs, g, m, arg :: fn :: rest⟩ Q)
+    (hStatMod : ∀ {m m' : ByteMem} {g : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx) (A' : ArenaValid m' g env lctx)
+      {spRec spEnd : UInt32} {args : List VExpr},
+      SpaArgsLayout A spRec spEnd args → A'.exprValid = A.exprValid → A'.denoteExpr = A.denoteExpr →
+      (∀ x : UInt32, 0x2C ≤ x.toNat → m'.read8 x = m.read8 x) → SpaArgsLayout A' spRec spEnd args)
+    (hInstRevClosed : ∀ (n : Nat) {m g lctx} (A : ArenaValid m g env lctx), Inv A →
+      ∀ (bd spB0 cnt spRec : UInt32) (pushed remArgs : List VExpr),
+        A.exprValid bd → SpaArgsLayout A spRec (g 9) remArgs → cnt.toNat = pushed.length →
+        (∀ x ∈ pushed, x.looseBVarRange = 0) →
+        ∀ {locs rest is Q},
+          (∀ m' g' (A' : ArenaValid m' g' env lctx) r, KnotFrame A A' → Inv A' →
+            g' 10 = g 10 → SpaArgsLayout A' spRec (g' 9) remArgs →
+            A'.exprValid r ∧ A'.denoteExpr r = VExpr.instantiateRevClosed pushed 0 (A.denoteExpr bd) →
+            PWPn envM n is ⟨locs, g', m', r :: rest⟩ Q) →
+          PWPn envM n (.call FuncId.r2_inst_rev_closed :: is) ⟨locs, g, m, (0 : UInt32) :: cnt :: spB0 :: bd :: rest⟩ Q)
+    (hWsBMod : ∀ {m m' : ByteMem} {g g' : Nat → UInt32} {lctx} (A : ArenaValid m g env lctx), Inv A →
+      m'.sizeBytes = m.sizeBytes →
+      (∀ x : UInt32, ¬ WhnfScratchRegion x.toNat → m'.read8 x = m.read8 x) →
+      (∀ i : Nat, i ≠ 9 → i ≠ 10 → g' i = g i) →
+      (∀ x : UInt32, 0x3B000000 ≤ x.toNat → x.toNat < (g 10).toNat → m'.read8 x = m.read8 x) →
+      ∃ A' : ArenaValid m' g' env lctx, Proofs.InferAppBinder.ArenaMono A A' ∧ Inv A' ∧ A'.exprValid = A.exprValid ∧ A'.denoteExpr = A.denoteExpr ∧
+        m'.sizeBytes = m.sizeBytes ∧ g' 5 = g 5 ∧ g' 6 = g 6 ∧ g' 40 = g 40 ∧ g' 41 = g 41 ∧
+        memAgreeOn m m' 0x3C 0x05000000 ∧ memAgreeOn m m' 0x32800000 0x35000000 ∧ (AuxDisjExpr A → AuxDisjExpr A'))
+    (inst1_pwp : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A →
+      ∀ (bd val spRec : UInt32) (args : List VExpr), A.exprValid bd → A.exprValid val → SpaArgsLayout A spRec (g 9) args →
+      ∃ spec body, envM FuncId.expr_instantiate1 = some spec ∧ Decode.decodeBody spec.rawBytes = some body ∧
+        spec.numParams = 2 ∧ spec.numResults = 1 ∧
+        PWP envM body.instrs ⟨initLocals [bd, val], g, m, []⟩
+          (fun cc st1 => (cc = .normal ∨ cc = .ret) → ∀ r, takeResults 1 st1.stack = some [r] →
+            ∃ A1 : ArenaValid st1.mem st1.globals env lctx, KnotFrame A A1 ∧ Inv A1 ∧
+              SpaArgsLayout A1 spRec (st1.globals 9) args ∧
+              A1.exprValid r ∧ A1.denoteExpr r = (A.denoteExpr bd).instantiate1 (A.denoteExpr val)))
+    (lctxVal_sound : ∀ {m g lctx} (A : ArenaValid m g env lctx), Inv A →
+      ∀ (id : UInt32), 1 ≤ id.toNat → id ≤ g 6 →
+        let v := m.read32 (lctxAddr id + 4)
+        v ≠ 0 → A.exprValid v ∧ Spec.IsDefEq env lctx (.fvar id) (A.denoteExpr v))
+    (hProjConstBlock : ∀ (n : Nat) (projBody constBody : List Instr)
+      {m0 m g0 g lctx} (A0 : ArenaValid m0 g0 env lctx) (A : ArenaValid m g env lctx)
+      (e0 : UInt32) (locs : Nat → UInt32) (Q : CtrlPred),
+      WhnfMainState Inv A0 A e0 locs →
+      (∀ st' (A' : ArenaValid st'.mem st'.globals env lctx), WhnfMainState Inv A0 A' e0 st'.locals → st'.stack = [] →
+        Q .normal st' ∧ Q (.br 0) st' ∧ Q (.br 1) st') →
+      (∀ st', WhnfDispInv Inv A0 e0 st' → Q (.br 4) st') →
+      PWPn envM n [.localGet 11, .i32Const 10, .i32Eq, .ifElse .empty projBody [],
+        .localGet 11, .i32Const 3, .i32Eq, .ifElse .empty constBody [], .br 1] ⟨locs, g, m, []⟩ Q)
+    (hLoopRest : ∀ (n : Nat) (loopRest : List Instr)
+      {m0 m g0 g lctx} (A0 : ArenaValid m0 g0 env lctx) (A : ArenaValid m g env lctx)
+      (e0 : UInt32) (locs : Nat → UInt32) (Q : CtrlPred),
+      KnotFrame A0 A → Inv A → locs 2 = e0 → locs 4 ≠ 0 →
+      (∀ st', WhnfDispInv Inv A0 e0 st' → Q (.br 0) st') →
+      (∀ st', WhnfPost Inv A0 e0 .ret st' → Q .ret st') →
+      PWPn envM n loopRest ⟨locs, g, m, []⟩ Q) :
+    WhnfEvalAuxOps envM env Inv :=
+  WhnfEvalAuxOps.ofDischarge B H h128 hWhnfCache hScratchMod hSpABounds hSpBLo hSetErr hMkApp
+    hStatMod hInstRevClosed hWsBMod (cacheStore_pwp_discharged HC hCacheStoreMod)
+    inst1_pwp lctxVal_sound hProjConstBlock hLoopRest
 
 end Proofs.VerifyProfile
