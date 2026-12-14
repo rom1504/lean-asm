@@ -318,15 +318,17 @@ theorem NdjsonExecComplete.trans {envM m0 m1 m2 g0 g1 g2 env0 env1 env2 ds1 ds2}
 
 /-- **Single-Line NDJSON Declaration Completeness (`ndjson_decl_line_complete`)**:
     For **EVERY** valid Core DTT declaration `d` serialized with bounded NDJSON ID-map
-    slots `slots : NdjsonDeclSlots` within `ArenaBudget`, real compiled Wasm32 ingests
-    `d.type` (and `d.val`), registers `(name, type, val)` into the NDJSON ID maps
-    (`$ndj_name_set` / `$ndj_expr_set` returning `[1]`), and accepts `d` via `$chk_add_decl`
-    returning `[1]`, preserving `CompleteState` and `ArenaBudget`! -/
+    slots `slots : NdjsonDeclSlots` within size-indexed `ArenaBudget` + `TypingCompletenessContractsMono`,
+    real compiled Wasm32 ingests `d.type` (and `d.val`), registers `(name, type, val)` into the
+    NDJSON ID maps (`$ndj_name_set` / `$ndj_expr_set` returning `[1]`), and accepts `d` via
+    `$chk_add_decl` returning `[1]`, preserving `CompleteState` and `ArenaBudget`! -/
 theorem ndjson_decl_line_complete
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m g env lRem eRem dRem} {d : VDecl} (slots : NdjsonDeclSlots)
     (S : CompleteState m g env)
-    (B : ArenaBudget m g (declLvlNeed d + lRem) (declExprNeed d + eRem) (dRem + 1))
+    (B : ArenaBudget m g (declLvlNeed d + declTypingLvlNeed lStep d + lRem)
+      (declExprNeed d + declTypingExprNeed eStep d + eRem) (dRem + 1))
     (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d) :
     ∃ m' g',
       NdjsonExecComplete envM m g env [d] m' g' (d :: env) ∧
@@ -337,19 +339,21 @@ theorem ndjson_decl_line_complete
   cases d with
   | «axiom» n lps ty =>
     obtain ⟨rfl, hn, htyC⟩ := hCore
-    have B1 : ArenaBudget mN gN (exprLvlNeed ty + lRem) (exprNodeNeed ty + eRem) (dRem + 1) :=
-      BN.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]) (by simp [declExprNeed, VDecl.type, VDecl.val?]) (Nat.le_refl _)
+    have B1 : ArenaBudget mN gN (exprLvlNeed ty + (declTypingLvlNeed lStep (.axiom n [] ty) + lRem))
+        (exprNodeNeed ty + (declTypingExprNeed eStep (.axiom n [] ty) + eRem)) (dRem + 1) :=
+      BN.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega)
+              (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC SN B1
     obtain ⟨fT, mT, gT, hSetT, BT, ST, hSTeV, hSTeD⟩ :=
       ndj_expr_set_complete S1 B2 slots.typeIdx typeE slots.hType
     obtain ⟨fuel, m2, g2, hAdd, B3, hS2⟩ :=
-      chk_add_decl_step_complete hext htc ST BT (d := .axiom n [] ty) ⟨rfl, hn, htyC⟩ hValid
+      chk_add_decl_step_complete_mono hsub htc ST BT (d := .axiom n [] ty) ⟨rfl, hn, htyC⟩ hValid
         (by rw [hSTeV]; exact htV) (by rw [hSTeD]; exact htD) (valE := 0) (fun h => absurd rfl h)
     exact ⟨m2, g2, .mapName hSetN (.ingest hIng (.mapExpr hSetT (.addDecl hAdd .nil))), B3, hS2⟩
   | defn n lps ty val hints =>
     obtain ⟨rfl, hn, htyC, hvalC⟩ := hCore
-    have B1 : ArenaBudget mN gN (exprLvlNeed ty + (exprLvlNeed val + lRem))
-        (exprNodeNeed ty + (exprNodeNeed val + eRem)) (dRem + 1) :=
+    have B1 : ArenaBudget mN gN (exprLvlNeed ty + (exprLvlNeed val + (declTypingLvlNeed lStep (.defn n [] ty val hints) + lRem)))
+        (exprNodeNeed ty + (exprNodeNeed val + (declTypingExprNeed eStep (.defn n [] ty val hints) + eRem))) (dRem + 1) :=
       BN.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega)
               (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng1, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC SN B1
@@ -360,14 +364,14 @@ theorem ndjson_decl_line_complete
     obtain ⟨fV, mV, gV, hSetV, BV, SV, hSVeV, hSVeD⟩ :=
       ndj_expr_set_complete ST BT slots.valIdx valE slots.hVal
     obtain ⟨fuel, m3, g3, hAdd, B4, hS3⟩ :=
-      chk_add_decl_step_complete hext htc SV BV (d := .defn n [] ty val hints) ⟨rfl, hn, htyC, hvalC⟩ hValid
+      chk_add_decl_step_complete_mono hsub htc SV BV (d := .defn n [] ty val hints) ⟨rfl, hn, htyC, hvalC⟩ hValid
         (by rw [hSVeV, hSTeV]; exact htV2) (by rw [hSVeD, hSTeD]; exact htD2.trans htD)
         (valE := valE) (fun _ => ⟨by rw [hSVeV, hSTeV]; exact hvV, fun v hv => by cases hv; rw [hSVeD, hSTeD]; exact hvD⟩)
     exact ⟨m3, g3, .mapName hSetN (.ingest (hIng1.trans hIng2) (.mapExpr hSetT (.mapExpr hSetV (.addDecl hAdd .nil)))), B4, hS3⟩
   | thm n lps ty val =>
     obtain ⟨rfl, hn, htyC, hvalC⟩ := hCore
-    have B1 : ArenaBudget mN gN (exprLvlNeed ty + (exprLvlNeed val + lRem))
-        (exprNodeNeed ty + (exprNodeNeed val + eRem)) (dRem + 1) :=
+    have B1 : ArenaBudget mN gN (exprLvlNeed ty + (exprLvlNeed val + (declTypingLvlNeed lStep (.thm n [] ty val) + lRem)))
+        (exprNodeNeed ty + (exprNodeNeed val + (declTypingExprNeed eStep (.thm n [] ty val) + eRem))) (dRem + 1) :=
       BN.mono (by simp [declLvlNeed, VDecl.type, VDecl.val?]; omega)
               (by simp [declExprNeed, VDecl.type, VDecl.val?]; omega) (Nat.le_refl _)
     obtain ⟨m1, g1, typeE, hIng1, B2, S1, htV, htD, _, _⟩ := expr_ingest_complete ty htyC SN B1
@@ -378,7 +382,7 @@ theorem ndjson_decl_line_complete
     obtain ⟨fV, mV, gV, hSetV, BV, SV, hSVeV, hSVeD⟩ :=
       ndj_expr_set_complete ST BT slots.valIdx valE slots.hVal
     obtain ⟨fuel, m3, g3, hAdd, B4, hS3⟩ :=
-      chk_add_decl_step_complete hext htc SV BV (d := .thm n [] ty val) ⟨rfl, hn, htyC, hvalC⟩ hValid
+      chk_add_decl_step_complete_mono hsub htc SV BV (d := .thm n [] ty val) ⟨rfl, hn, htyC, hvalC⟩ hValid
         (by rw [hSVeV, hSTeV]; exact htV2) (by rw [hSVeD, hSTeD]; exact htD2.trans htD)
         (valE := valE) (fun _ => ⟨by rw [hSVeV, hSTeV]; exact hvV, fun v hv => by cases hv; rw [hSVeD, hSTeD]; exact hvD⟩)
     exact ⟨m3, g3, .mapName hSetN (.ingest (hIng1.trans hIng2) (.mapExpr hSetT (.mapExpr hSetV (.addDecl hAdd .nil)))), B4, hS3⟩
@@ -397,15 +401,17 @@ private theorem validEnv_head_split {d : VDecl} {ds : List VDecl} {env : VEnv}
   | cons x xs ih => cases hVE with | cons hrest _ => exact ih hrest
 
 /-- **Multi-Line NDJSON Stream Completeness (`ndjson_stream_completeness`)**:
-    For **EVERY** sequence of valid Core DTT declarations `ds` within `ArenaBudget`,
-    there exists a real Wasm32 `NdjsonExecComplete` execution registering all NDJSON
-    ID-map slots and accepting every declaration via `$chk_add_decl`! -/
+    For **EVERY** sequence of valid Core DTT declarations `ds` within size-indexed `ArenaBudget`
+    + `TypingCompletenessContractsMono`, there exists a real Wasm32 `NdjsonExecComplete` execution
+    registering all NDJSON ID-map slots and accepting every declaration via `$chk_add_decl`! -/
 theorem ndjson_stream_completeness
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     (slots : NdjsonDeclSlots) :
     ∀ (ds : List VDecl) {m g env lRem eRem dRem}
       (_ : CompleteState m g env)
-      (_ : ArenaBudget m g (declsLvlNeed ds + lRem) (declsExprNeed ds + eRem) (ds.length + dRem))
+      (_ : ArenaBudget m g (declsLvlNeed ds + declsTypingLvlNeed lStep ds + lRem)
+        (declsExprNeed ds + declsTypingExprNeed eStep ds + eRem) (ds.length + dRem))
       (_ : ∀ d ∈ ds, CoreDttDecl d)
       (_ : Spec.ValidEnv (ds.reverse ++ env)),
       ∃ m' g',
@@ -413,18 +419,18 @@ theorem ndjson_stream_completeness
         ArenaBudget m' g' lRem eRem dRem ∧
         Nonempty (CompleteState m' g' (ds.reverse ++ env))
   | [], _, _, _, _, _, _, S, B, _, _ =>
-      ⟨_, _, .nil, B.mono (by simp [declsLvlNeed]) (by simp [declsExprNeed]) (by simp), ⟨S⟩⟩
+      ⟨_, _, .nil, B.mono (by simp [declsLvlNeed, declsTypingLvlNeed]) (by simp [declsExprNeed, declsTypingExprNeed]) (by simp), ⟨S⟩⟩
   | d :: ds, _, _, env, lRem, eRem, dRem, S, B, hCoreAll, hVE => by
       obtain ⟨hValidD, hVErest⟩ := validEnv_head_split hVE
       have hCoreD : CoreDttDecl d := hCoreAll d List.mem_cons_self
       have hCoreRest : ∀ x ∈ ds, CoreDttDecl x := fun x hx => hCoreAll x (List.mem_cons_of_mem d hx)
-      have B1 : ArenaBudget _ _ (declLvlNeed d + (declsLvlNeed ds + lRem))
-          (declExprNeed d + (declsExprNeed ds + eRem)) ((ds.length + dRem) + 1) :=
-        B.mono (by simp [declsLvlNeed]; omega) (by simp [declsExprNeed]; omega) (by simp; omega)
+      have B1 : ArenaBudget _ _ (declLvlNeed d + declTypingLvlNeed lStep d + (declsLvlNeed ds + declsTypingLvlNeed lStep ds + lRem))
+          (declExprNeed d + declTypingExprNeed eStep d + (declsExprNeed ds + declsTypingExprNeed eStep ds + eRem)) ((ds.length + dRem) + 1) :=
+        B.mono (by simp [declsLvlNeed, declsTypingLvlNeed]; omega) (by simp [declsExprNeed, declsTypingExprNeed]; omega) (by simp; omega)
       obtain ⟨m1, g1, hExec1, B2, ⟨S1⟩⟩ :=
-        ndjson_decl_line_complete hext htc slots S B1 hCoreD hValidD
+        ndjson_decl_line_complete hsub htc slots S B1 hCoreD hValidD
       obtain ⟨m2, g2, hExec2, B3, hS2⟩ :=
-        ndjson_stream_completeness hext htc slots ds S1 B2 hCoreRest hVErest
+        ndjson_stream_completeness hsub htc slots ds S1 B2 hCoreRest hVErest
       have heq : (d :: ds).reverse ++ env = ds.reverse ++ (d :: env) := by
         simp [List.reverse_cons, List.append_assoc]
       rw [heq]
@@ -432,26 +438,28 @@ theorem ndjson_stream_completeness
 
 /-- **Flagship Completeness v2 Theorem (`kernel_init_ndjson_completeness`)**:
     Starting directly from `postKernelInit` (`postInitMem`, `postInitGlobals`, `[]`),
-    for **EVERY** valid Core DTT environment `ds : List VDecl` within bounded arena
-    and NDJSON ID-map budgets, there exists a real Wasm32 `NdjsonExecComplete` execution
-    ingesting, mapping, and accepting ALL declarations in `ds` and yielding
-    `F3KernelState m' g' ds.reverse`! -/
+    for **EVERY** valid Core DTT environment `ds : List VDecl` within bounded size-indexed arena
+    and NDJSON ID-map budgets over `SubVerticalNonTyping envM` + `TypingCompletenessContractsMono`,
+    there exists a real Wasm32 `NdjsonExecComplete` execution ingesting, mapping, and accepting
+    ALL declarations in `ds` and yielding `F3KernelState m' g' ds.reverse`! -/
 theorem kernel_init_ndjson_completeness
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     (slots : NdjsonDeclSlots) (ds : List VDecl)
     (hCoreAll : ∀ d ∈ ds, CoreDttDecl d)
     (hValidEnv : Spec.ValidEnv ds.reverse)
-    (hLvlBnd : declsLvlNeed ds ≤ 32766)
-    (hExprBnd : declsExprNeed ds ≤ 196606)
+    (hLvlBnd : declsLvlNeed ds + declsTypingLvlNeed lStep ds ≤ 32766)
+    (hExprBnd : declsExprNeed ds + declsTypingExprNeed eStep ds ≤ 196606)
     (hDeclBnd : ds.length ≤ 32766) :
     ∃ m' g',
       NdjsonExecComplete envM postInitMem postInitGlobals [] ds m' g' ds.reverse ∧
       Nonempty (F3KernelState m' g' ds.reverse) := by
   obtain ⟨⟨S0⟩, hsize, h60⟩ := postKernelInit_completeState
-  have B0 : ArenaBudget postInitMem postInitGlobals (declsLvlNeed ds + 0) (declsExprNeed ds + 0) (ds.length + 0) :=
+  have B0 : ArenaBudget postInitMem postInitGlobals (declsLvlNeed ds + declsTypingLvlNeed lStep ds + 0)
+      (declsExprNeed ds + declsTypingExprNeed eStep ds + 0) (ds.length + 0) :=
     postInit_arenaBudget hsize h60 (by omega) (by omega) (by omega)
   obtain ⟨m', g', hExec, _, ⟨S'⟩⟩ :=
-    ndjson_stream_completeness hext htc slots ds S0 B0 hCoreAll (by simpa using hValidEnv)
+    ndjson_stream_completeness hsub htc slots ds S0 B0 hCoreAll (by simpa using hValidEnv)
   simp only [List.append_nil] at hExec S'
   exact ⟨m', g', hExec, ⟨S'.f3⟩⟩
 

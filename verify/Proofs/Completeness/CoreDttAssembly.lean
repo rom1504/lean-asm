@@ -2,7 +2,9 @@ import Proofs.Completeness
 import Proofs.Completeness.SortMissComplete
 import Proofs.Completeness.PolyConstComplete
 import Proofs.Completeness.DefEqCacheMissComplete
+import Proofs.Completeness.DefEqBindingEtaComplete
 import Proofs.Completeness.WhnfDeltaConstComplete
+import Proofs.Completeness.WhnfStepsComplete
 import Proofs.Completeness.MultiFusedDeclPairComplete
 import Proofs.Completeness.MultiAppComplete
 import Proofs.Completeness.MultiBinderComplete
@@ -93,10 +95,21 @@ theorem coreDttAllExportsCheck_holds :
     ∧ (∃ _ : @inferTypeComplete_const_miss_mono_allKernelEnv = @inferTypeComplete_const_miss_mono_allKernelEnv, True)
     ∧ (∃ _ : @inferTypeComplete_mdata_miss_mono_allKernelEnv = @inferTypeComplete_mdata_miss_mono_allKernelEnv, True)
     ∧ (∃ _ : @verifyPairComplete_nonlam_mono_allKernelEnv = @verifyPairComplete_nonlam_mono_allKernelEnv, True)
-    ∧ (∃ _ : @kernel_init_completeness_mono_allKernelEnv = @kernel_init_completeness_mono_allKernelEnv, True) :=
+    ∧ (∃ _ : @kernel_init_completeness_mono_allKernelEnv = @kernel_init_completeness_mono_allKernelEnv, True)
+    ∧ (∃ _ : @r2_def_eq_leaf_sort_complete_allKernelEnv = @r2_def_eq_leaf_sort_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_levels_equiv_complete_allKernelEnv = @r2_levels_equiv_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_is_def_eq_spine_app1_complete_allKernelEnv = @r2_is_def_eq_spine_app1_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_is_def_eq_binding_complete_allKernelEnv = @r2_is_def_eq_binding_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_def_eq_eta_complete_allKernelEnv = @r2_def_eq_eta_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_rebuild_app_n_complete_allKernelEnv = @r2_rebuild_app_n_complete_allKernelEnv, True)
+    ∧ (∃ _ : @expr_instantiate1_bvar_succ_complete_allKernelEnv = @expr_instantiate1_bvar_succ_complete_allKernelEnv, True)
+    ∧ (∃ _ : @expr_instantiate1_app_alloc_complete_allKernelEnv = @expr_instantiate1_app_alloc_complete_allKernelEnv, True)
+    ∧ (∃ _ : @whnf_delta_app_spine_complete_allKernelEnv = @whnf_delta_app_spine_complete_allKernelEnv, True) :=
   ⟨⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
    ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
-   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩⟩
+   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
+   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
+   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩⟩
 
 /-- Constructor assembling `TypingCompletenessContractsMono allKernelEnv lStep eStep` with
     `declAllocSpec` already discharged (`declAllocSpec_allKernelEnv`). -/

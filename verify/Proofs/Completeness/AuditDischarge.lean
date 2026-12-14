@@ -6,8 +6,10 @@ import Proofs.Completeness.FusedDeclPairComplete
 import Proofs.Completeness.DefEqComplete
 import Proofs.Completeness.DefEqStructComplete
 import Proofs.Completeness.DefEqCacheMissComplete
+import Proofs.Completeness.DefEqBindingEtaComplete
 import Proofs.Completeness.WhnfComplete
 import Proofs.Completeness.WhnfDeltaConstComplete
+import Proofs.Completeness.WhnfStepsComplete
 import Proofs.Completeness.MultiFusedDeclPairComplete
 import Proofs.Completeness.MultiBinderComplete
 import Proofs.Completeness.MultiLetComplete
@@ -64,6 +66,10 @@ import Generated.AllKernelBytes
        way-1 empty, and 16-byte `i64Load`/`i64Store` way-0→way-1 eviction).
      - **Syntactic `Sort`/`Const`/`App`/`Lam`/`ForallE` structural equivalence**: DISCHARGED on real 1,098-byte
        `$r2_is_def_eq_core` (`r2_is_def_eq_core_struct_allKernelEnv` in `DefEqStructComplete.lean`, under `ArenaBudget` + `ArenaMono`).
+     - **DefEq Sub-Helpers (`DefEqHelpersComplete.lean`, `DefEqBindingEtaComplete.lean`)**: DISCHARGED on `allKernelEnv`
+       under `ArenaBudget` + `ArenaMono` + `CompleteState`: `$r2_def_eq_leaf` (non-leaf `-1`, `Sort` equal-ptr & general
+       `$r2_level_is_equiv`, `BVar`), `$r2_levels_equiv` (equal-ptr & general), `$r2_is_def_eq_spine` (301B `App`-spine
+       congruence), `$r2_is_def_eq_binding` (351B `Lam`/`ForallE`), and `$r2_def_eq_eta` (91B eta equivalence).
   7. **`$whnf` (`spec_187`), `$whnf_core` (`spec_184`), `$whnf_eval` (`spec_183`, 2,798B), `$r2_whnf_cache_store` (`spec_171`, 429B)**:
      - **Already-WHNF fast-path normal forms (`Sort`, `Lam`, `ForallE`, `BVar`, `LitNat`, `LitStr`)**:
        ZERO-CONTRACT DISCHARGED (`whnf_core_fast_complete_allKernelEnv`, `whnf_fast_complete_allKernelEnv`).
@@ -77,19 +83,34 @@ import Generated.AllKernelBytes
        (`whnf_cache_hit_complete_allKernelEnv` in `WhnfDeltaComplete.lean`;
        `whnf_delta_const_complete_allKernelEnv` in `WhnfDeltaConstComplete.lean`, covering cache-miss +
        transparent `Def` constant delta-unfolding + `$r2_rebuild_app` + `$r2_whnf_cache_store`).
-  8. **Unified Core DTT Assembly**: `CoreDttAssembly.lean` bundles all 25 discharged Core DTT theorems
-     (`core_dtt_completeness_allKernelEnv`, `typingCompletenessContractsMono_allKernelEnv_of_core`).
+     - **Non-empty `App`-spine delta-unfolding & allocating `$expr_instantiate1` (`Inst1AllocComplete.lean`, `WhnfStepsComplete.lean`)**:
+       DISCHARGED on `allKernelEnv`: arbitrary `n ≥ 0` `$r2_rebuild_app` (`spec_152`, via `$expr_mk_app` `spec_70`),
+       allocating `$expr_instantiate1` (`spec_86`, 245B: `BVar (k+1)` via `$expr_mk_bvar`, `App f (BVar 0)` via `$expr_mk_app`,
+       and general `$expr_traverse` fallback), and `whnf_delta_app_spine_complete_allKernelEnv` (cache-miss `App f arg`
+       with `$r2_spa_push` + transparent `Def` delta-unfolding + `$r2_rebuild_app` + `$r2_whnf_cache_store`).
+  8. **Unified Core DTT Assembly & Closed Structural Induction**:
+     - `CoreDttAssembly.lean` bundles all discharged Core DTT theorems (`core_dtt_completeness_allKernelEnv`,
+       `typingCompletenessContractsMono_allKernelEnv_of_core`).
+     - `CoreDttClosedComplete.lean` closes Core DTT structural induction (`infer_type_core_dtt_ind_allKernelEnv`,
+       `ensure_sort_core_dtt_allKernelEnv`, `core_dtt_typing_contracts_mono_allKernelEnv`,
+       `kernel_init_core_dtt_completeness_allKernelEnv`), constructing `TypingCompletenessContractsMono allKernelEnv`
+       from minimal explicit `CoreDttResidualContracts`.
+  9. **`C2` Migration onto Size-Indexed `TypingCompletenessContractsMono`**:
+     - `QuotProjInduct.lean` (all 6 `Quot`/`Proj`/Inductive theorems) and `NdjsonComplete.lean`
+       (`ndjson_decl_line_complete`, `ndjson_stream_completeness`, `kernel_init_ndjson_completeness`) are
+       upgraded from `ExtendsVerticalEnv` + constant-budget `TypingCompletenessContracts` to
+       `SubVerticalNonTyping` + size-indexed `TypingCompletenessContractsMono` + `ArenaBudget` + `ArenaMono`.
 
-  **Exact Remaining `C1` Gaps**:
-  - DefEq core sub-helpers: delta-height unfolding (`$r2_def_eq_delta_step`), eta, proof-irrelevance, and
-    recursive `$r2_is_def_eq_spine`/`$r2_is_def_eq_binding`/`$r2_def_eq_leaf`/`$r2_levels_equiv` completeness.
-  - General `$whnf` (`allowDelta = 1`) non-empty app-spine delta-unfolding, general allocating `expr_instantiate1`,
-    iota/recursor, quotient, and projection reduction completeness.
+  **Exact Remaining `C1`/`C2` Gaps**:
+  - DefEq core sub-helpers: delta-height unfolding (`$r2_def_eq_delta_step`), proof-irrelevance, and
+    multi-arg (`n > 1`) recursive `$r2_is_def_eq_spine` loop.
+  - General `$whnf` (`allowDelta = 1`): iota/recursor, quotient, and projection reduction completeness.
   - General non-`Sort` branches of `$expr_subst_levels` (`Const`/`App`/`Lam`/`ForallE`/`LetE`), `$level_subst`,
     `$r2_inst_rev_closed`/`$r2_abstract_range`/`$expr_mk_*`, and `LitNat`/`LitStr`/`Proj` branches of `$infer_type`.
-  - Closing the final mutual structural induction over `Spec.HasType` / `Spec.IsDefEq` derivations to eliminate
-    the remaining callee hypotheses inside `MultiAppLoopContract` / `MultiBinderContract` / `MultiLetContract` /
-    `FusedStepInv` and construct a zero-hypothesis `TypingCompletenessContractsMono allKernelEnv lStep eStep`.
+  - Discharging the remaining explicit fields of `CoreDttResidualContracts` (cache-miss non-`MData` `$infer_type`
+    branches, non-syntactic-`Sort` `$ensure_sort`, fused `(Lam, ForallE)` `$chk_verify_decl_pair`, and full
+    mutual induction over `Spec.IsDefEq` derivations) to obtain a zero-hypothesis
+    `TypingCompletenessContractsMono allKernelEnv lStep eStep`.
 -/
 
 namespace Proofs.Completeness

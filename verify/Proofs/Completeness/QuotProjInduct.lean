@@ -70,18 +70,20 @@ theorem proj_expr_ingest_complete
 /-- **Bounded-Resource `Proj` Declaration Acceptance Completeness**:
     Any valid Core DTT declaration whose type or value contains `Proj` subexpressions
     is ingested and accepted by real Wasm32 `$chk_add_decl` (`ExecComplete`) under
-    `ArenaBudget`, preserving `CompleteState`. -/
+    size-indexed `ArenaBudget` + `TypingCompletenessContractsMono`, preserving `CompleteState`. -/
 theorem proj_decl_accept_complete
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m g env lRem eRem dRem} {d : VDecl}
     (S : CompleteState m g env)
-    (B : ArenaBudget m g (declLvlNeed d + lRem) (declExprNeed d + eRem) (dRem + 1))
+    (B : ArenaBudget m g (declLvlNeed d + declTypingLvlNeed lStep d + lRem)
+      (declExprNeed d + declTypingExprNeed eStep d + eRem) (dRem + 1))
     (hCore : CoreDttDecl d) (hValid : Spec.ValidDecl env d) :
     ∃ m' g',
       ExecComplete envM m g env [d] m' g' (d :: env) ∧
       ArenaBudget m' g' lRem eRem dRem ∧
       Nonempty (CompleteState m' g' (d :: env)) :=
-  decl_ingest_and_accept_complete hext htc S B hCore hValid
+  decl_ingest_and_accept_complete_mono hsub htc S B hCore hValid
 
 /-- Concrete `Proj` ingestion witness directly from `postKernelInit`:
     ingests `.proj structName idx (.sort .zero)` using `0` level nodes and `2` expr nodes. -/
@@ -178,7 +180,8 @@ private theorem decl_store5_wp {envM : ModuleEnv} {m : ByteMem} {g : Nat → UIn
     name `name < 2097151`, real compiled Wasm32 `$chk_insert_quot_decl` terminates returning `[1]`,
     advances `g 5 := g 5 + 1`, and preserves `ArenaBudget m' g' lRem eRem dRem`. -/
 theorem chk_insert_quot_decl_complete_triple
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
     (S : CompleteState m g env)
     (B : ArenaBudget m g lRem eRem (dRem + 1))
@@ -195,12 +198,12 @@ theorem chk_insert_quot_decl_complete_triple
   have hdidNe0 : g 5 ≠ 0 := fun h0 => by have := B.g5Pos; rw [h0] at this; simp at this
   obtain ⟨hgCntGt1, _, hnoGrow⟩ := B.declStepBounds
   have henvAlloc := htc.declAllocSpec
-  have henv4 : envM FuncId.set_error = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } := by
-    rw [hext FuncId.set_error (by decide) (by decide)]; rfl
-  have henvAddr : envM FuncId.chk_decl_addr = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } := by
-    rw [hext FuncId.chk_decl_addr (by decide) (by decide)]; rfl
-  have henvIns : envM FuncId.env_insert = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } := by
-    rw [hext FuncId.env_insert (by decide) (by decide)]; rfl
+  have henv4 : envM FuncId.set_error = some { numParams := 3, numResults := 0, rawBytes := rawBody_set_error } :=
+    hsub.get (by decide) rfl
+  have henvAddr : envM FuncId.chk_decl_addr = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_decl_addr } :=
+    hsub.get (by decide) rfl
+  have henvIns : envM FuncId.env_insert = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_insert } :=
+    hsub.get (by decide) rfl
   rintro _ rfl; unfold chkInsertQuotDeclInstrs FuncPost
   refine wp_call henvAlloc Proofs.DeclAlloc.decode_chk_decl_alloc (by rfl)
     (chk_decl_alloc_triple henv4 henvAddr g m S.f3.arena.mem_size S.f3.hgInit _ rfl) ?_
@@ -266,14 +269,15 @@ theorem chk_insert_quot_decl_complete_triple
     rw [hr4] at hEq; rw [hEq, hfresh] at hfind; cases hfind
   apply wp_localGet; simp only [setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
   refine wp_call henvIns decode_env_insert (by rfl)
-    (env_insert_complete_triple hext (by rw [hm5sz, hm1sz]; exact S.f3.arena.mem_size)
-      hdidLt hdName hnameLt
-      (by simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact hgCntGt1)
-      (by simp only [setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hnoGrow)
-      (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact B.envMaskLe)
-      (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact S.hg40Pow2)
-      (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hoccLt)
-      (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hNoDup) _ rfl) ?_
+    (WasmTriple.mono_declPhase hsub (by rfl)
+      (env_insert_complete_triple extendsVerticalEnv_vertical (by rw [hm5sz, hm1sz]; exact S.f3.arena.mem_size)
+        hdidLt hdName hnameLt
+        (by simp only [setAt, beq_self_eq_true, ↓reduceIte]; exact hgCntGt1)
+        (by simp only [setAt, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hnoGrow)
+        (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact B.envMaskLe)
+        (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact S.hg40Pow2)
+        (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hoccLt)
+        (by simp only [setAt, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]; exact hNoDup)) _ rfl) ?_
   rintro st3 ⟨hstk3, hg3, hsz3, _, slot, hslotLe, hmst3⟩
   refine ⟨[1], by simp [hstk3, takeResults], ?_⟩
   apply wp_nil
@@ -296,7 +300,8 @@ theorem chk_insert_quot_decl_complete_triple
     compiled Wasm32 `$chk_insert_quot_decl` (`spec_253`) returning `[1]` and consuming
     1 decl slot from `ArenaBudget`. -/
 theorem quot_decl_ingest_and_insert_complete
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
     {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
     {name : VName} {ty : VExpr}
     (S : CompleteState m g env)
@@ -308,7 +313,7 @@ theorem quot_decl_ingest_and_insert_complete
       byteExecRaw envM fuel spec_253.rawBytes [name, 0, 0, typeE] g1 m1 = some ([1], g2, m2) ∧
       ArenaBudget m2 g2 lRem eRem dRem := by
   obtain ⟨m1, g1, typeE, hIng, B1, S1, _, _, _, _⟩ := expr_ingest_complete ty htyCore S B
-  have hTr := chk_insert_quot_decl_complete_triple hext htc S1 B1 (lpOff := 0) (lpLen := 0) (typeE := typeE) hnameLt hfresh
+  have hTr := chk_insert_quot_decl_complete_triple hsub htc S1 B1 (lpOff := 0) (lpLen := 0) (typeE := typeE) hnameLt hfresh
   obtain ⟨F, hF⟩ := byteExecRaw_of_triple decode_chk_insert_quot_decl hTr [name, 0, 0, typeE] g1 m1 rfl
   obtain ⟨st', hExec, hstk, _, B2⟩ := hF F (Nat.le_refl F)
   rw [hstk] at hExec
@@ -343,86 +348,97 @@ def chkInferSortInstrs : List Instr :=
 theorem decode_chk_infer_sort :
     Decode.decodeBody rawBody_chk_infer_sort = some ⟨1, chkInferSortInstrs⟩ := rfl
 
-/-- Total-correctness `WasmTriple` for `$chk_infer_sort` (func 235, 25 B). -/
+/-- Total-correctness `WasmTriple` for `$chk_infer_sort` (func 235, 25 B) over
+    size-indexed `TypingCompletenessContractsMono` + `ArenaBudget` + `ArenaMono`. -/
 theorem chk_infer_sort_complete_triple
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
-    {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
+    {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
     (S : CompleteState m g env) {typeE : UInt32} {u : VLevel}
     (htV : S.f3.arena.exprValid typeE)
-    (hSort : Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u)) :
+    (hSort : Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u))
+    (B : ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + lStep (S.f3.arena.denoteExpr typeE) + lRem)
+      (eStep (S.f3.arena.denoteExpr typeE) + eStep (S.f3.arena.denoteExpr typeE) + eRem) dRem) :
     WasmTriple envM
       (fun st => st = ⟨initLocals [typeE], g, m, []⟩)
       chkInferSortInstrs
       (FuncPost (fun st' =>
         ∃ lvl : UInt32, st'.stack = [lvl] ∧ ¬(toInt32 lvl < 0) ∧
-        st'.globals = g ∧ memAgreeOn m st'.mem 0x2C 0x35000000 ∧
-        st'.mem.sizeBytes = m.sizeBytes ∧
-        Nonempty (CompleteState st'.mem g env))) := by
-  have henvInf : envM FuncId.infer_type = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } := by
-    rw [hext FuncId.infer_type (by decide) (by decide)]; rfl
-  have henvSort : envM FuncId.ensure_sort = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } := by
-    rw [hext FuncId.ensure_sort (by decide) (by decide)]; rfl
+        ArenaBudget st'.mem st'.globals lRem eRem dRem ∧
+        ∃ S' : CompleteState st'.mem st'.globals env, ArenaMono S.f3.arena S'.f3.arena)) := by
+  have henvInf : envM FuncId.infer_type = some { numParams := 1, numResults := 1, rawBytes := rawBody_infer_type } :=
+    hsub.get (by decide) rfl
+  have henvSort : envM FuncId.ensure_sort = some { numParams := 1, numResults := 1, rawBytes := rawBody_ensure_sort } :=
+    hsub.get (by decide) rfl
   rintro _ rfl; unfold chkInferSortInstrs FuncPost
   apply wp_localGet
   simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
-  obtain ⟨tyId, htyNe0, bodyInf, hdecInf, htrInf⟩ := htc.inferTypeComplete S htV hSort
+  have BInf : ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + (lStep (S.f3.arena.denoteExpr typeE) + lRem))
+      (eStep (S.f3.arena.denoteExpr typeE) + (eStep (S.f3.arena.denoteExpr typeE) + eRem)) dRem :=
+    B.mono (by omega) (by omega) (Nat.le_refl _)
+  obtain ⟨tyId, htyNe0, bodyInf, hdecInf, htrInf⟩ := htc.inferTypeComplete S htV hSort BInf
   refine wp_call henvInf hdecInf (by rfl) (htrInf _ rfl) ?_
-  rintro stI ⟨hstkI, hgI, hmagI, hszI, SI, _, hSIeD, _, _, htyIdV, hTypI⟩
-  refine ⟨[tyId], by simp [hstkI, takeResults], ?_⟩; rw [hgI]
+  rintro stI ⟨hstkI, BI, SI, hMonoI, htyIdV, hTypI⟩
+  refine ⟨[tyId], by simp [hstkI, takeResults], ?_⟩
   apply wp_localSet; apply wp_localGet; apply wp_i32Eqz
   simp only [setAt, beq_self_eq_true, ↓reduceIte]
   apply wp_ifElse_false (by rw [beq_false_of_ne htyNe0]; rfl); apply wp_nil
   apply wp_localGet; simp only [setAt, beq_self_eq_true, ↓reduceIte]
-  have htrSort := htc.ensureSortComplete SI htyIdV ⟨S.f3.arena.denoteExpr typeE, hTypI, hSort⟩
+  have htrSort := htc.ensureSortComplete SI htyIdV hTypI hSort BI
   refine wp_call henvSort decode_ensure_sort (by rfl) (htrSort _ rfl) ?_
-  rintro stS ⟨lvl, hstkS, hnonneg, hgS, hmagS, hszS, SS, _, _, _, _⟩
+  rintro stS ⟨lvl, hstkS, hnonneg, BS, SS, hMonoS⟩
   refine ⟨[lvl], by simp [hstkS, takeResults], ?_⟩
   apply wp_nil
-  exact ⟨Or.inl rfl, lvl, rfl, hnonneg, hgS, memAgreeOn_trans hmagI hmagS, by rw [hszS, hszI], ⟨SS⟩⟩
+  exact ⟨Or.inl rfl, lvl, rfl, hnonneg, BS, SS, hMonoI.trans hMonoS⟩
 
 /-- **Real-Bytecode Total-Correctness Completeness of `$chk_validate_type_decl` (`spec_279`, 57 B)**:
     For ANY fresh, closed, monomorphic type declaration `(name, typeE)` with
     `Spec.HasType env [] (denoteExpr typeE) (.sort u)`, real compiled Wasm32
-    `$chk_validate_type_decl` terminates returning `[1]` and preserves `CompleteState`! -/
+    `$chk_validate_type_decl` terminates returning `[1]` under size-indexed
+    `TypingCompletenessContractsMono` + `ArenaBudget` + `ArenaMono`! -/
 theorem chk_validate_type_decl_complete_triple
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
-    {m : ByteMem} {g : Nat → UInt32} {env : VEnv}
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
+    {m : ByteMem} {g : Nat → UInt32} {env : VEnv} {lRem eRem dRem : Nat}
     (S : CompleteState m g env) {name typeE : UInt32} {u : VLevel}
     (hnameLt : name.toNat < 2097151) (hfresh : VEnv.find? env name = none)
     (htV : S.f3.arena.exprValid typeE)
     (hClosed : (S.f3.arena.denoteExpr typeE).isClosed)
     (hLpOk : (S.f3.arena.denoteExpr typeE).lparamsOk [])
-    (hSort : Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u)) :
+    (hSort : Spec.HasType env [] (S.f3.arena.denoteExpr typeE) (.sort u))
+    (B : ArenaBudget m g (lStep (S.f3.arena.denoteExpr typeE) + lStep (S.f3.arena.denoteExpr typeE) + lRem)
+      (eStep (S.f3.arena.denoteExpr typeE) + eStep (S.f3.arena.denoteExpr typeE) + eRem) dRem) :
     WasmTriple envM
       (fun st => st = ⟨initLocals [name, typeE, 0, 0], g, m, []⟩)
       chkValidateTypeDeclInstrs
       (FuncPost (fun st' =>
-        st'.stack = [1] ∧ st'.globals = g ∧
-        st'.mem.sizeBytes = m.sizeBytes ∧
-        Nonempty (CompleteState st'.mem g env))) := by
+        st'.stack = [1] ∧ ArenaBudget st'.mem st'.globals lRem eRem dRem ∧
+        ∃ S' : CompleteState st'.mem st'.globals env, ArenaMono S.f3.arena S'.f3.arena)) := by
   have hNoLp : exprHasLpBit m typeE = false := by
     rw [S.f3.arena.expr_lp_sound typeE htV]
     exact VExpr.no_lp_of_lparamsOk_nil _ hLpOk
-  have henvFind : envM FuncId.env_find = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } := by
-    rw [hext FuncId.env_find (by decide) (by decide)]; rfl
-  have henvClosed : envM FuncId.chk_is_closed = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } := by
-    rw [hext FuncId.chk_is_closed (by decide) (by decide)]; rfl
-  have henvLpOk : envM FuncId.chk_expr_lparams_ok = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } := by
-    rw [hext FuncId.chk_expr_lparams_ok (by decide) (by decide)]; rfl
-  have henvIS : envM FuncId.chk_infer_sort = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } := by
-    rw [hext FuncId.chk_infer_sort (by decide) (by decide)]; rfl
+  have henvFind : envM FuncId.env_find = some { numParams := 1, numResults := 1, rawBytes := rawBody_env_find } :=
+    hsub.get (by decide) rfl
+  have henvClosed : envM FuncId.chk_is_closed = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_is_closed } :=
+    hsub.get (by decide) rfl
+  have henvLpOk : envM FuncId.chk_expr_lparams_ok = some { numParams := 3, numResults := 1, rawBytes := rawBody_chk_expr_lparams_ok } :=
+    hsub.get (by decide) rfl
+  have henvIS : envM FuncId.chk_infer_sort = some { numParams := 1, numResults := 1, rawBytes := rawBody_chk_infer_sort } :=
+    hsub.get (by decide) rfl
   rintro _ rfl; unfold chkValidateTypeDeclInstrs FuncPost
   apply wp_localGet
   simp only [initLocals, List.getD, List.getElem?_cons_zero, Option.getD_some]
   refine wp_call henvFind decode_env_find (by rfl)
-    (env_find_miss_triple hext S.f3.arena hnameLt S.f3.hgInit hfresh _ rfl) ?_
+    (WasmTriple.mono_declPhase hsub (by rfl)
+      (env_find_miss_triple extendsVerticalEnv_vertical S.f3.arena hnameLt S.f3.hgInit hfresh) _ rfl) ?_
   rintro st1 ⟨hstk1, hg1, hm1⟩
   refine ⟨[0], by simp [hstk1, takeResults], ?_⟩; rw [hg1, hm1]
   apply wp_ifElse_false (by decide); apply wp_nil
   apply wp_localGet
   simp only [initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
   refine wp_call henvClosed Proofs.VerticalLeaf.decode_chk_is_closed (by rfl)
-    (chk_is_closed_true_triple hext S.f3.arena htV hClosed _ rfl) ?_
+    (WasmTriple.mono_declPhase hsub (by rfl)
+      (chk_is_closed_true_triple extendsVerticalEnv_vertical S.f3.arena htV hClosed) _ rfl) ?_
   rintro st2 ⟨hstk2, hg2, hm2⟩
   refine ⟨[1], by simp [hstk2, takeResults], ?_⟩; rw [hg2, hm2]
   apply wp_i32Eqz; apply wp_ifElse_false (by decide); apply wp_nil
@@ -430,7 +446,7 @@ theorem chk_validate_type_decl_complete_triple
   simp only [initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
   obtain ⟨restLp, hdecLp⟩ := decode_chk_expr_lparams_ok_prefix
   refine wp_call henvLpOk hdecLp (by rfl)
-    (chk_expr_lparams_ok_no_lp_triple hext S.f3.arena.mem_size (S.f3.arena.expr_valid_lt typeE htV)
+    (chk_expr_lparams_ok_no_lp_sub hsub S.f3.arena.mem_size (S.f3.arena.expr_valid_lt typeE htV)
       (S.f3.arena.expr_valid_ne0 typeE htV) hNoLp _ rfl) ?_
   rintro st3 ⟨hstk3, hg3, hm3⟩
   refine ⟨[1], by simp [hstk3, takeResults], ?_⟩; rw [hg3, hm3]
@@ -438,15 +454,15 @@ theorem chk_validate_type_decl_complete_triple
   apply wp_localGet
   simp only [initLocals, List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
   refine wp_call henvIS decode_chk_infer_sort (by rfl)
-    (chk_infer_sort_complete_triple hext htc S htV hSort _ rfl) ?_
-  rintro st4 ⟨lvl, hstk4, hnonneg, hg4, _, hsz4, hS4⟩
+    (chk_infer_sort_complete_triple hsub htc S htV hSort B _ rfl) ?_
+  rintro st4 ⟨lvl, hstk4, hnonneg, B4, S4, hMono4⟩
   refine ⟨[lvl], by simp [hstk4, takeResults], ?_⟩
   apply wp_i32Const; apply wp_i32GeS; apply wp_nil
   have hgeT : boolToU32 (decide (toInt32 lvl ≥ toInt32 0)) = 1 := by
     have : toInt32 0 = 0 := rfl; rw [this]
     have h0 : toInt32 lvl ≥ 0 := Int.not_lt.mp hnonneg
     simp [h0, boolToU32]
-  exact ⟨Or.inl rfl, by simp [hgeT], hg4, hsz4, hS4⟩
+  exact ⟨Or.inl rfl, by simp [hgeT], B4, S4, hMono4⟩
 
 /-- `Type 0 = Sort 1`, the canonical type of `Unit`, `Bool`, and `Nat`. -/
 def type0Expr : VExpr := .sort (.succ .zero)
@@ -524,25 +540,28 @@ theorem nat_validInductStrict (nNat nZero nSucc : VName)
     and real compiled Wasm32 `$chk_validate_type_decl` (`spec_279`, 57 B) accepts it
     returning `[1]`, preserving `CompleteState`! -/
 theorem basic_inductive_validate_from_init
-    {envM : ModuleEnv} (hext : ExtendsVerticalEnv envM) (htc : TypingCompletenessContracts envM)
-    (indName : VName) (hnameLt : indName.toNat < 2097151) :
-    ∃ (m1 m2 : ByteMem) (g1 : Nat → UInt32) (typeE : UInt32) (fuel : Nat),
+    {envM : ModuleEnv} {lStep eStep : VExpr → Nat}
+    (hsub : SubVerticalNonTyping envM) (htc : TypingCompletenessContractsMono envM lStep eStep)
+    (indName : VName) (hnameLt : indName.toNat < 2097151)
+    (hLvlBnd : exprLvlNeed type0Expr + (lStep type0Expr + lStep type0Expr) ≤ 32766)
+    (hExprBnd : exprNodeNeed type0Expr + (eStep type0Expr + eStep type0Expr) ≤ 196606) :
+    ∃ (m1 m2 : ByteMem) (g1 g2 : Nat → UInt32) (typeE : UInt32) (fuel : Nat),
       IngestExec postInitMem postInitGlobals m1 g1 ∧
-      byteExecRaw envM fuel spec_279.rawBytes [indName, typeE, 0, 0] g1 m1 = some ([1], g1, m2) ∧
-      Nonempty (CompleteState m2 g1 []) := by
+      byteExecRaw envM fuel spec_279.rawBytes [indName, typeE, 0, 0] g1 m1 = some ([1], g2, m2) ∧
+      Nonempty (CompleteState m2 g2 []) := by
   obtain ⟨⟨S0⟩, hsize, h60⟩ := postKernelInit_completeState
-  have B0 : ArenaBudget postInitMem postInitGlobals (exprLvlNeed type0Expr + 0)
-      (exprNodeNeed type0Expr + 0) 0 :=
-    postInit_arenaBudget hsize h60 (by simp [type0Expr, exprLvlNeed, lvlNodeCount])
-      (by simp [type0Expr, exprNodeNeed]) (by decide)
-  obtain ⟨m1, g1, typeE, hIng, _, S1, htV, htD, _, _⟩ :=
+  have B0 : ArenaBudget postInitMem postInitGlobals
+      (exprLvlNeed type0Expr + (lStep type0Expr + lStep type0Expr + 0))
+      (exprNodeNeed type0Expr + (eStep type0Expr + eStep type0Expr + 0)) 0 :=
+    postInit_arenaBudget hsize h60 (by omega) (by omega) (by decide)
+  obtain ⟨m1, g1, typeE, hIng, B1, S1, htV, htD, _, _⟩ :=
     expr_ingest_complete type0Expr trivial S0 B0
-  have hTr := chk_validate_type_decl_complete_triple hext htc S1 (name := indName) (typeE := typeE)
+  have hTr := chk_validate_type_decl_complete_triple hsub htc S1 (name := indName) (typeE := typeE)
     (u := .succ (.succ .zero)) hnameLt rfl htV (by rw [htD]; exact ⟨rfl, rfl⟩)
-    (by rw [htD]; trivial) (by rw [htD]; exact .sort _)
+    (by rw [htD]; trivial) (by rw [htD]; exact .sort _) (by rw [htD]; exact B1)
   obtain ⟨F, hF⟩ := byteExecRaw_of_triple decode_chk_validate_type_decl hTr [indName, typeE, 0, 0] g1 m1 rfl
-  obtain ⟨st', hExec, hstk, hg', _, hS2⟩ := hF F (Nat.le_refl F)
-  rw [hstk, hg'] at hExec
-  exact ⟨m1, st'.mem, g1, typeE, F, hIng, hExec, hS2⟩
+  obtain ⟨st', hExec, hstk, _, S2, _⟩ := hF F (Nat.le_refl F)
+  rw [hstk] at hExec
+  exact ⟨m1, st'.mem, g1, st'.globals, typeE, F, hIng, hExec, ⟨S2⟩⟩
 
 end Proofs.Completeness
