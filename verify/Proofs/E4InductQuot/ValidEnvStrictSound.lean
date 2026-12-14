@@ -13,6 +13,7 @@ import Proofs.E4InductQuot.MutualPhaseAB
 import Proofs.E4InductQuot.MutualPhaseCD
 import Proofs.E4InductQuot.MutualPhaseEF
 import Proofs.E4InductQuot.QuotFreshBody
+import Proofs.E4InductQuot.QuotClosedContracts
 import Proofs.E4InductQuot.MutualClosedContracts
 
 /-!
@@ -87,6 +88,29 @@ theorem add_quot_validEnvStrict_sound {env : ModuleEnv} {body : FuncBody}
     refine ⟨hOk, r, hStk, fun hrNe => ?_⟩
     obtain ⟨_, hg15, hQBlk⟩ := hQuot hrNe
     exact Or.inr ⟨hg0, hg15, ValidEnvStrict.quotBlock hEnvStrict hQBlk⟩
+
+/-- **Closed-Callee Real-Bytecode `ValidEnvStrict` Soundness of `$add_quot` (`spec_257`, 673 B)**:
+    discharges ALL 10 non-SIMD leaf/allocator/builder callees, `$bump_cache_epoch`, and
+    `$chk_insert_quot_decl` directly from real `allKernelEnv` / `verifyKernelEnv` bytecode,
+    requiring only `QuotResidualContracts` (2 SIMD-backed expr primitives + 4 semantic
+    `env_insert` obligations)! -/
+theorem add_quot_validEnvStrict_closed {env : ModuleEnv} {body : FuncBody}
+    (hQ : QuotDischargedEnv env)
+    (hDec : Decode.decodeBody spec_257.rawBytes = some body)
+    {envV : VEnv} {nQuot nMk nLift nInd nEq nU nV : VName}
+    (hEnvStrict : ValidEnvStrict envV)
+    (R : QuotResidualContracts env envV nQuot nMk nLift nInd nEq nU nV)
+    {g : Nat → UInt32} {m : ByteMem} :
+    PartialTriple env
+      (fun st => st = ⟨initLocals [], g, m, []⟩)
+      body.instrs
+      (FuncPost (fun st' =>
+        ∃ r, st'.stack = [r] ∧
+          (r ≠ 0 →
+            (g 15 ≠ 0 ∧ ValidEnvStrict envV) ∨
+            (g 15 = 0 ∧ st'.globals 15 = 1 ∧
+             ValidEnvStrict (quotBlockEnv envV nQuot nMk nLift nInd nEq nU nV))))) :=
+  add_quot_validEnvStrict_sound hDec hEnvStrict (mkQuotFreshContracts hQ R)
 
 -- =============================================================================
 -- 2. `$add_mutual_inductive` (`spec_281`, 2,281 B) → `Spec.ValidEnvStrict`
