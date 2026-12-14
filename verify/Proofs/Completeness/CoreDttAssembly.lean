@@ -3,6 +3,7 @@ import Proofs.Completeness.SortMissComplete
 import Proofs.Completeness.PolyConstComplete
 import Proofs.Completeness.DefEqCacheMissComplete
 import Proofs.Completeness.DefEqBindingEtaComplete
+import Proofs.Completeness.DefEqDeltaHeightComplete
 import Proofs.Completeness.WhnfDeltaConstComplete
 import Proofs.Completeness.WhnfStepsComplete
 import Proofs.Completeness.MultiFusedDeclPairComplete
@@ -104,12 +105,15 @@ theorem coreDttAllExportsCheck_holds :
     ∧ (∃ _ : @r2_rebuild_app_n_complete_allKernelEnv = @r2_rebuild_app_n_complete_allKernelEnv, True)
     ∧ (∃ _ : @expr_instantiate1_bvar_succ_complete_allKernelEnv = @expr_instantiate1_bvar_succ_complete_allKernelEnv, True)
     ∧ (∃ _ : @expr_instantiate1_app_alloc_complete_allKernelEnv = @expr_instantiate1_app_alloc_complete_allKernelEnv, True)
-    ∧ (∃ _ : @whnf_delta_app_spine_complete_allKernelEnv = @whnf_delta_app_spine_complete_allKernelEnv, True) :=
+    ∧ (∃ _ : @whnf_delta_app_spine_complete_allKernelEnv = @whnf_delta_app_spine_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_is_def_eq_spine_n_complete_allKernelEnv = @r2_is_def_eq_spine_n_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_is_def_eq_core_proof_irrel_complete_allKernelEnv = @r2_is_def_eq_core_proof_irrel_complete_allKernelEnv, True)
+    ∧ (∃ _ : @r2_is_def_eq_core_delta_height_complete_allKernelEnv = @r2_is_def_eq_core_delta_height_complete_allKernelEnv, True) :=
   ⟨⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
    ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
    ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
    ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩,
-   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩⟩
+   ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩, ⟨rfl, trivial⟩⟩
 
 /-- Constructor assembling `TypingCompletenessContractsMono allKernelEnv lStep eStep` with
     `declAllocSpec` already discharged (`declAllocSpec_allKernelEnv`). -/
