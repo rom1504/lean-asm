@@ -2,6 +2,10 @@ import Proofs.NdjsonEntry.VerifySkipWs
 import Proofs.NdjsonEntry.VerifyReadString
 import Proofs.NdjsonEntry.VerifySkipValue
 import Proofs.NdjsonEntry.VerifyProcessLine
+import Proofs.NdjsonEntry.VerifyStreamInit
+import Proofs.NdjsonEntry.TypedSkipWsBridge
+import Proofs.NdjsonEntry.TypedProcessLine
+import Proofs.NdjsonEntry.VerifyParseLine
 import Proofs.NdjsonEntry.ScalarParsers
 import Proofs.NdjsonEntry.Dispatch
 
@@ -179,6 +183,37 @@ theorem verify_check_ndjson_end_to_end
     pwp_vcg; exact ⟨Or.inl rfl, ext, hVE, canariesIntact_of_mem_eq rfl hCan, hArena⟩
   · rw [h1, hnr342] at hTake2; simp [takeResults] at hTake2; subst hTake2
     pwp_vcg; exact ⟨Or.inr rfl, ext, hVE, canariesIntact_of_mem_eq rfl hCan, hArena⟩
+
+/-- **Wave 28 Track A4 — ZERO-Hypothesis Discharge of `StreamInitPWP verifyKernelEnv env0`**:
+    Discharges `StreamInitPWP` directly from real 193-byte `GeneratedVerify.spec_341`
+    (`verify_ndj_stream_init_preserves_inv`) with ZERO unproven hypotheses! -/
+theorem verify_stream_init_pwp_closed (env0 : VEnv) :
+    StreamInitPWP verifyKernelEnv env0 := by
+  intro m0 g0 hInv0
+  exact ⟨GeneratedVerify.spec_341, ⟨_, verifyNdjStreamInitInstrs⟩,
+    verifyKernelEnv_ndj_stream_init, rfl, rfl, decode_verify_ndj_stream_init,
+    verify_ndj_stream_init_preserves_inv verifyKernelEnv env0 m0 g0 hInv0⟩
+
+/-- **Wave 28 Track A4 — `$check_ndjson` End-to-End with `StreamInitPWP` Discharged**:
+    Instantiates `verify_check_ndjson_end_to_end` on `GeneratedVerify.verifyKernelEnv` with
+    `hInit : StreamInitPWP` completely eliminated by `verify_stream_init_pwp_closed`! -/
+theorem verify_check_ndjson_end_to_end_closed
+    (hsub : SubEnv verticalEnvCore verifyKernelEnv) (hc : F3MonoContracts verifyKernelEnv)
+    (hSkip : SkipWsPWP verifyKernelEnv)
+    {env0 : VEnv}
+    (hStep : ParseLineCoreStepSound verifyKernelEnv)
+    (bufPtr byteLen : UInt32) {g0 : Nat → UInt32} {m0 : ByteMem}
+    (hInv0 : NdjKernelInv m0 g0 env0) :
+    PWP verifyKernelEnv checkNdjsonInstrs
+      { locals := initLocals [bufPtr, byteLen], globals := g0, mem := m0, stack := [] }
+      (FuncPost (fun st' =>
+        (st'.stack = [0] ∨ st'.stack = [1]) ∧
+        ∃ ext : List VDecl,
+          Spec.ValidEnv (ext ++ env0) ∧
+          CanariesIntact st' ∧
+          Nonempty (ArenaValid st'.mem st'.globals (ext ++ env0) []))) :=
+  verify_check_ndjson_end_to_end hsub hc verifyKernelEnv_set_error verifyKernelEnv_ndj_process_line
+    hSkip (verify_stream_init_pwp_closed env0) hStep bufPtr byteLen hInv0
 
 -- =============================================================================
 -- 3. WASI Preview 1 `_start` (`GeneratedVerify.spec_362`, 591 B) Regions & Acceptance

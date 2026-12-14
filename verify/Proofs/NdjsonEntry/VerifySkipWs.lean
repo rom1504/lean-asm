@@ -235,7 +235,7 @@ private theorem decodeTypedInstrsFast_eq :
     simp only [decodeTypedInstrsFast_eq fuel, decodeTypedAtomFast_eq]
     rfl
 
-private def decodeTypedBodyFast (bs : List UInt8) : Option TFuncBody :=
+def decodeTypedBodyFast (bs : List UInt8) : Option TFuncBody :=
   match decodeTypedLocals bs with
   | none => none
   | some (localTypes, exprBytes) =>
