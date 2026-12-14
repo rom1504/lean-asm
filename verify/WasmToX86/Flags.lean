@@ -275,4 +275,89 @@ theorem evalCond_cmp32_g (a b : UInt32) :
     · have h3 : ¬(Wasm.toInt32 b < Wasm.toInt32 a) := by omega
       simp [hle, h3]
 
+-- =============================================================================
+-- 64-bit `CMP` Flag & `u64OfHalves` Bit-Level Correspondence Lemmas
+-- =============================================================================
+
+theorem evalCond_cmp64_e (a b : UInt64) :
+    evalCond .e (cmp64Flags a b) = (a == b) := rfl
+
+theorem evalCond_cmp64_ne (a b : UInt64) :
+    evalCond .ne (cmp64Flags a b) = (a != b) := by
+  simp [evalCond, cmp64Flags, bne]
+
+theorem u64OfHalves_lo (lo hi : UInt32) :
+    Wasm.u64Lo (Wasm.u64OfHalves lo hi) = lo := by
+  apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  simp only [Wasm.u64Lo, Wasm.u64OfHalves, UInt32.toNat_toBitVec]
+  apply Nat.eq_of_testBit_eq; intro i
+  by_cases h32 : i < 32
+  · have hhi : (hi.toUInt64 <<< 32).toNat.testBit i = false := by
+      simp only [UInt64.toNat_shiftLeft, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft]
+      have h32m : (32 : UInt64).toNat % 64 = 32 := by decide
+      rw [h32m]; simp [show ¬(32 ≤ i) by omega]
+    simp only [UInt64.toNat_toUInt32, UInt64.toNat_or, Nat.testBit_mod_two_pow,
+      Nat.testBit_or, h32, decide_true, Bool.true_and, hhi, Bool.or_false]
+    simp [UInt32.toNat_toUInt64]
+  · have hlt : lo.toNat < 2 ^ 32 := lo.toNat_lt
+    have h1 : lo.toNat.testBit i = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by omega) (by omega)))
+    simp only [UInt64.toNat_toUInt32, Nat.testBit_mod_two_pow, h32, decide_false, Bool.false_and, h1]
+
+theorem u64OfHalves_hi (lo hi : UInt32) :
+    Wasm.u64Hi (Wasm.u64OfHalves lo hi) = hi := by
+  apply UInt32.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  simp only [Wasm.u64Hi, Wasm.u64OfHalves, UInt32.toNat_toBitVec]
+  apply Nat.eq_of_testBit_eq; intro i
+  by_cases h32 : i < 32
+  · have h32m : (32 : UInt64).toNat % 64 = 32 := by decide
+    have hlo : lo.toNat.testBit (32 + i) = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le lo.toNat_lt (Nat.pow_le_pow_right (by omega) (by omega)))
+    simp only [UInt64.toNat_toUInt32, UInt64.toNat_shiftRight, UInt64.toNat_or,
+      UInt64.toNat_shiftLeft, UInt32.toNat_toUInt64, h32m,
+      Nat.testBit_mod_two_pow, Nat.testBit_shiftRight, Nat.testBit_or, Nat.testBit_shiftLeft,
+      h32, decide_true, Bool.true_and, hlo, Bool.false_or]
+    have hlt64 : 32 + i < 64 := by omega
+    have hge32 : 32 ≤ 32 + i := by omega
+    simp [hlt64, hge32]
+  · have h1 : hi.toNat.testBit i = false :=
+      Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hi.toNat_lt (Nat.pow_le_pow_right (by omega) (by omega)))
+    simp only [UInt64.toNat_toUInt32, Nat.testBit_mod_two_pow, h32, decide_false, Bool.false_and, h1]
+
+theorem u64OfHalves_eq (aLo aHi bLo bHi : UInt32) :
+    (Wasm.u64OfHalves aLo aHi == Wasm.u64OfHalves bLo bHi) = (aLo == bLo && aHi == bHi) := by
+  cases h : (Wasm.u64OfHalves aLo aHi == Wasm.u64OfHalves bLo bHi)
+  · symm
+    cases heq : (aLo == bLo && aHi == bHi) with
+    | false => rfl
+    | true =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at heq
+      obtain ⟨rfl, rfl⟩ := heq
+      simp at h
+  · have heq := eq_of_beq h
+    have hlo : aLo = bLo := by
+      have := congrArg Wasm.u64Lo heq
+      simpa [u64OfHalves_lo] using this
+    have hhi : aHi = bHi := by
+      have := congrArg Wasm.u64Hi heq
+      simpa [u64OfHalves_hi] using this
+    subst hlo; subst hhi; simp
+
+theorem u64OfHalves_ne (aLo aHi bLo bHi : UInt32) :
+    (Wasm.u64OfHalves aLo aHi != Wasm.u64OfHalves bLo bHi) = (aLo != bLo || aHi != bHi) := by
+  simp only [bne, u64OfHalves_eq]
+  cases (aLo == bLo) <;> cases (aHi == bHi) <;> rfl
+
+theorem u64OfHalves_or (aLo aHi bLo bHi : UInt32) :
+    (Wasm.u64OfHalves aLo aHi ||| Wasm.u64OfHalves bLo bHi) =
+      Wasm.u64OfHalves (aLo ||| bLo) (aHi ||| bHi) := by
+  apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq
+  simp only [Wasm.u64OfHalves, UInt64.toNat_toBitVec, UInt64.toNat_or,
+    UInt64.toNat_shiftLeft, UInt32.toNat_toUInt64, UInt32.toNat_or]
+  apply Nat.eq_of_testBit_eq; intro i
+  have h32m : (32 : UInt64).toNat % 64 = 32 := by decide
+  simp only [h32m, Nat.testBit_or, Nat.testBit_mod_two_pow, Nat.testBit_shiftLeft]
+  by_cases h64 : i < 64 <;> by_cases h32 : 32 ≤ i <;>
+    simp [h64, h32, Bool.or_assoc, Bool.or_left_comm]
+
 end WasmToX86

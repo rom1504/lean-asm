@@ -1,8 +1,10 @@
 import Wasm.Eval
 
 /-!
-  `WasmToX86.X86Syntax` — Minimal faithful x86-64 ISA subset and deterministic
-  small-step / fuel-bounded operational semantics sharing `Wasm.ByteMem`.
+  `WasmToX86.X86Syntax` — Faithful 46-instruction x86-64 ISA subset (32-bit and
+  64-bit ALU/shifts/comparisons, `ByteMem` 8/32/64-bit loads & stores,
+  `REP MOVSB`/`REP STOSB`, structured jumps, `CALL`/`RET` frames, `UD2`) and
+  deterministic small-step / fuel-bounded operational semantics.
 -/
 
 namespace WasmToX86
@@ -60,6 +62,17 @@ def cmp32Flags (lhs rhs : UInt32) : X86Flags :=
     sf := sd
     of := (sa != sb) && (sd != sa) }
 
+/-- Compute `RFLAGS` for 64-bit `CMP lhs, rhs` (`lhs - rhs`). -/
+def cmp64Flags (lhs rhs : UInt64) : X86Flags :=
+  let diff := lhs - rhs
+  let sa := decide (2 ^ 63 ≤ lhs.toNat)
+  let sb := decide (2 ^ 63 ≤ rhs.toNat)
+  let sd := decide (2 ^ 63 ≤ diff.toNat)
+  { zf := lhs == rhs
+    cf := decide (lhs.toNat < rhs.toNat)
+    sf := sd
+    of := (sa != sb) && (sd != sa) }
+
 /-- Compute `RFLAGS` for 32-bit `TEST lhs, rhs` (`lhs &&& rhs`). -/
 def test32Flags (lhs rhs : UInt32) : X86Flags :=
   let res := lhs &&& rhs
@@ -68,12 +81,14 @@ def test32Flags (lhs rhs : UInt32) : X86Flags :=
     sf := decide (2 ^ 31 ≤ res.toNat)
     of := false }
 
-/-- Minimal faithful x86-64 instruction subset (~32 instructions). -/
+/-- Faithful 46-instruction x86-64 instruction subset. -/
 inductive X86Instr where
   | nop
+  | ud2
   | mov (dst src : Reg)
   | mov32 (dst src : Reg)
   | movImm32 (dst : Reg) (imm : UInt32)
+  | movImm64 (dst : Reg) (imm : UInt64)
   | movzx8 (dst src : Reg)
   | cmovcc (cc : CondCode) (dst src : Reg)
   | add32 (dst src : Reg)
@@ -85,7 +100,15 @@ inductive X86Instr where
   | shl32 (dst : Reg)
   | shr32 (dst : Reg)
   | sar32 (dst : Reg)
+  | add64 (dst src : Reg)
+  | sub64 (dst src : Reg)
+  | and64 (dst src : Reg)
+  | or64 (dst src : Reg)
+  | xor64 (dst src : Reg)
+  | shl64 (dst : Reg)
+  | shr64 (dst : Reg)
   | cmp32 (lhs rhs : Reg)
+  | cmp64 (lhs rhs : Reg)
   | test32 (lhs rhs : Reg)
   | setcc (cc : CondCode) (dst : Reg)
   | push (src : Reg)
@@ -96,13 +119,24 @@ inductive X86Instr where
   | storeGlobal (idx : Nat) (src : Reg)
   | load32 (dst base : Reg) (offset : UInt32)
   | store32 (base : Reg) (offset : UInt32) (src : Reg)
+  | load64 (dst base : Reg) (offset : UInt32)
+  | store64 (base : Reg) (offset : UInt32) (src : Reg)
   | load8u (dst base : Reg) (offset : UInt32)
   | store8 (base : Reg) (offset : UInt32) (src : Reg)
+  | repMovsb
+  | repStosb
   | jmp (rel : Int)
   | jcc (cc : CondCode) (rel : Int)
-  | call (target : Nat)
+  | call (target : Nat) (numParams : Nat := 0) (numResults : Nat := 0)
   | ret
   deriving Repr, DecidableEq
+
+/-- Saved call frame pushed by `call` and restored by `ret`. -/
+structure CallFrame where
+  retPC       : Nat
+  savedLocals : Nat → UInt32
+  callerStack : List UInt32
+  numResults  : Nat
 
 /-- Machine state for x86-64 execution sharing `Wasm.ByteMem` linear memory. -/
 structure X86State where
@@ -113,7 +147,7 @@ structure X86State where
   locals  : Nat → UInt32
   globals : Nat → UInt32
   mem     : Wasm.ByteMem
-  callStk : List Nat := []
+  callStk : List CallFrame := []
   halted  : Bool := false
 
 /-- Single-step / program execution result. -/
@@ -144,9 +178,11 @@ def x86Step (st : X86State) (instr : X86Instr) : X86StepResult :=
   let next (s : X86State) : X86StepResult := .ok { s with pc := st.pc + 1 }
   match instr with
   | .nop => next st
+  | .ud2 => .trap "x86: ud2 (unreachable)"
   | .mov dst src => next (st.set64 dst (st.regs src))
   | .mov32 dst src => next (st.set32 dst (st.get32 src))
   | .movImm32 dst imm => next (st.set32 dst imm)
+  | .movImm64 dst imm => next (st.set64 dst imm)
   | .movzx8 dst src => next (st.set32 dst (st.get32 src &&& 0xFF))
   | .cmovcc cc dst src =>
     if evalCond cc st.flags then next (st.set32 dst (st.get32 src))
@@ -162,8 +198,17 @@ def x86Step (st : X86State) (instr : X86Instr) : X86StepResult :=
   | .sar32 dst =>
     let res := UInt32.ofBitVec (BitVec.sshiftRight (st.get32 dst).toBitVec (st.get32 .rcx &&& 31).toNat)
     next (st.set32 dst res)
+  | .add64 dst src => next (st.set64 dst (st.regs dst + st.regs src))
+  | .sub64 dst src => next (st.set64 dst (st.regs dst - st.regs src))
+  | .and64 dst src => next (st.set64 dst (st.regs dst &&& st.regs src))
+  | .or64 dst src => next (st.set64 dst (st.regs dst ||| st.regs src))
+  | .xor64 dst src => next (st.set64 dst (st.regs dst ^^^ st.regs src))
+  | .shl64 dst => next (st.set64 dst (st.regs dst <<< (st.regs .rcx &&& 63)))
+  | .shr64 dst => next (st.set64 dst (st.regs dst >>> (st.regs .rcx &&& 63)))
   | .cmp32 lhs rhs =>
     next { st with flags := cmp32Flags (st.get32 lhs) (st.get32 rhs) }
+  | .cmp64 lhs rhs =>
+    next { st with flags := cmp64Flags (st.regs lhs) (st.regs rhs) }
   | .test32 lhs rhs =>
     next { st with flags := test32Flags (st.get32 lhs) (st.get32 rhs) }
   | .setcc cc dst =>
@@ -200,6 +245,20 @@ def x86Step (st : X86State) (instr : X86Instr) : X86StepResult :=
       match st.mem.store32 ea (st.get32 src) with
       | none => .trap "x86: store32 out of bounds"
       | some mem' => next { st with mem := mem' }
+  | .load64 dst base offset =>
+    match Wasm.effectiveAddr (st.get32 base) offset with
+    | none => .trap "x86: load64 address overflow"
+    | some ea =>
+      match st.mem.load64 ea with
+      | none => .trap "x86: load64 out of bounds"
+      | some v => next (st.set64 dst v)
+  | .store64 base offset src =>
+    match Wasm.effectiveAddr (st.get32 base) offset with
+    | none => .trap "x86: store64 address overflow"
+    | some ea =>
+      match st.mem.store64 ea (st.regs src) with
+      | none => .trap "x86: store64 out of bounds"
+      | some mem' => next { st with mem := mem' }
   | .load8u dst base offset =>
     match Wasm.effectiveAddr (st.get32 base) offset with
     | none => .trap "x86: load8u address overflow"
@@ -214,14 +273,38 @@ def x86Step (st : X86State) (instr : X86Instr) : X86StepResult :=
       match st.mem.store8 ea (st.get32 src) with
       | none => .trap "x86: store8 out of bounds"
       | some mem' => next { st with mem := mem' }
+  | .repMovsb =>
+    match st.mem.copyBytes (st.get32 .rdi) (st.get32 .rsi) (st.get32 .rcx) with
+    | none => .trap "x86: rep movsb out of bounds"
+    | some mem' => next { st with mem := mem' }
+  | .repStosb =>
+    match st.mem.fillBytes (st.get32 .rdi) (st.get32 .rax) (st.get32 .rcx) with
+    | none => .trap "x86: rep stosb out of bounds"
+    | some mem' => next { st with mem := mem' }
   | .jmp rel => jumpRel st rel
   | .jcc cc rel =>
     if evalCond cc st.flags then jumpRel st rel else next st
-  | .call target =>
-    .ok { st with pc := target, callStk := (st.pc + 1) :: st.callStk }
+  | .call target numParams numResults =>
+    match Wasm.popArgs numParams st.vStack with
+    | none => .trap "x86: call operand stack underflow"
+    | some (args, callerStack) =>
+      .ok { st with
+        pc      := target
+        locals  := Wasm.initLocals args
+        vStack  := []
+        callStk := { retPC := st.pc + 1, savedLocals := st.locals,
+                     callerStack := callerStack, numResults := numResults } :: st.callStk }
   | .ret =>
     match st.callStk with
-    | r :: rs => .ok { st with pc := r, callStk := rs }
+    | fr :: rs =>
+      match Wasm.takeResults fr.numResults st.vStack with
+      | none => .trap "x86: ret missing return values"
+      | some retVals =>
+        .ok { st with
+          pc      := fr.retPC
+          locals  := fr.savedLocals
+          vStack  := retVals ++ fr.callerStack
+          callStk := rs }
     | [] => .ok { st with halted := true }
 
 /-- Execute exactly `n` steps of `prog` (trapping if `pc` leaves `prog` early). -/
