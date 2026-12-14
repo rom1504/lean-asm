@@ -30,11 +30,11 @@ local macro "wstep" : tactic => `(tactic| (refine wpwp_prim rfl ?_; dsimp only))
     a validated environment `ext : List VDecl` with `Spec.ValidEnv ext`, `CanariesIntact`,
     and `WasiArenaInv`! -/
 theorem verify_wasi_start_full_sound {host : WasiHost} (hHost : WasiHostSound host)
-    {tenv : TypedModuleEnv} (hc : WasiStartContracts host tenv)
-    (m0 : ByteMem) (g0 : Nat → UInt32) :
+    {tenv : TypedModuleEnv} (hc : WasiStartContracts host tenv) :
     WasiPWP host tenv verifyWasiStartTInstrs
       { locals := initTypedLocals [] wasiStartLocalTypes,
-        globals := liftLocals g0, mem := m0, stack := [] }
+        globals := liftLocals Proofs.InitValid.initGlobals,
+        mem := Proofs.InitValid.initMem, stack := [] }
       (fun _ _ => False)
       (fun code st' => code = 0 →
         ∃ (g' : Nat → UInt32) (ext : List VDecl),
@@ -53,13 +53,19 @@ theorem verify_wasi_start_full_sound {host : WasiHost} (hHost : WasiHostSound ho
     show (WasiImportId.clock_time_get == WasiImportId.fd_read) = false by decide,
     show (WasiImportId.clock_time_get == WasiImportId.fd_write) = false by decide,
     beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
-  cases hclk : host.clockTimeGet 1 0 0x00000180 m0 with
+  cases hclk : host.clockTimeGet 1 0 0x00000180 Proofs.InitValid.initMem with
   | none => trivial
   | some p =>
     rcases p with ⟨errno0, m1⟩
     wstep
     -- 2. `$kernel_init` (func 10)
-    obtain ⟨kiSpec, kiBody, hKiFn, hKiSig, hKiDec, hKiPwp⟩ := hc.kernelInit_ok m1 g0
+    obtain ⟨hm1Sz, hm1Ag⟩ := hHost.clockTimeGet_sound 1 0 0x00000180 Proofs.InitValid.initMem errno0 m1 hclk
+    have hm1Zero : ∀ a : UInt32, ¬ WasiScratchRegion a.toNat → m1.read8 a = 0 := fun a ha => by
+      have hne : ¬ ((0x00000180 : UInt32).toNat ≤ a.toNat ∧ a.toNat < (0x00000180 : UInt32).toNat + 8) := by
+        intro h; apply ha; simp only [WasiScratchRegion, UInt32.toNat_ofNat] at h ⊢; omega
+      exact hm1Ag a hne
+    obtain ⟨kiSpec, kiBody, hKiFn, hKiSig, hKiDec, hKiPwp⟩ :=
+      hc.kernelInit_ok m1 Proofs.InitValid.initGlobals hm1Sz hm1Zero rfl
     refine wpwp_call_defined (by decide) (args := []) (callerStk := []) hKiFn hKiDec
       (by rw [hKiSig]; rfl) (by rw [hKiSig]; rfl)
       (wpwp_conseq hKiPwp (fun _ st1 ⟨hctrl1, hstk1, g1, hg1, hInv1⟩ =>

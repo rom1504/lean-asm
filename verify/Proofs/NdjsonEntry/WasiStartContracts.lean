@@ -1,4 +1,5 @@
 import Proofs.NdjsonEntry.WasiStartExec
+import Proofs.InitValid
 
 /-!
   `Proofs.NdjsonEntry.WasiStartContracts` — Wave 28 Track A4:
@@ -15,6 +16,9 @@ open Proofs.VerticalCore Proofs.VerticalF3
 /-- Callee contracts for the WASI `_start` entry point (`GeneratedVerify.spec_362`). -/
 structure WasiStartContracts (host : WasiHost) (tenv : TypedModuleEnv) : Prop where
   kernelInit_ok : ∀ m0 g0,
+    m0.sizeBytes = Kernel.memSizeBytes →
+    (∀ a : UInt32, ¬ WasiScratchRegion a.toNat → m0.read8 a = 0) →
+    g0 = Proofs.InitValid.initGlobals →
     ∃ spec body, tenv.funcs FuncId.kernel_init = some spec ∧
       spec.sig = { paramTypes := [], resultTypes := [] } ∧
       TypedDecode.decodeTypedBody spec.rawBytes = some body ∧
